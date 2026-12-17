@@ -106,6 +106,18 @@ export function LicensesPage({ navigate }: { navigate: (to: string) => void }) {
         </a>
       </PageHeader>
       <section className="settings-panel">
+        <h2>Eroko · AGPL-3.0-only</h2>
+        <div className="action-row">
+          <a className="chip" href="https://github.com/RickyUKI/Eroko" rel="noreferrer" target="_blank">
+            {t('获取源代码')}
+          </a>
+          <a className="chip" href="https://github.com/RickyUKI/Eroko/blob/main/LICENSE" rel="noreferrer" target="_blank">
+            AGPL-3.0-only
+          </a>
+          <a className="chip" href="https://github.com/RickyUKI/Eroko/blob/main/NOTICE.md" rel="noreferrer" target="_blank">
+            {t('开源许可与声明')}
+          </a>
+        </div>
         <h2>HentaiPark · AGPL-3.0-only</h2>
         <p style={{ lineHeight: 1.7 }}>
           {t(

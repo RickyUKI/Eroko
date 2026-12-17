@@ -916,6 +916,9 @@ export function SettingsPage({ navigate }: { navigate: (url: string) => void }) 
             <a className="chip" href="/licenses" onClick={link}>
               {t('开源许可与声明')}
             </a>
+            <a className="chip" href="https://github.com/RickyUKI/Eroko" rel="noreferrer" target="_blank">
+              Eroko · {t('获取源代码')}
+            </a>
           </div>
           <details>
             <summary>{t('关于与诊断')}</summary>

@@ -731,7 +731,7 @@ private struct AppleSettingsForm<Content: View>: View {
         case .network: ["HTTP 代理", "省流量模式", "未设置（使用系统网络 / VPN）"]
         case .storage: ["备份与恢复", "创建备份", "自动备份", "媒体缓存", "主页数据缓存", "清除某个站点的 Cookie", "删除已读章节的下载"]
         case .interests: appleCategoryOptions.map(\.label)
-        case .about: ["运行日志", "版本"]
+        case .about: ["运行日志", "版本", "获取源代码", "开源许可证"]
         }
         return [topic.rawValue] + labels
     }
@@ -854,6 +854,19 @@ private struct AppleSettingsForm<Content: View>: View {
                     }.padding(.vertical, 6)
                     Button { runtimeLog = true } label: { Label(access.tr("运行日志"), systemImage: "list.bullet.rectangle") }
                         .accessibilityIdentifier("settings-runtime-log")
+                }
+                if let repository = URL(string: "https://github.com/RickyUKI/Eroko") {
+                    Section {
+                        Link(destination: repository) {
+                            Label(access.tr("获取源代码"), systemImage: "chevron.left.forwardslash.chevron.right")
+                        }
+                        Link(destination: repository.appendingPathComponent("blob/main/LICENSE")) {
+                            Label(access.tr("开源许可证") + " · AGPL-3.0-only", systemImage: "doc.text")
+                        }
+                        Link(destination: repository.appendingPathComponent("blob/main/NOTICE.md")) {
+                            Label("Eroko · Hentai-Park", systemImage: "person.2")
+                        }
+                    }
                 }
             }
             if access.failed { Text(access.tr("保存失败，请重试")).foregroundColor(.red) }
