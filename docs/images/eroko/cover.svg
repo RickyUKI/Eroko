@@ -1,0 +1,66 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 340" width="1200" height="340" role="img" aria-labelledby="title desc">
+  <title id="title">Eroko · iPhone, iPad and Mac</title>
+  <desc id="desc">The Eroko mark above a mountain lake at sunset, inspired by the sample artwork in the library.</desc>
+  <defs>
+    <clipPath id="card"><rect width="1200" height="340" rx="32"/></clipPath>
+    <linearGradient id="sky" x2="0" y2="1">
+      <stop stop-color="#353478"/><stop offset=".38" stop-color="#8879d3"/><stop offset=".65" stop-color="#ec9baf"/><stop offset=".83" stop-color="#ffc694"/>
+    </linearGradient>
+    <radialGradient id="dusk" cx=".75" cy=".50" r=".37" gradientTransform="translate(0 -0.55) scale(1 2.1)">
+      <stop stop-color="#ffe2ac"/><stop offset=".32" stop-color="#ffaf96" stop-opacity=".75"/><stop offset="1" stop-color="#d369bb" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="ink"><stop stop-color="#181738"/><stop offset=".32" stop-color="#252358" stop-opacity=".92"/><stop offset=".61" stop-color="#39338b" stop-opacity="0"/></linearGradient>
+    <linearGradient id="water" x2="0" y2="1">
+      <stop stop-color="#fdb7a0"/><stop offset=".33" stop-color="#b586bc"/><stop offset="1" stop-color="#5552a1"/>
+    </linearGradient>
+    <linearGradient id="near" x1="0" y1="0" x2=".8" y2=".6"><stop stop-color="#35306f"/><stop offset="1" stop-color="#191936"/></linearGradient>
+    <linearGradient id="mark" x1=".06" y1="0" x2=".86" y2="1">
+      <stop stop-color="#9795ff"/><stop offset=".55" stop-color="#594bdc"/><stop offset="1" stop-color="#291a6a"/>
+    </linearGradient>
+    <linearGradient id="sun" x2="0" y2="1"><stop stop-color="#fff5d5"/><stop offset="1" stop-color="#ffe1bb"/></linearGradient>
+  </defs>
+  <g clip-path="url(#card)">
+    <path fill="url(#sky)" d="M0 0h1200v340H0z"/>
+    <path fill="url(#dusk)" d="M0 0h1200v340H0z"/>
+    <circle cx="900" cy="149" r="90" fill="#fff3cb" opacity=".07"/>
+    <circle cx="900" cy="149" r="72" fill="#fff3cb" opacity=".11"/>
+    <circle cx="900" cy="149" r="58" fill="url(#sun)"/>
+    <path fill="#ffe4c4" opacity=".38" d="M979 123q57-6 71-12l52 1-38 7 65 1-18 3zM681 154l75-6 17 2 59-1-52 5z"/>
+    <path fill="#b678a6" d="M380 216Q520 82 659 151C772 207 770 151 851 185S926 200 1014 148Q1126 87 1200 115V264H380Z"/>
+    <path fill="#805da1" d="M330 162C481 99 528 100 651 162S807 170 882 205Q918 220 991 189C1072 154 1126 125 1200 146V257H330Z"/>
+    <path fill="#594c94" d="M0 110Q352 10 519 151C592 213 654 162 750 205S880 221 938 241L1200 240V300H0Z"/>
+    <path fill="#494386" d="M1200 107C1129 115 1114 155 1045 179S968 216 889 238H1200Z"/>
+    <path fill="url(#water)" d="M490 235H1200V340H490z"/>
+    <path fill="#ffdeb3" opacity=".86" d="M867 235h68l-39 3 25 2-67 1 36-3zM882 244l59-1-38 3 18 1-51 2zM848 254l70-2-9 2-43 2zM898 258h46l-57 3zM867 269l56-2-25 3zM900 275l41-1-27 3zM866 285l41-2-17 3z"/>
+    <path stroke="#edd1de" stroke-width="1.5" opacity=".62" stroke-linecap="round" d="M752 243h34m-9 3h18m178-1h48m-193 21h20m-101 8h61m146-3h29m-155 27h45m-99-9h25m105 15h39"/>
+    <path fill="#373572" d="M0 168C128 120 276 57 462 127C593 176 567 185 670 203S732 230 822 242H0Z"/>
+    <path fill="#302d64" d="M1200 135C1126 145 1118 192 1079 208S1007 229 956 243H1200Z"/>
+    <path fill="#393066" d="M0 118C295 172 434 129 540 194S680 221 765 264H0Z"/>
+    <path fill="#262354" d="M0 102C115 96 313 165 411 196S591 210 721 275L538 279 0 300Z"/>
+    <path fill="#24204b" d="M1200 188C1117 212 1104 243 1049 257L1005 263H1200Z"/>
+    <path fill="url(#ink)" d="M0 0h1200v340H0z"/>
+    <path fill="url(#near)" d="M0 206C225 276 452 170 648 272Q749 317 888 340H0Z"/>
+    <path fill="#181833" d="M1200 228C1130 239 1107 276 1054 293S977 302 910 340H1200Z"/>
+    <g fill="#fff" opacity=".8">
+      <circle cx="120" cy="52" r="1.4"/><circle cx="234" cy="75" r="1"/><circle cx="416" cy="39" r="1.2"/>
+      <circle cx="538" cy="73" r="1.8"/><circle cx="652" cy="47" r="1.4"/><circle cx="768" cy="76" r="1"/>
+      <circle cx="814" cy="29" r="1.2"/><circle cx="1092" cy="58" r="1.3"/><circle cx="1154" cy="39" r="1.6"/>
+      <path d="M604 88l1.6 6 6 1.5-6 1.5-1.6 6-1.6-6-6-1.5 6-1.5zM1026 26l1 4 4 1-4 1-1 4-1-4-4-1 4-1z"/>
+    </g>
+    <path d="M743 110q12-1 18 6 3-8 14-11M784 95q7 0 11 4 3-6 10-7M716 128q7-1 10 3 2-4 8-6" stroke="#43326e" stroke-width="2.6" fill="none" stroke-linecap="round"/>
+    <g transform="translate(802 235)">
+      <path fill="#fff1dc" d="M0 21L15 0v21zM18 4l7 17h-7z"/>
+      <path fill="#29214e" d="M-3 23h32l-6 4H2z"/>
+      <path fill="#503978" opacity=".5" d="M2 29h22l-6 2-14 1zM10 34h9l-4 2z"/>
+    </g>
+    <g transform="translate(85 98) scale(1.12)">
+      <rect x=".5" y=".5" width="99" height="99" rx="23" fill="url(#mark)" stroke="#c9c7ff" stroke-opacity=".4"/>
+      <path d="M28 55 71 43C64 14 20 24 27 58C30 72 45 79 59 73" fill="none" stroke="#fff" stroke-width="11" stroke-linecap="round" stroke-linejoin="round"/>
+      <circle cx="73.5" cy="60.5" r="7.5" fill="#ffb38a"/>
+    </g>
+    <g font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">
+      <text x="225" y="174" font-size="102" font-weight="700" letter-spacing="-2" fill="#fff">Eroko</text>
+      <text x="232" y="211" font-size="22" letter-spacing="2.1" font-weight="500" fill="#d7d4ff">iPhone · iPad · Mac</text>
+    </g>
+  </g>
+</svg>
