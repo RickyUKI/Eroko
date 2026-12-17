@@ -1,0 +1,845 @@
+import ParkCore
+import SwiftUI
+
+@MainActor struct HistoryRowMenu: ViewModifier {
+    let enabled: Bool
+    let work: LibraryWork
+    let session: ProgressSession?
+    let offersInteractions: Bool
+    let tr: (String) -> String
+    let detail: () -> Void
+    @State private var removing = false
+    @State private var categories = false
+    @State private var authors = false
+    @State private var interactions = false
+    @State private var failed = false
+    @State private var busy = false
+    @ViewBuilder func body(content: Content) -> some View {
+        if enabled, let session {
+            content.contextMenu {
+                Button(tr("详情"), action: detail)
+                if offersInteractions { Button(tr("原站互动")) { interactions = true } }
+                Button(tr(work.favorite ? "取消应用内收藏" : "应用内收藏")) {
+                    run { try await session.setStoredFavorite(work, enabled: !work.favorite) }
+                }
+                if work.favorite { Button(tr("设置分类")) { categories = true } }
+                Button(tr("屏蔽作品")) { run { try await session.blockHistoryWork(work) } }
+                Button(tr("屏蔽作者")) { authors = true }
+                Button(tr("移除记录"), role: .destructive) { removing = true }
+            }.disabled(busy)
+            .alert(tr("移除记录"), isPresented: $removing) {
+                Button(tr("取消"), role: .cancel) {}
+                Button(tr("移除记录"), role: .destructive) { run { try await session.removeHistory([work]) } }
+            } message: { Text(work.title + "\n" + tr("从继续阅读与历史中移除，章节的已读状态会保留。")) }
+            .alert(tr("操作失败，请重试"), isPresented: $failed) { Button(tr("确定")) {} }
+            .sheet(isPresented: $categories) { DownloadCategorySheet(work: work, session: session, tr: tr, favoriteOnly: true) }
+            .sheet(isPresented: $authors) { HistoryAuthors(work: work,session: session,tr: tr) }
+            .sheet(isPresented: $interactions) {
+                if let library = InstalledSources.library { HistorySiteInteractions(work: work,session: session,library: library,tr: tr) }
+            }
+        } else { content }
+    }
+    private func run(_ action: @escaping () async throws -> Void) {
+        guard !busy else { return }
+        busy = true
+        Task {
+            defer { busy = false }
+            do { try await action() } catch { failed = true }
+        }
+    }
+}
+
+@MainActor private struct HistoryAuthors: View {
+    let work: LibraryWork
+    let session: ProgressSession
+    let tr: (String)->String
+    @Environment(\.dismiss) private var dismiss
+    @StateObject private var prompt = SitePrompt()
+    @State private var authors: [String]?
+    @State private var chosen: String?
+    @State private var failed = false
+    @State private var busy = false
+    @State private var revision = 0
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(tr("屏蔽作者")).font(.headline)
+            Text(work.title)
+            if let authors {
+                if authors.isEmpty { Text(tr("本站未提供作者信息")) }
+                else {
+                    Picker(tr("作者"), selection: $chosen) {
+                        ForEach(authors,id: \.self) { Text($0).tag(Optional($0)) }
+                    }
+                }
+            } else if !failed { ProgressView() }
+            if failed { Button(tr("操作失败，请重试")) { revision += 1 } }
+            HStack {
+                Button(tr("取消")) { dismiss() }.keyboardShortcut(.cancelAction)
+                Spacer()
+                Button(tr("确定")) {
+                    guard let chosen else { return }
+                    busy = true
+                    Task {
+                        defer { busy = false }
+                        do { try await session.blockHistoryWork(work, author: chosen); dismiss() } catch { failed = true }
+                    }
+                }.keyboardShortcut(.defaultAction).disabled(chosen == nil)
+            }
+        }.padding().disabled(busy).interactiveDismissDisabled(busy)
+        .task(id: revision) {
+            failed = false
+            do {
+                var values = try await session.storedAuthors(work)
+                if values.isEmpty, let library = InstalledSources.library,
+                   let site = try await session.installedSites(library).first(where: { $0.key == work.source }), site.detail {
+                    let item = try await prompt.perform { try await session.siteDetail(library,site:work.source,id:work.workId,confirmation:$0) }
+                    values = item.authors ?? []
+                }
+                try Task.checkCancellation()
+                var seen = Set<String>()
+                authors = values.map { $0.trimmingCharacters(in:.whitespacesAndNewlines) }.filter { !$0.isEmpty && seen.insert($0).inserted }
+                chosen = authors?.first
+            } catch { if !Task.isCancelled { failed = true } }
+        }.siteConfirmation(prompt,tr:tr)
+    }
+}
+
+@MainActor struct HistorySiteInteractions: View {
+    let work: LibraryWork
+    let session: ProgressSession
+    let library: SourceLibrary
+    let tr: (String)->String
+    @Environment(\.dismiss) private var dismiss
+    @State private var interactions: [ProgressSession.Interaction]?
+    @State private var error: String?
+    @State private var busy = false
+    @State private var rating = 3.0
+    @State private var target: InstalledSite?
+    @State private var folders: [ProgressSession.SiteFolder] = []
+    @State private var choosing = false
+    @State private var folderError = false
+    @State private var reload = 0
+    var body: some View {
+        VStack(spacing: 0) {
+            ParkTitleBar(backTitle: tr("完成"), title: tr("原站互动"), back: { dismiss() })
+                .keyboardShortcut(.cancelAction)
+            List {
+                HStack(spacing: 12) {
+                    ParkGlyph(name: "bubble.left.and.bubble.right.fill", tint: ParkTone.iris, size: 42)
+                    Text(work.title).font(.headline)
+                }.padding(.vertical, 8)
+                if let interactions {
+                    ForEach(interactions) { item in
+                        if item.type == "rating" {
+                            Stepper(value:$rating,in:0.5...5,step:0.5) { Text(tr("原站评分") + " · " + String(rating)) }
+                            Button { update(.rating(stars: rating)) } label: {
+                                Label(tr("原站评分"), systemImage: "star.fill").frame(maxWidth: .infinity)
+                            }.parkSecondary().controlSize(.large)
+                        } else if item.type == "favorite", let target {
+                            Button { choosing = true } label: {
+                                Label(tr("原站收藏"), systemImage: item.value == .flag(true) ? "heart.fill" : "heart")
+                            }.parkSecondary().controlSize(.large)
+                                .confirmationDialog(tr("选择原站收藏夹"), isPresented: $choosing, titleVisibility: .visible) {
+                                    ForEach(folders) { folder in
+                                        Button(folder.name) { update(.favoriteIn(folder: folder.id)) }
+                                    }
+                                    if item.value == .flag(true) && item.canUnset != false {
+                                        Button(tr("取消原站收藏"), role: .destructive) { update(.favorite(enabled: false)) }
+                                    }
+                                    Button(tr("取消"), role: .cancel) {}
+                                }
+                                .task(id: reload) {
+                                    folderError = false
+                                    do {
+                                        let response = try await session.siteFavoriteFolders(library, site: target)
+                                        try Task.checkCancellation()
+                                        folders = response
+                                        folderError = response.isEmpty
+                                    } catch { if !Task.isCancelled { folderError = true } }
+                                }
+                                .disabled(folders.isEmpty && (item.value != .flag(true) || item.canUnset == false))
+                            if folderError {
+                                Button(tr("操作失败，请重试")) { reload += 1 }
+                            } else if folders.isEmpty { ProgressView() }
+                        } else {
+                            let active = item.value == .flag(true)
+                            Toggle(tr(item.type == "like" ? "原站点赞" : "原站收藏"), isOn: Binding(get: { active },set: { on in
+                                update(item.type == "like" ? .like(enabled:on) : .favorite(enabled:on))
+                            })).disabled(active && item.canUnset == false)
+                        }
+                    }
+                }
+                if busy { ProgressView().frame(maxWidth: .infinity) }
+                if let error {
+                    Text(tr(error))
+                    if error != "本站未提供原站互动" { Button(tr("重试")) { reload += 1 } }
+                }
+            }.parkInsetList()
+        }.parkCanvas(ParkTone.iris).disabled(busy).interactiveDismissDisabled(busy)
+        .task(id: reload) { await perform(nil) }
+        .onReceive(NotificationCenter.default.publisher(for: .parkSiteAccountChanged)) { event in
+            if event.object as? String == work.source { dismiss() }
+        }
+    }
+    private func update(_ change: SitePreference) { guard !busy else { return }; Task { await perform(change) } }
+    private func perform(_ change: SitePreference?) async {
+        guard !busy else { return }
+        busy = true; error = nil
+        defer { busy = false }
+        do {
+            if change == nil {
+                let sites = try await session.installedSites(library)
+                target = sites.first { $0.key == work.source && $0.favoriteTarget }
+            }
+            let next = try await session.siteInteractions(library,work:work,change:change)
+            try Task.checkCancellation()
+            interactions = next
+            if case .number(let value) = next.first(where: { $0.type == "rating" })?.value { rating = NSDecimalNumber(decimal:value).doubleValue }
+        } catch SourceFailure.Unsupported { self.error = "本站未提供原站互动" }
+        catch SourceFailure.LoginRequired {
+            folders = []
+            interactions = nil
+            self.error = "登录后可使用原站收藏"
+        }
+        catch { if !Task.isCancelled { self.error = "操作失败，请重试" } }
+    }
+}
+
+@MainActor struct SiteFavoritesEntry: View {
+    let session: ProgressSession
+    let library: SourceLibrary
+    let locale: String
+    let incognito: Bool
+    let tr: (String) -> String
+    @State private var sites: [InstalledSite] = []
+    @State private var selected: InstalledSite?
+    @State private var revision = 0
+    @State private var failed = false
+    @State private var loaded = false
+
+    var body: some View {
+        Group {
+            if failed {
+                Button(tr("站点加载失败，请重试")) { revision += 1 }
+            } else if !loaded {
+                ProgressView()
+            } else if !sites.isEmpty {
+                Menu {
+                    ForEach(sites) { site in
+                        Button(site.name ?? site.key) { selected = site }
+                    }
+                } label: {
+                    CollectionCommand(title: tr("站点收藏"), icon: "star")
+                }.buttonStyle(.plain)
+            } else { EmptyView() }
+        }
+        .sheet(item: $selected) { site in
+            SiteFavoritesSheet(session: session, library: library, site: site,
+                               locale: locale, incognito: incognito, tr: tr)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .parkHomeSiteVisibilityChanged)) { _ in
+            selected = nil
+            revision += 1
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .parkSiteOrderChanged)) { _ in
+            selected = nil
+            revision += 1
+        }
+        .task(id: revision) {
+            do {
+                let result = try await session.installedSites(library)
+                try Task.checkCancellation()
+                sites = result.filter { $0.favorites && $0.detail }
+                failed = false
+                loaded = true
+            } catch { if !Task.isCancelled { failed = true } }
+        }
+    }
+}
+
+@MainActor private struct SiteFavoritesSheet: View {
+    let session: ProgressSession
+    let library: SourceLibrary
+    let site: InstalledSite
+    let locale: String
+    let incognito: Bool
+    let tr: (String) -> String
+    @Environment(\.dismiss) private var dismiss
+    @State private var folders: [ProgressSession.SiteFolder] = []
+    @State private var folder: String?
+    @State private var items: [SiteWork] = []
+    @State private var selected: SiteWork?
+    @State private var page = 0
+    @State private var cursor: String?
+    @State private var next = false
+    @State private var revision = 0
+    @State private var append = false
+    @State private var loading = true
+    @State private var error: String?
+    @State private var login = false
+    @StateObject private var translationPage = TranslationPage()
+
+    var body: some View {
+        VStack {
+            HStack {
+                ParkBack(tr("返回")) { dismiss() }
+                Text(site.name ?? site.key).font(.headline)
+                Spacer()
+                Button { request() } label: { Label(tr("刷新"), systemImage: "arrow.clockwise") }
+                    .disabled(loading)
+            }.parkHeader()
+            List {
+                Picker(tr("站点收藏"), selection: $folder) {
+                    Text(tr("全部收藏")).tag(String?.none)
+                    ForEach(folders) { Text($0.name).tag(Optional($0.id)) }
+                }.pickerStyle(.menu).disabled(folders.isEmpty)
+                ForEach(items) { item in
+                    Button { selected = item } label: {
+                        RemoteText(original: item.title, dictionary: nil, session: session, library: library,
+                                   locale: locale, page: translationPage)
+                    }
+                }
+                if loading {
+                    ProgressView()
+                } else if let error {
+                    Text(tr(error))
+                    if error == "登录后可使用原站收藏" {
+                        Button(tr("去登录")) { login = true }
+                    }
+                    Button(tr("重试")) { request(append: append) }
+                } else if next {
+                    Button(tr("加载更多")) { request(append: true) }
+                } else if items.isEmpty { Text(tr("暂无内容")) }
+            }
+        }
+        .onChange(of: folder) {
+            clearPage()
+            request()
+        }
+        .sheet(item: $selected) { work in
+            SiteDetails(session: session, library: library, site: site, workId: work.id, preview: work,
+                        locale: locale, incognito: incognito, tr: tr, close: { selected = nil })
+        }
+        .sheet(isPresented: $login) {
+            SiteSettingsPage(session: session, library: library, site: site, locale: locale,
+                             tr: tr, openLogin: true, signedIn: { login = false })
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .parkSiteAccountChanged)) { event in
+            guard event.object as? String == site.key else { return }
+            selected = nil
+            folders = []
+            folder = nil
+            clearPage()
+            request()
+        }
+        .task(id: revision) { await load() }
+    }
+
+    private func clearPage() {
+        items = []
+        page = 0
+        next = false
+        cursor = nil
+    }
+
+    private func request(append: Bool = false) {
+        self.append = append
+        loading = true
+        error = nil
+        revision += 1
+    }
+
+    private func load() async {
+        let epoch = revision
+        let number = append ? page + 1 : 1
+        let current = folder
+        defer { if epoch == revision { loading = false } }
+        do {
+            if !append {
+                let result = try await session.siteFavoriteFolders(library, site: site)
+                guard epoch == revision, !Task.isCancelled else { return }
+                folders = result
+                if let current, !result.contains(where: { $0.id == current }) {
+                    folder = nil
+                    return
+                }
+            }
+            let result = try await session.siteFavorites(library, site: site, folder: current,
+                                                        page: number, cursor: append ? cursor : nil)
+            guard epoch == revision, !Task.isCancelled else { return }
+            var merged = append ? items : []
+            var seen = Set(merged.map(\.id))
+            merged.append(contentsOf: result.items.filter { seen.insert($0.id).inserted })
+            items = merged
+            cursor = result.cursor
+            next = result.hasNext
+            page = number
+        } catch {
+            guard epoch == revision, !Task.isCancelled else { return }
+            if case SourceFailure.LoginRequired = error { self.error = "登录后可使用原站收藏" }
+            else { self.error = "站点加载失败，请重试" }
+        }
+    }
+}
+
+enum HistoryVisible {
+    static func filter(_ works: [LibraryWork], source: String?, query: String) -> [LibraryWork] {
+        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        return works.filter { (source == nil || $0.source == source) && (term.isEmpty || $0.title.localizedCaseInsensitiveContains(term)) }
+    }
+    static func all(_ ids: Set<LibraryWorkID>, selected: Set<LibraryWorkID>) -> Bool {
+        !ids.isEmpty && ids.isSubset(of: selected)
+    }
+    static func toggleAll(_ ids: Set<LibraryWorkID>, selected: Set<LibraryWorkID>) -> Set<LibraryWorkID> {
+        all(ids, selected: selected) ? [] : ids
+    }
+}
+
+private struct HistoryDay: Identifiable {
+    let id: Date
+    var rows: [LibraryWork]
+
+    func label(_ tr: (String) -> String) -> String {
+        if Calendar.current.isDateInToday(id) { return tr("今天") }
+        if Calendar.current.isDateInYesterday(id) { return tr("昨天") }
+        return id.formatted(date: .abbreviated, time: .omitted)
+    }
+}
+
+/// History has a wider visibility policy than the continue-reading strip.
+/// Keep the last committed snapshot during refresh; never use a position
+/// from another visit to resume or delete a newer record.
+@MainActor private final class HistoryIndex: ObservableObject {
+    struct Snapshot {
+        var works: [LibraryWork] = []
+        var cards: [LibraryWorkID: WorkCardHistory] = [:]
+        var siteNames: [String: String] = [:]
+        var domains: [String: String] = [:]
+        var availableDomains: Set<String> = []
+    }
+
+    @Published private(set) var snapshot = Snapshot()
+    @Published private(set) var days: [HistoryDay] = []
+    @Published private(set) var grid = false
+    @Published private(set) var loading = true
+    @Published private(set) var failed = false
+    private(set) var sources: [String] = []
+    private(set) var filtered: [LibraryWork] = []
+    private(set) var ids: Set<LibraryWorkID> = []
+    private var generation = 0
+    private var layoutGeneration = 0
+
+    func refresh(_ session: ProgressSession) async -> Bool {
+        generation &+= 1
+        let token = generation
+        let layoutToken = layoutGeneration
+        defer { if generation == token && !Task.isCancelled { loading = false } }
+        do {
+            let raw = try await session.libraryWorks()
+            try Task.checkCancellation()
+            let rows = NextEngine.library(raw).history
+            let cards = try await session.workCardHistoryByWork()
+            let layout = try await session.historyGrid()
+            var domains = [String: String](), names = [String: String]()
+            if let library = InstalledSources.library, let sites = try? await session.installedSites(library) {
+                for site in sites {
+                    domains[site.key] = site.category
+                    names[site.key] = site.name
+                }
+            }
+            try Task.checkCancellation()
+            guard generation == token else { return false }
+            let available = Set(rows.compactMap { domains[$0.source] ?? $0.contentDomain })
+            snapshot = Snapshot(works: rows, cards: cards, siteNames: names, domains: domains,
+                                availableDomains: available)
+            if layoutToken == layoutGeneration { grid = layout }
+            failed = false
+            return true
+        } catch {
+            if generation == token && !Task.isCancelled { failed = true }
+            return false
+        }
+    }
+
+    func changeLayout(_ session: ProgressSession) async throws {
+        let requested = !grid
+        try await session.setHistoryGrid(requested)
+        layoutGeneration &+= 1
+        grid = requested
+    }
+
+    func rebuild(scope: HistoryShelf.Scope, source: String?, query: String) {
+        let subset: [LibraryWork]
+        switch scope {
+        case .all: subset = snapshot.works
+        case .domain(let domain):
+            subset = snapshot.works.filter { (snapshot.domains[$0.source] ?? $0.contentDomain) == domain }
+        }
+        sources = Set(subset.map(\.source)).sorted()
+        filtered = HistoryVisible.filter(subset, source: source, query: query)
+        ids = Set(filtered.map(\.libraryID))
+        let calendar = Calendar.current
+        var groups: [HistoryDay] = []
+        for work in filtered {
+            guard let ms = work.historyMs else { continue }
+            let date = Date(timeIntervalSince1970: Double(ms) / 1000)
+            let day = calendar.startOfDay(for: date)
+            if groups.last?.id == day { groups[groups.count - 1].rows.append(work) }
+            else { groups.append(HistoryDay(id: day, rows: [work])) }
+        }
+        days = groups
+    }
+
+    func card(_ work: LibraryWork) -> WorkCardHistory? {
+        guard let card = snapshot.cards[work.libraryID], card.history.timeMs == work.historyMs else { return nil }
+        return card
+    }
+}
+
+@MainActor struct HistoryShelf: View {
+    enum Scope: Hashable, Identifiable {
+        case all, domain(String)
+        var id: Self { self }
+    }
+
+    let session: ProgressSession
+    let locale: String
+    let incognito: Bool
+    let tr: (String) -> String
+    let resume: (LibraryWork, String) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.sizeCategory) private var size
+    @Environment(\.colorScheme) private var scheme
+    @StateObject private var history = HistoryIndex()
+    @State private var scope: Scope
+    @State private var source: String?
+    @State private var query = ""
+    @State private var busy = false
+    @State private var failed = false
+    @State private var selecting = false
+    @State private var selected = Set<LibraryWorkID>()
+    @State private var target: LibraryWork?
+    @State private var removal = [LibraryWork]()
+    @State private var confirming = false
+    @State private var revision = 0
+
+    init(session: ProgressSession, locale: String, incognito: Bool, tr: @escaping (String) -> String,
+         scope: Scope = .all, resume: @escaping (LibraryWork, String) -> Void) {
+        self.session = session
+        self.locale = locale
+        self.incognito = incognito
+        self.tr = tr
+        self._scope = State(initialValue: scope)
+        self.resume = resume
+    }
+
+    var body: some View {
+        Group {
+            if let work = target {
+                StoredSiteDetails(session: session, source: work.source, workId: work.workId, title: work.title,
+                                  locale: locale, incognito: incognito, tr: tr, back: { target = nil })
+            } else {
+                VStack(spacing: 0) {
+                    header
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 14) {
+                            if !history.snapshot.works.isEmpty { filters }
+                            if history.failed || failed {
+                                Button { revision += 1 } label: {
+                                    Label(tr("操作失败，请重试"), systemImage: "arrow.clockwise")
+                                }.parkSecondary().controlSize(.large)
+                            }
+                            content
+                        }
+                        .padding(.horizontal, ParkGap.page).padding(.top, 8).padding(.bottom, 24)
+                        .frame(maxWidth: 980).frame(maxWidth: .infinity)
+                    }.parkScroll()
+                }
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    if selecting { selectionBar }
+                }
+                .nextCanvas()
+            }
+        }
+        #if os(macOS)
+        .frame(minWidth: 420, idealWidth: 560, minHeight: 320, idealHeight: 440)
+        #endif
+        .disabled(busy)
+        .interactiveDismissDisabled(selecting || busy || target != nil)
+        .onReceive(NotificationCenter.default.publisher(for: .parkHistoryChanged)) { _ in revision += 1 }
+        .task(id: revision) {
+            if await history.refresh(session) {
+                failed = false
+                history.rebuild(scope: scope, source: source, query: query)
+                selected.formIntersection(history.ids)
+                if history.ids.isEmpty { clearSelection() }
+            }
+        }
+        .alert(tr(selecting ? "删除选中的历史记录？" : "清空历史记录？"), isPresented: $confirming) {
+            Button(tr("取消"), role: .cancel) { removal.removeAll() }
+            Button(tr("删除"), role: .destructive) { remove() }
+        } message: {
+            Text(tr("从继续阅读与历史中移除，章节的已读状态会保留。") + "\n" +
+                 tr("已选择 {value0} 项").replacingOccurrences(of: "{value0}", with: String(removal.count)))
+        }
+    }
+
+    private var header: some View {
+        HStack(spacing: 8) {
+            ParkBack(tr("返回")) { if selecting { clearSelection() } else { dismiss() } }
+                .keyboardShortcut(.cancelAction)
+            Text(tr("浏览历史")).font(.headline).accessibilityAddTraits(.isHeader)
+            Spacer(minLength: 0)
+            if selecting {
+                Button(tr("取消"), action: clearSelection).parkSecondary()
+            } else if !history.snapshot.works.isEmpty {
+                CollectionLayoutButton(grid: history.grid, tr: tr, change: changeLayout)
+                    .accessibilityIdentifier("history-layout")
+                Menu {
+                    Button { selecting = true } label: { Label(tr("批量选择"), systemImage: "checkmark.circle") }
+                        .disabled(history.filtered.isEmpty)
+                    Button(role: .destructive) { propose(history.filtered) } label: {
+                        Label(tr("清空历史"), systemImage: "trash")
+                    }.disabled(history.filtered.isEmpty || !query.isEmpty)
+                } label: { ParkControlIcon(symbol: "ellipsis") }
+                    .parkRoundButton().accessibilityLabel(tr("更多")).accessibilityIdentifier("history-more")
+            }
+        }.parkHeader()
+    }
+
+    private var scopeTitle: String {
+        if case .domain(let category) = scope, let option = appleCategoryOptions.first(where: { $0.id == category }) {
+            return tr(option.label)
+        }
+        return tr("全部分类")
+    }
+
+    private var filters: some View {
+        VStack(spacing: 6) {
+            ParkSearchField(title: tr("搜索历史"), text: $query, clearTitle: tr("清空"), submit: {})
+                .onChange(of: query) { changedFilter() }
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 18) {
+                    Menu {
+                        Picker(tr("内容范围"), selection: Binding(get: { scope }, set: {
+                            scope = $0
+                            source = nil
+                            changedFilter()
+                        })) {
+                            Text(tr("全部分类")).tag(Scope.all)
+                            ForEach(appleCategoryOptions.filter {
+                                scope == .domain($0.id) || history.snapshot.availableDomains.contains($0.id)
+                            }) { option in Text(tr(option.label)).tag(Scope.domain(option.id)) }
+                        }
+                    } label: { CollectionFilter(title: scopeTitle, icon: "square.grid.2x2", active: scope != .all) }
+                        .accessibilityIdentifier("history-domain")
+                    Divider().frame(height: 16)
+                    Menu {
+                        Picker(tr("站点"), selection: Binding(get: { source }, set: {
+                            source = $0
+                            changedFilter()
+                        })) {
+                            Text(tr("全部站点")).tag(String?.none)
+                            ForEach(history.sources, id: \.self) { key in
+                                Text(history.snapshot.siteNames[key] ?? key).tag(Optional(key))
+                            }
+                        }
+                    } label: {
+                        CollectionFilter(title: source.map { history.snapshot.siteNames[$0] ?? $0 } ?? tr("全部站点"),
+                                         icon: "globe", active: source != nil)
+                    }.accessibilityIdentifier("history-source")
+                    if source != nil || scope != .all || !query.isEmpty {
+                        Button(action: reset) {
+                            Label(tr("重置"), systemImage: "arrow.counterclockwise")
+                                .font(.subheadline.weight(.medium)).frame(minHeight: 44)
+                        }.foregroundStyle(NextTheme.tint(scheme))
+                    }
+                }.buttonStyle(.plain).fixedSize()
+            }.fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    @ViewBuilder private var content: some View {
+        if history.loading {
+            ProgressView().frame(maxWidth: .infinity).padding(.vertical, 50)
+        } else if history.filtered.isEmpty {
+            if !history.failed {
+                let empty = history.snapshot.works.isEmpty
+                ParkEmptyState(icon: "clock.arrow.circlepath", title: tr(empty ? "暂无浏览记录" : "没有匹配的记录"),
+                    actionTitle: tr(empty ? "发现" : "重置"),
+                    action: { if empty { dismiss() } else { reset() } })
+                    .padding(.top, 36)
+            }
+        } else {
+            ForEach(history.days) { day in
+                HStack(alignment: .firstTextBaseline, spacing: 10) {
+                    Text(day.label(tr)).font(.title2.bold()).accessibilityAddTraits(.isHeader)
+                    Text(String(day.rows.count)).font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
+                }
+                if history.grid {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: size.isAccessibilityCategory ? 240 : 150),
+                                                spacing: 12, alignment: .top)], spacing: 12) {
+                        entries(day.rows)
+                    }
+                } else {
+                    entries(day.rows)
+                }
+            }
+        }
+    }
+
+    private func entries(_ rows: [LibraryWork]) -> some View {
+        ForEach(rows, id: \.libraryID) { work in
+            let saved = history.card(work)
+            let chapter = ProgressSession.historyResumeChapter(work, saved?.history)
+            HistoryEntry(work: work, card: saved,
+                         site: history.snapshot.siteNames[work.source] ?? work.source,
+                         grid: history.grid, marked: selected.contains(work.libraryID), selecting: selecting,
+                         tr: tr, chapter: chapter,
+                         primary: {
+                             if selecting { mark(work) }
+                             else if let chapter, history.grid || work.source == "tavern-session" || work.source == "local" {
+                                 resume(work, chapter)
+                             } else { target = work }
+                         },
+                         toggle: { mark(work) }, details: { target = work },
+                         open: { if let chapter { resume(work, chapter) } })
+        }
+    }
+
+    private var selectionBar: some View {
+        HStack(spacing: 10) {
+            Button {
+                selected = HistoryVisible.toggleAll(history.ids, selected: selected)
+            } label: {
+                Text(tr(HistoryVisible.all(history.ids, selected: selected) ? "取消全选" : "全选"))
+                    .frame(minWidth: 44, minHeight: 44)
+            }.disabled(history.ids.isEmpty)
+            Spacer(minLength: 0)
+            Text(tr("已选择 {value0} 项").replacingOccurrences(of: "{value0}", with: String(selected.count)))
+                .font(.subheadline.weight(.semibold).monospacedDigit())
+            Spacer(minLength: 0)
+            Button(role: .destructive) {
+                propose(history.filtered.filter { selected.contains($0.libraryID) })
+            } label: { ParkControlIcon(symbol: "trash") }
+                .accessibilityLabel(tr("删除")).disabled(selected.isEmpty)
+        }.padding(.horizontal, 16).padding(.vertical, 8).parkGlass()
+            .padding(.horizontal, ParkGap.page).padding(.vertical, 8)
+    }
+
+    private func clearSelection() {
+        selected.removeAll()
+        selecting = false
+    }
+
+    private func changedFilter() {
+        clearSelection()
+        history.rebuild(scope: scope, source: source, query: query)
+    }
+
+    private func reset() {
+        query = ""
+        scope = .all
+        source = nil
+        changedFilter()
+    }
+
+    private func mark(_ work: LibraryWork) {
+        selecting = true
+        if !selected.insert(work.libraryID).inserted { selected.remove(work.libraryID) }
+    }
+
+    private func changeLayout() {
+        guard !busy else { return }
+        busy = true
+        Task {
+            defer { busy = false }
+            do { try await history.changeLayout(session); failed = false }
+            catch { failed = true }
+        }
+    }
+
+    private func propose(_ rows: [LibraryWork]) {
+        guard !rows.isEmpty else { return }
+        removal = rows
+        confirming = true
+    }
+
+    private func remove() {
+        guard !busy, !removal.isEmpty else { return }
+        let snapshot = removal
+        busy = true
+        Task {
+            defer { busy = false; removal.removeAll() }
+            do { try await session.removeHistory(snapshot); clearSelection() }
+            catch { failed = true }
+        }
+    }
+}
+
+@MainActor private struct HistoryEntry: View {
+    let work: LibraryWork
+    let card: WorkCardHistory?
+    let site: String
+    let grid: Bool
+    let marked: Bool
+    let selecting: Bool
+    let tr: (String) -> String
+    let chapter: String?
+    let primary: () -> Void
+    let toggle: () -> Void
+    let details: () -> Void
+    let open: () -> Void
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 10) {
+            Button(action: primary) {
+                VStack(alignment: .leading, spacing: 9) {
+                    HStack(spacing: 6) {
+                        ParkSiteAvatar(key: work.source, name: site, brandColor: nil, size: 22)
+                        Text(work.source == "local" ? tr("本地") : site)
+                            .font(.caption.weight(.semibold)).lineLimit(1)
+                        Spacer(minLength: 0)
+                        if selecting { CollectionMark(selected: marked) }
+                        else if let ms = work.historyMs {
+                            Text(Date(timeIntervalSince1970: Double(ms) / 1000), style: .time)
+                                .font(.caption.monospacedDigit()).foregroundStyle(.secondary).lineLimit(1)
+                        }
+                    }
+                    Text(work.title).font(grid ? .subheadline.bold() : .headline)
+                        .lineLimit(grid ? 3 : 2).frame(maxWidth: .infinity, alignment: .leading)
+                    if let title = card?.history.chapterTitle, !title.isEmpty && title != work.title {
+                        Text(title).font(.footnote).foregroundStyle(.secondary).lineLimit(2)
+                    }
+                    if let card, card.fraction > 0 {
+                        ProgressView(value: Double(card.fraction)).tint(NextTheme.tint(scheme))
+                            .accessibilityLabel(Text(tr("阅读进度")))
+                    }
+                }.multilineTextAlignment(.leading).contentShape(Rectangle())
+            }.buttonStyle(.plain).accessibilityAddTraits(marked ? .isSelected : [])
+            if !grid && !selecting && chapter != nil {
+                Button(action: open) {
+                    Image(systemName: work.media == "video" || work.media == "voice" ? "play.fill" : "arrow.forward")
+                        .font(.system(size: 17, weight: .semibold)).frame(width: 44, height: 44)
+                        .foregroundStyle(NextTheme.tint(scheme)).background(NextTheme.tint(scheme).opacity(0.12), in: Circle())
+                        .contentShape(Circle())
+                }.buttonStyle(.plain).accessibilityLabel(Text(tr("继续") + " " + work.title))
+            }
+        }
+        .padding(15).frame(maxWidth: .infinity, alignment: .leading)
+        .background(NextTheme.paper(scheme), in: RoundedRectangle(cornerRadius: 19, style: .continuous))
+        .overlay {
+            if marked {
+                RoundedRectangle(cornerRadius: 19).strokeBorder(NextTheme.tint(scheme), lineWidth: 2)
+                    .allowsHitTesting(false)
+            }
+        }
+        .contextMenu {
+            Button(action: toggle) { Label(tr("批量选择"), systemImage: "checkmark.circle") }
+            if !selecting && work.source != "tavern-session" {
+                Button(action: details) { Label(tr("详情"), systemImage: "info.circle") }
+            }
+        }
+    }
+}

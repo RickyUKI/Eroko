@@ -1,0 +1,3 @@
+"NSFaceIDUsageDescription" = "本人認証で Eroko のロックを解除します。";
+"NSPhotoLibraryAddUsageDescription" = "選択した画像を写真ライブラリに保存します。";
+"NSPhotoLibraryUsageDescription" = "選択した画像を写真ライブラリの Eroko アルバムに保存します。";

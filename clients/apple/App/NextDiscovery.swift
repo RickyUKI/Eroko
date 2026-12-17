@@ -1,0 +1,788 @@
+import ParkCore
+import SwiftUI
+
+/// One committed page window. A failed request never advances the cursor; a retry
+/// therefore asks for the same page. Repeated opaque cursors cannot loop forever.
+struct DiscoveryWindow {
+    private(set) var works: [SiteWork] = []
+    private(set) var hasNext = false
+    private(set) var nextPage = 1
+    private(set) var cursor: String?
+    private(set) var paused = false
+    private var consecutiveEmpty = 0
+    private var retainingSnapshot = false
+    private var identities = Set<String>()
+    private var cursors = Set<String>()
+
+    mutating func useSnapshot(_ items: [SiteWork]) {
+        self = DiscoveryWindow()
+        for item in items where identities.insert(item.id).inserted { works.append(item) }
+    }
+
+    mutating func remove(_ id: String) {
+        // Keep the identity reserved to avoid resurrecting a blocked work on a later page.
+        works.removeAll { $0.id == id }
+    }
+
+    mutating func resume() {
+        paused = false
+        consecutiveEmpty = 0
+    }
+
+    mutating func accept(_ items: [SiteWork], page: SiteWorkPage, replacing: Bool, emptyLimit: Int,
+                         preserveEmpty: Bool = false) {
+        if replacing {
+            if preserveEmpty && items.isEmpty && !works.isEmpty {
+                cursors.removeAll()
+                nextPage = 1
+                consecutiveEmpty = 0
+                retainingSnapshot = true
+            } else { self = DiscoveryWindow() }
+        }
+        if retainingSnapshot && !items.isEmpty {
+            works.removeAll()
+            identities.removeAll()
+            retainingSnapshot = false
+        }
+        let before = works.count
+        for item in items where identities.insert(item.id).inserted { works.append(item) }
+        consecutiveEmpty = before == works.count ? consecutiveEmpty + 1 : 0
+        cursor = page.cursor
+        let repeated = page.cursor.map { !cursors.insert($0).inserted } ?? false
+        hasNext = page.hasNext && !repeated
+        if !hasNext && retainingSnapshot {
+            works.removeAll()
+            identities.removeAll()
+            retainingSnapshot = false
+        }
+        paused = hasNext && consecutiveEmpty >= emptyLimit
+        nextPage += 1
+    }
+}
+
+/// Build the per-domain index only on catalog or sort changes. Tapping a disclosure
+/// never runs the plugin catalog, measures endpoints, or filters every installed site.
+private struct DiscoveryIndex {
+    struct Group: Identifiable {
+        let category: AppleCategoryOption
+        let sources: [InstalledSite]
+        let catalogs: [InstalledSite]
+        var id: String { category.id }
+    }
+    let byID: [String: Group]
+
+    init(ordered sites: [InstalledSite]) {
+        let browsable = Dictionary(grouping: sites.filter(\.isBrowsableSite)) { $0.category ?? "" }
+        var index: [String: Group] = [:]
+        for item in appleCategoryOptions {
+            let sources = browsable[item.id] ?? []
+            let catalogs = sites.filter { $0.offersReference(in: item.id) }
+            if !sources.isEmpty || !catalogs.isEmpty {
+                index[item.id] = Group(category: item, sources: sources, catalogs: catalogs)
+            }
+        }
+        byID = index
+    }
+}
+
+private struct DiscoveryScope: Equatable {
+    var dimension = "all"
+    var media = "all"
+}
+
+/// UI choices are optimistic. The core may hold a read lock while a site is
+/// loading; serialize writes but never serialize interaction behind that lock.
+@MainActor @Observable private final class DiscoverySelection {
+    private(set) var expanded = Set<String>()
+    private(set) var scope = DiscoveryScope()
+    private(set) var failed = false
+    private var savedDomains = Set<String>()
+    private var savedScope = DiscoveryScope()
+    private var writing = false
+    private(set) var revision = 0
+
+    func restore(domains: [String], scope: DiscoveryScope, revision: Int) {
+        guard revision == self.revision, !writing else { return }
+        savedDomains = Set(domains)
+        savedScope = scope
+        if expanded != savedDomains { expanded = savedDomains }
+        if self.scope != scope { self.scope = scope }
+        failed = false
+    }
+
+    func toggle(_ domain: String, session: ProgressSession) {
+        expanded.formSymmetricDifference([domain])
+        flush(session)
+    }
+
+    func set(_ key: WritableKeyPath<DiscoveryScope, String>, value: String, session: ProgressSession) {
+        guard scope[keyPath: key] != value else { return }
+        scope[keyPath: key] = value
+        flush(session)
+    }
+
+    private func flush(_ session: ProgressSession) {
+        revision &+= 1
+        failed = false
+        guard !writing else { return }
+        writing = true
+        Task {
+            defer { writing = false; revision &+= 1 }
+            while true {
+                if scope != savedScope {
+                    let target = scope
+                    do {
+                        try await session.setDiscoveryScope(dimension: target.dimension, media: target.media)
+                        savedScope = target
+                    } catch {
+                        if scope == target { scope = savedScope; failed = true }
+                    }
+                } else if let id = expanded.symmetricDifference(savedDomains).first {
+                    let target = expanded.contains(id)
+                    do {
+                        _ = try await session.setHomeDomain(id, expanded: target)
+                        if target { savedDomains.insert(id) } else { savedDomains.remove(id) }
+                    } catch {
+                        if expanded.contains(id) == target {
+                            expanded.formSymmetricDifference([id])
+                            failed = true
+                        }
+                    }
+                } else { return }
+            }
+        }
+    }
+}
+
+/// Independent lazy rows keep each preview's identity stable as other categories expand.
+private enum DiscoveryRow: Identifiable {
+    case heading(DiscoveryIndex.Group)
+    case shelf(InstalledSite)
+
+    var id: String {
+        switch self {
+        case .heading(let group): return "group/" + group.id
+        case .shelf(let site): return "site/" + site.key
+        }
+    }
+}
+
+@MainActor struct HomeSiteGroups<Shortcuts: View>: View {
+    @EnvironmentObject private var displayOrder: SiteDisplayOrder
+    @Environment(\.dataSavingMode) private var savingMode
+    @Environment(\.sizeCategory) private var textSize
+    @Environment(\.colorScheme) private var scheme
+
+    let session: ProgressSession
+    let library: SourceLibrary
+    let interests: [String]
+    let locale: String
+    let incognito: Bool
+    let revision: Int
+    let tr: (String) -> String
+    let search: (String) -> Void
+    let references: (String, [InstalledSite]) -> Void
+    let open: (InstalledSite) -> Void
+    @ViewBuilder let shortcuts: () -> Shortcuts
+
+    @State private var selection = DiscoverySelection()
+    @StateObject private var translation = TranslationPage()
+    @State private var catalog: DiscoveryIndex?
+    @State private var sites: [InstalledSite] = []
+    @State private var order: [String] = []
+    @State private var hidden = Set<String>()
+    @State private var problem: String?
+    @State private var reload = 0
+    @State private var previews = 0
+    @State private var saving = false
+    @State private var optionsSite: InstalledSite?
+    @State private var position: String?
+    @State private var visibility = 0
+
+    private var rows: [DiscoveryRow] {
+        guard let catalog else { return [] }
+        var rows: [DiscoveryRow] = []
+        let active = Set(interests)
+        let ids = discoveryDomains(order: order, dimension: selection.scope.dimension, media: selection.scope.media)
+        for id in ids where active.isEmpty || active.contains(id) {
+            guard let group = catalog.byID[id] else { continue }
+            rows.append(.heading(group))
+            let number = selection.expanded.contains(id) ? group.sources.count : 1
+            for site in group.sources.prefix(number) { rows.append(.shelf(site)) }
+        }
+        return rows
+    }
+
+    var body: some View {
+        GeometryReader { size in
+            let visible = rows
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    shortcuts()
+                    filters.padding(.horizontal, ParkGap.page).padding(.vertical, 10)
+                    if !savingMode.showsHomeFeeds {
+                        Text(tr(savingMode.searchOnlySources ?
+                            "主页和域页仅显示站点入口；站点页不自动加载作品，只响应搜索" :
+                            "主页和域页仅显示站点入口，进入站点后再加载作品"))
+                            .font(.footnote).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .padding(.horizontal, ParkGap.page).padding(.bottom, 12)
+                    }
+                    if let problem {
+                        Button { refresh() } label: {
+                            Label(tr(problem), systemImage: "arrow.clockwise").frame(minHeight: 44)
+                        }.parkSecondary().padding(.horizontal, ParkGap.page)
+                    }
+                    if selection.failed { Text(tr("保存失败，请重试")).font(.footnote).padding(.horizontal, ParkGap.page) }
+                    if catalog == nil && problem == nil {
+                        ProgressView().frame(maxWidth: .infinity, minHeight: 120)
+                    } else if catalog != nil && visible.isEmpty {
+                        ParkEmptyState(icon: "rectangle.stack", title: tr("暂无内容"))
+                    }
+                    ForEach(visible) { row in
+                        switch row {
+                        case .heading(let group):
+                            categoryHeader(group)
+                        case .shelf(let site):
+                            shelf(site, width: size.size.width)
+                        }
+                    }
+                }.parkTargets().padding(.bottom, 26)
+            }.parkPosition($position).parkScroll().refreshable { refresh() }
+        }
+        .onChange(of: revision) { refresh() }
+        .onChange(of: displayOrder.elapsed) { catalog = DiscoveryIndex(ordered: displayOrder.ordered(sites)) }
+        .onChange(of: displayOrder.measured) { catalog = DiscoveryIndex(ordered: displayOrder.ordered(sites)) }
+        .onReceive(NotificationCenter.default.publisher(for: .parkSiteOrderChanged)) { _ in reload &+= 1 }
+        .onReceive(NotificationCenter.default.publisher(for: .parkHomeSiteVisibilityChanged)) { event in
+            if let site = event.object as? String { HomePreviewCache.clear(site: site) }
+            else { HomePreviewCache.clearAll() }
+            visibility &+= 1
+            refresh()
+        }
+        .task(id: reload) { await load(generation: reload) }
+        .sheet(item: $optionsSite) { site in
+            SiteSettingsPage(session: session, library: library, site: site, locale: locale, tr: tr,
+                             signedIn: { optionsSite = nil })
+        }
+    }
+
+    @ViewBuilder private var filters: some View {
+        if textSize.isAccessibilityCategory {
+            ScrollView(.horizontal, showsIndicators: false) { filterControls }
+        } else { filterControls }
+    }
+
+    private var filterControls: some View {
+        HStack(spacing: 8) {
+            scopeMenu(title: "内容范围", key: \.dimension,
+                      labels: [("all", "全部"), ("twoD", "二次元"), ("threeD", "三次元")])
+            scopeMenu(title: "媒体类型", key: \.media,
+                      labels: [("all", "全部"), ("image", "图片"), ("video", "视频"), ("voice", "音频"), ("other", "其他")])
+            Spacer(minLength: 0)
+            TranslationControls(page: translation, tr: tr, compact: true).parkRoundButton()
+            Button(action: refresh) { ParkControlIcon(symbol: "arrow.clockwise") }
+                .parkRoundButton().accessibilityLabel(Text(tr("刷新")))
+        }
+    }
+
+    private func scopeMenu(title: String, key: WritableKeyPath<DiscoveryScope, String>,
+                           labels: [(String, String)]) -> some View {
+        let active = selection.scope[keyPath: key]
+        let name = active == "all" ? title : (labels.first { $0.0 == active }?.1 ?? title)
+        return Menu {
+            Picker(tr(title), selection: Binding(get: { selection.scope[keyPath: key] },
+                set: { selection.set(key, value: $0, session: session) })) {
+                ForEach(labels, id: \.0) { item in Text(tr(item.1)).tag(item.0) }
+            }
+        } label: {
+            HStack(spacing: 5) {
+                Text(tr(name)).font(.subheadline.weight(.semibold)).lineLimit(2).minimumScaleFactor(0.82)
+                Image(systemName: "chevron.down").font(.caption2.bold())
+            }.padding(.horizontal, 12).frame(minHeight: 44)
+                .foregroundStyle(active == "all" ? Color.primary : NextTheme.tint(scheme))
+                .background(active == "all" ? NextTheme.surface(scheme) : NextTheme.accent.opacity(0.12), in: Capsule())
+                .contentShape(Capsule())
+        }.buttonStyle(.plain).accessibilityLabel(tr(title)).accessibilityValue(tr(name))
+    }
+
+    private func categoryHeader(_ group: DiscoveryIndex.Group) -> some View {
+        let category = group.category
+        let expanded = selection.expanded.contains(group.id)
+        return VStack(spacing: 12) {
+            Divider()
+            HStack(spacing: 6) {
+                if group.sources.count == 1, let only = group.sources.first {
+                    Button { open(only) } label: {
+                        Label(tr(category.label), systemImage: category.symbol).font(.title2.bold())
+                            .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading).contentShape(Rectangle())
+                    }.buttonStyle(.plain).accessibilityIdentifier("home-domain-" + group.id)
+                } else if group.sources.isEmpty {
+                    Button { references(group.id, group.catalogs) } label: {
+                        Label(tr(category.label), systemImage: category.symbol)
+                            .font(.title2.bold()).frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
+                    }.buttonStyle(.plain)
+                } else {
+                    Button { selection.toggle(group.id, session: session) } label: {
+                        HStack(spacing: 9) {
+                            Image(systemName: category.symbol)
+                                .font(.system(size: 20, weight: .semibold))
+                                .foregroundStyle(NextTheme.tint(scheme)).frame(width: 26)
+                            Text(tr(category.label)).font(.title2.bold()).multilineTextAlignment(.leading)
+                                .fixedSize(horizontal: false, vertical: true)
+                            if group.sources.count > 1 {
+                                Text(String(group.sources.count)).font(.caption.weight(.bold).monospacedDigit())
+                                    .foregroundStyle(.secondary).fixedSize()
+                                Image(systemName: expanded ? "chevron.up" : "chevron.down")
+                                    .font(.footnote.bold()).foregroundStyle(.secondary)
+                            }
+                        }.frame(maxWidth: .infinity, minHeight: 48, alignment: .leading).contentShape(Rectangle())
+                    }.buttonStyle(.plain).accessibilityLabel(tr(category.label))
+                        .accessibilityHint(tr(expanded ? "收起" : "展开"))
+                        .accessibilityIdentifier("home-domain-" + group.id)
+                }
+                domainActions(group)
+            }
+        }.padding(.horizontal, ParkGap.page).padding(.top, 12).padding(.bottom, 2)
+    }
+
+    private func domainActions(_ group: DiscoveryIndex.Group) -> some View {
+        Menu {
+            Button { search(group.id) } label: { Label(tr("搜索"), systemImage: "magnifyingglass") }
+                .accessibilityIdentifier("domain-search:" + group.id)
+            if !group.catalogs.isEmpty {
+                Button { references(group.id, group.catalogs) } label: {
+                    Label(tr("搜索作品资料"), systemImage: "doc.text.magnifyingglass")
+                }.accessibilityIdentifier("domain-references:" + group.id)
+            }
+            if let first = group.sources.first, group.sources.count > 1 {
+                Menu(tr("选择展示站点")) {
+                    ForEach(group.sources) { site in
+                        Button {
+                            guard first.key != site.key else { return }
+                            update {
+                                try await session.moveSite(library, key: site.key, anchor: first.key, after: false)
+                                displayOrder.clear()
+                                NotificationCenter.default.post(name: .parkSiteOrderChanged, object: nil)
+                            }
+                        } label: {
+                            if site.key == first.key { Label(site.name ?? site.key, systemImage: "checkmark") }
+                            else { Text(site.name ?? site.key) }
+                        }.accessibilityIdentifier("featured-site:" + site.key)
+                    }
+                }.accessibilityIdentifier("choose-featured-site:" + group.id)
+            }
+        } label: { ParkControlIcon(symbol: "ellipsis") }
+        .parkRoundButton().accessibilityLabel(tr("更多") + " · " + tr(group.category.label))
+        .accessibilityIdentifier("domain-actions-" + group.id)
+    }
+
+    private func shelf(_ site: InstalledSite, width: CGFloat) -> some View {
+        let hasPreview = savingMode.showsHomeFeeds && site.entryFeed != nil && !hidden.contains(site.key)
+        return VStack(alignment: .leading, spacing: 8) {
+            Button { open(site) } label: {
+                HStack(spacing: 9) {
+                    ParkSiteAvatar(key: site.key, name: site.name ?? site.key, brandColor: site.brandColor, size: 27)
+                    Text(site.name ?? site.key).font(.subheadline.weight(.semibold))
+                        .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 6)
+                    if hasPreview && !textSize.isAccessibilityCategory {
+                        Text(tr("查看全部")).font(.footnote.weight(.medium)).foregroundStyle(.secondary)
+                    }
+                    Image(systemName: "chevron.forward").font(.caption.bold()).foregroundStyle(.secondary)
+                }.frame(minHeight: 44).contentShape(Rectangle())
+            }.buttonStyle(.plain).accessibilityIdentifier("home-site-" + site.key)
+                .contextMenu {
+                    Button { optionsSite = site } label: { Label(tr("站点设置"), systemImage: "gearshape") }
+                    Toggle(tr("显示该站点的作品并自动加载"), isOn: Binding(get: { !hidden.contains(site.key) }, set: { value in
+                        update { hidden = Set(try await session.setHomeSite(site.key, visible: value)) }
+                    }))
+                }.padding(.horizontal, ParkGap.page)
+            if hasPreview {
+                HomeFeedPreview(session: session, library: library, site: site, locale: locale,
+                                incognito: incognito, tr: tr, translation: translation,
+                                revision: previews, visibility: visibility, viewport: width, open: { open(site) })
+            }
+        }.padding(.bottom, hasPreview ? 14 : 4)
+    }
+
+    private func load(generation: Int) async {
+        let capturedRevision = selection.revision
+        do {
+            let settings = try await session.privacySettings()
+            try Task.checkCancellation()
+            guard generation == reload else { return }
+            let scope = DiscoveryScope(dimension: settings.homeDimension ?? "all", media: settings.homeMedia ?? "all")
+            selection.restore(domains: settings.homeExpandedDomains ?? [], scope: scope, revision: capturedRevision)
+            order = settings.domainOrder ?? []
+            hidden = Set(settings.homeHiddenSources ?? [])
+            if sites.isEmpty, !incognito, let cached = await session.cachedSiteDirectory(library) {
+                try Task.checkCancellation()
+                guard generation == reload else { return }
+                sites = cached
+                catalog = DiscoveryIndex(ordered: displayOrder.ordered(cached))
+            }
+            let values = try await session.installedSites(library, rememberDirectory: !incognito)
+            try Task.checkCancellation()
+            guard generation == reload else { return }
+            if sites != values || catalog == nil {
+                sites = values
+                catalog = DiscoveryIndex(ordered: displayOrder.ordered(values))
+            }
+            problem = nil
+        } catch {
+            if !Task.isCancelled && generation == reload { problem = "站点加载失败，请重试" }
+        }
+    }
+
+    private func refresh() {
+        previews &+= 1
+        reload &+= 1
+    }
+
+    private func update(_ change: @escaping @MainActor () async throws -> Void) {
+        guard !saving else { return }
+        saving = true
+        Task {
+            defer { saving = false }
+            do { try await change(); problem = nil } catch { problem = "保存失败，请重试" }
+        }
+    }
+}
+
+/// Automatic previews leave network and runtime capacity available for explicit
+/// navigation. A cancelled row releases its slot only when its request returns.
+private actor PreviewReads {
+    static let shared = PreviewReads()
+    private struct Waiting {
+        let id: UUID
+        let continuation: CheckedContinuation<Void, Error>
+    }
+    private var available = 3
+    private var waiting: [Waiting] = []
+
+    private func enter() async throws {
+        try Task.checkCancellation()
+        if available > 0 { available -= 1; return }
+        let id = UUID()
+        try await withTaskCancellationHandler(operation: {
+            try await withCheckedThrowingContinuation { next in
+                waiting.append(Waiting(id: id, continuation: next))
+            }
+        }, onCancel: {
+            Task { await self.cancel(id) }
+        })
+    }
+
+    private func cancel(_ id: UUID) {
+        guard let index = waiting.firstIndex(where: { $0.id == id }) else { return }
+        waiting.remove(at: index).continuation.resume(throwing: CancellationError())
+    }
+
+    private func leave() {
+        if waiting.isEmpty { available += 1 }
+        else { waiting.removeFirst().continuation.resume() }
+    }
+
+    func preference(_ session: ProgressSession, library: SourceLibrary, site: InstalledSite) async throws -> DiscoveryFeedSelection? {
+        guard let entry = site.entryFeed else { return nil }
+        try await enter()
+        defer { leave() }
+        try Task.checkCancellation()
+        return try await session.discoverySelection(library, site: site.key, defaultKey: entry.key)
+    }
+
+    func read(_ session: ProgressSession, library: SourceLibrary, site: InstalledSite,
+              page: Int, cursor: String?, selection: DiscoveryFeedSelection?) async throws -> SiteWorkPage {
+        try await enter()
+        defer { leave() }
+        try Task.checkCancellation()
+        return try await session.sitePage(library, site: site, keyword: "", page: page, cursor: cursor,
+                                          feedKey: selection?.key, values: selection?.values)
+    }
+}
+
+@MainActor private struct HomeFeedPreview: View {
+    let session: ProgressSession
+    let library: SourceLibrary
+    let site: InstalledSite
+    let locale: String
+    let incognito: Bool
+    let tr: (String) -> String
+    let translation: TranslationPage
+    let revision: Int
+    let visibility: Int
+    let viewport: CGFloat
+    let open: () -> Void
+
+    @Environment(\.sizeCategory) private var size
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.privacyObscured) private var obscured
+    @Environment(\.scenePhase) private var phase
+    @StateObject private var prompt = SitePrompt()
+    @State private var window = DiscoveryWindow()
+    @State private var selected: SiteWork?
+    @State private var loading = false
+    @State private var problem: String?
+    @State private var more = false
+    @State private var manual = false
+    @State private var request = 0
+    @State private var delivered: Request?
+    @State private var source: String?
+    @State private var continuation = false
+    @State private var login = false
+    @State private var selection: DiscoveryFeedSelection?
+
+    private struct Request: Hashable {
+        let source: String
+        let revision: Int
+        let visibility: Int
+        let request: Int
+        let incognito: Bool
+    }
+
+    private var key: Request {
+        Request(source: ["latest-v1", site.key, site.entryFeed?.key ?? "", locale].joined(separator: "|"),
+                revision: revision, visibility: visibility, request: request, incognito: incognito)
+    }
+
+    private var active: Bool { phase == .active && !obscured && selected == nil }
+    private var aspect: CGFloat {
+        site.mediaType == "voice" ? 1 : ParkAspect.defaultAspect(mediaType: site.mediaType, category: site.category)
+    }
+    private var width: CGFloat {
+        let suggested = ParkAspect.shelfCardWidth(viewportWidth: viewport, aspect: aspect,
+                                                 accessibility: size.isAccessibilityCategory)
+        return min(max(110, viewport - 46), suggested * (aspect > 1 ? 1.23 : 1.10))
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if window.works.isEmpty && (loading || delivered == nil && problem == nil) {
+                placeholder
+            } else if !window.works.isEmpty || window.hasNext {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    LazyHStack(alignment: .top, spacing: 12) {
+                        ForEach(window.works) { item in
+                            tile(item)
+                        }
+                        if problem == nil && window.hasNext {
+                            ParkAutoLoadFooter(hasNext: true, loading: loading, paused: window.paused,
+                                               error: nil, totalLoaded: window.works.count, tr: tr) {
+                                guard window.hasNext, !loading, !more else { return }
+                                window.resume()
+                                more = true
+                                request &+= 1
+                            }.frame(width: 120, height: width / aspect)
+                        }
+                    }.padding(.horizontal, ParkGap.page)
+                }.fixedSize(horizontal: false, vertical: true)
+            } else if problem == nil {
+                Label(tr("暂无内容"), systemImage: "tray")
+                    .font(.subheadline).foregroundStyle(.secondary).padding(.horizontal, ParkGap.page)
+            }
+            if let problem {
+                HStack(spacing: 12) {
+                    Text(tr(problem)).font(.footnote).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                    if problem == "这个站点需要登录后才能浏览" {
+                        Button { login = true } label: {
+                            Label(tr("去登录"), systemImage: "person.crop.circle")
+                        }.parkSecondary()
+                    } else {
+                        Button {
+                            manual = true
+                            more = continuation
+                            request &+= 1
+                        } label: { Label(tr("重试"), systemImage: "arrow.clockwise") }
+                            .parkSecondary().disabled(loading)
+                    }
+                }.padding(.horizontal, ParkGap.page)
+            }
+        }
+        .onChange(of: visibility) {
+            // Reset stale results without destroying an open detail presentation.
+            window = DiscoveryWindow()
+            more = false
+            manual = false
+            problem = nil
+            source = nil
+            selection = nil
+            delivered = nil
+        }
+        .task(id: active ? key : nil) { [key] in
+            guard active, key != delivered else { return }
+            await fetch(key)
+        }
+        .siteConfirmation(prompt, tr: tr)
+        .sheet(isPresented: $login) {
+            SiteSettingsPage(session: session, library: library, site: site, locale: locale, tr: tr,
+                             openLogin: true, signedIn: { login = false })
+        }
+        .sheet(item: $selected) { work in
+            SiteDetails(session: session, library: library, site: site, workId: work.id,
+                        preview: work.hasListingSeed ? work : nil, locale: locale, incognito: incognito, tr: tr, close: { selected = nil })
+            #if os(macOS)
+            .frame(minWidth: 440, minHeight: 360)
+            #endif
+        }
+    }
+
+    private var placeholder: some View {
+        HStack(spacing: 12) {
+            ForEach(0..<max(1, min(9, Int(viewport / width) + 1)), id: \.self) { _ in
+                VStack(alignment: .leading, spacing: 10) {
+                    RoundedRectangle(cornerRadius: 15, style: .continuous)
+                        .frame(width: width, height: width / aspect)
+                    Capsule().frame(width: width * 0.72, height: 10)
+                    Capsule().frame(width: width * 0.46, height: 10)
+                }
+            }
+        }.foregroundStyle(NextTheme.muted(scheme).opacity(0.12))
+            .frame(width: max(1, viewport), alignment: .leading).padding(.leading, ParkGap.page)
+            .frame(width: max(1, viewport), alignment: .leading).clipped()
+            .accessibilityElement(children: .ignore).accessibilityLabel(tr("加载中…")).allowsHitTesting(false)
+    }
+
+    private func tile(_ item: SiteWork) -> some View {
+        Button {
+            if site.detail || item.isListingPost { selected = item } else { open() }
+        } label: {
+            VStack(alignment: .leading, spacing: 8) {
+                ParkCoverImage(
+                    session: session, source: site.key, address: item.cover ?? "", aspect: aspect,
+                    placeholder: ParkAspect.placeholderSymbol(mediaType: item.mediaKind ?? site.mediaType, category: site.category),
+                    coverBlurred: item.coverBlurred == true, duration: item.duration,
+                    badge: item.badge, badgeColor: item.badgeColor, liveMode: site.category == "live", cornerRadius: 15
+                ).frame(width: width, height: width / aspect).clipped().allowsHitTesting(false)
+                RemoteText(original: item.title, dictionary: nil, session: session,
+                           library: library, locale: locale, page: translation)
+                    .font(.subheadline.weight(.semibold)).multilineTextAlignment(.leading).lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+            }.frame(width: width, alignment: .topLeading)
+                .clipped().contentShape(Rectangle())
+        }.buttonStyle(.plain).frame(width: width).contentShape(Rectangle())
+            .accessibilityIdentifier("home-preview-" + site.key + "-" + item.id)
+    }
+
+    private func fetch(_ current: Request) async {
+        let append = more && window.hasNext && delivered?.revision == current.revision &&
+                     delivered?.source == current.source && delivered?.incognito == current.incognito
+        let first = source != current.source || delivered?.incognito != current.incognito
+        loading = true
+        problem = nil
+        if first { window = DiscoveryWindow(); source = current.source }
+        defer {
+            if !Task.isCancelled, key == current {
+                loading = false
+                more = false
+                manual = false
+            }
+        }
+        do {
+            if !append && !manual {
+                if first && !incognito && site.detail {
+                    let snapshot = await HomePreviewCache.load(site: site.key, identity: current.source)
+                    try Task.checkCancellation()
+                    guard key == current else { return }
+                    if let snapshot { window.useSnapshot(snapshot) }
+                }
+                // Show cached tiles immediately. Delay only the network side of the refresh.
+                try await Task.sleep(for: .milliseconds(155))
+                guard key == current else { return }
+            }
+            let number = append ? window.nextPage : 1
+            let cursor = append ? window.cursor : nil
+            // Pin the same feed and filters for all subsequent pages and verification retries.
+            if !append {
+                let preferred = try await PreviewReads.shared.preference(session, library: library, site: site)
+                try Task.checkCancellation()
+                guard key == current else { return }
+                selection = preferred
+            }
+            let plan = selection
+            let page: SiteWorkPage
+            if manual {
+                page = try await prompt.perform { ticket in
+                    try await session.sitePage(library, site: site, keyword: "", page: number, cursor: cursor,
+                                               feedKey: plan?.key, values: plan?.values, confirmation: ticket)
+                }
+            } else {
+                page = try await PreviewReads.shared.read(session, library: library, site: site, page: number, cursor: cursor, selection: plan)
+            }
+            try Task.checkCancellation()
+            guard key == current else { return }
+            window.accept(page.items, page: page, replacing: !append, emptyLimit: 3)
+            delivered = current
+            if !append && !incognito && site.detail {
+                if window.works.isEmpty { HomePreviewCache.clear(site: site.key) }
+                else { HomePreviewCache.save(works: window.works, site: site.key, identity: current.source) }
+            }
+        } catch {
+            guard !Task.isCancelled, key == current else { return }
+            problem = siteMessage(error)
+            // Retain the exact continuation on failure for a manual retry.
+            continuation = append
+        }
+    }
+}
+
+private struct HomePreviewCacheEntry: Codable {
+    let id: String
+    let title: String
+    let cover: String?
+    let coverAspect: Double?
+    let coverBlurred: Bool?
+    let mediaKind: String?
+    let badge: String?
+    let badgeColor: String?
+    let uploaded: String?
+}
+
+private struct HomePreviewCacheRecord<Item> {
+    let savedAt: Date
+    let identity: String
+    let items: [Item]
+}
+
+extension HomePreviewCacheRecord: Encodable where Item: Encodable {}
+extension HomePreviewCacheRecord: Decodable where Item: Decodable {}
+
+enum HomePreviewCache {
+    private static let prefix = "eroko.home-preview."
+
+    private static func key(_ site: String) -> String {
+        prefix + site.addingPercentEncoding(withAllowedCharacters: .alphanumerics)!
+    }
+
+    static func clearAll() {
+        for key in UserDefaults.standard.dictionaryRepresentation().keys where key.hasPrefix(prefix) {
+            UserDefaults.standard.removeObject(forKey: key)
+        }
+    }
+
+    static func clear(site: String) { UserDefaults.standard.removeObject(forKey: key(site)) }
+
+    static func load(site: String, identity: String) async -> [SiteWork]? {
+        guard let data = UserDefaults.standard.data(forKey: key(site)),
+              data.count <= 512 * 1024,
+              let record = try? JSONDecoder().decode(HomePreviewCacheRecord<SiteWork>.self, from: data),
+              record.identity == identity,
+              (0...900).contains(Date().timeIntervalSince(record.savedAt)) else { return nil }
+        // The persisted subset uses SiteWork's wire keys. Decode the entire
+        // shelf once instead of round-tripping each item through JSON.
+        return Array(record.items.prefix(40))
+    }
+
+    static func save(works: [SiteWork], site: String, identity: String) {
+        let items = works.prefix(40).map {
+            HomePreviewCacheEntry(id: $0.id, title: $0.title, cover: $0.cover,
+                coverAspect: $0.coverAspect, coverBlurred: $0.coverBlurred, mediaKind: $0.mediaKind, badge: $0.badge,
+                badgeColor: $0.badgeColor, uploaded: $0.uploaded)
+        }
+        guard let data = try? JSONEncoder().encode(HomePreviewCacheRecord(savedAt: Date(), identity: identity, items: items)) else { return }
+        guard data.count <= 512 * 1024 else { clear(site: site); return }
+        UserDefaults.standard.set(data, forKey: key(site))
+    }
+}

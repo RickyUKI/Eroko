@@ -1,0 +1,205 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {loadSource} from '../tools/source-runner/host.mjs';
+
+// All media URLs and identifiers are synthetic. No network requests are sent.
+const fansly = (await loadSource('fansly.js')).def;
+const fc2 = (await loadSource('catalog-fc2.js')).def;
+const fanbox = (await loadSource('fanbox.js')).def;
+const {def: myfans, manifest: myfansManifest} = await loadSource('myfans.js');
+
+function errorCode(code) {
+  return error => error?.code === code;
+}
+
+function ensureOk(response) {
+  if (!response.ok) throw Object.assign(new Error('HTTP'), {code: 'HTTP'});
+  return response;
+}
+
+test('Fansly never creates a playable URL from an empty media location', async () => {
+  for (const value of [null, '', '   ', undefined, 'https://cdn3.fansly.com/']) {
+    assert.equal(fansly.cleanUrl(value), '');
+  }
+  const id = '10000000000000000';
+  const source = {...fansly, store: {get() { return false; }}};
+  function fixture(media, access = true) {
+    return source.work({mediaOfferId: id}, {accountMedia: [{id, access,
+      media: {type: 2, mimetype: 'video/mp4', ...media}}]}).entry;
+  }
+  assert.equal(fixture({}).access, false);
+  const location = 'https://cdn3.fansly.com/demo.mp4';
+  assert.equal(fixture({location}).media.location, location);
+  assert.equal(fixture({location, flags: 128}).access, false);
+  assert.equal(fixture({location}, false).access, false);
+  const blocked = {...source, loadMedia: async () => fixture({location, flags: 128})};
+  await assert.rejects(blocked.videos(id), errorCode('LOGIN_REQUIRED'));
+  const paid = {...source, loadMedia: async () => fixture({location}, false)};
+  await assert.rejects(paid.videos(id), errorCode('UNSUPPORTED'));
+});
+
+test('Fansly does not reuse a legacy CDN root cached as playable', async () => {
+  const id = '10000000000000000';
+  const old = {[id]: {access: true, fetchedAt: Date.now(), media: {location: 'https://cdn3.fansly.com/'}}};
+  let fetched = false;
+  const source = {...fansly, store: {get: key => key === 'media' ? old : null, set() {}},
+    async api() { fetched = true; return []; }};
+  await assert.rejects(source.loadMedia(id), errorCode('NOT_FOUND'));
+  assert.equal(fetched, true);
+});
+
+test('FC2 detects the login route and does not infer it for other blocked pages', async () => {
+  const source = {...fc2, http: {ensureOk, async get(url) { return {url, ok: false, status: 403}; }}};
+  for (const link of ['https://adult.contents.fc2.com/lk/services/id/login?route=demo',
+                      'https://fc2.com/login.php']) {
+    await assert.rejects(source.contentPage(link), errorCode('LOGIN_REQUIRED'));
+  }
+  await assert.rejects(source.contentPage('https://adult.contents.fc2.com/search/'), errorCode('HTTP'));
+});
+
+function fanboxFixture(status, body) {
+  return {...fanbox, http: {ensureOk, async get(url) {
+    assert.equal(new URL(url).origin, 'https://api.fanbox.cc');
+    return {status, ok: status === 200, json: () => ({body: body(url)})};
+  }}};
+}
+
+test('FANBOX separates login, denial, client error and service error', async () => {
+  for (const [status, code] of [[400,'HTTP'], [401,'LOGIN_REQUIRED'], [403,'BLOCKED'], [503,'HTTP']]) {
+    await assert.rejects(fanbox.subscription.posts.call(fanboxFixture(status), 'demo', {}), errorCode(code));
+  }
+});
+
+test('FANBOX rejects malformed and cross-creator pages and preserves preview locks', async () => {
+  for (const invalid of [{}, {pageUrls:['https://example.com/']},
+    {pageUrls:['https://api.fanbox.cc/post.listCreator?creatorId=other']}]) {
+    await assert.rejects(fanbox.subscription.posts.call(fanboxFixture(200, () => invalid), 'demo', {}), errorCode('PARSE'));
+  }
+  const source = fanboxFixture(200, url => url.includes('paginateCreator')
+    ? {pageUrls:['https://api.fanbox.cc/post.listCreator?creatorId=demo']}
+    : {posts:[{id:'1', isRestricted:true, cover:{url:'https://example.com/fixture.jpg'}}]});
+  const result = await fanbox.subscription.posts.call(source, 'demo', {});
+  assert.equal(result.hasNext, false);
+  assert.equal(result.items[0].locked, true);
+  assert.equal(result.items[0].media[0].previewOnly, true);
+});
+
+const postID = '00000000-0000-4000-8000-000000000001';
+const artwork = 'https://cdn.example.invalid/preview.jpg';
+const trial = 'https://cdn.example.invalid/trial.m3u8?revision=1';
+const full = 'https://cdn.example.invalid/main.mp4';
+const sample = {
+  id: postID, visible: false, kind: 'video', user: {name: 'Demo'},
+  body: 'Example', published_at: '2026-01-01T00:00:00Z',
+  videos: {trial: [{url: trial, image_url: artwork}]},
+  images: [{url: 'https://cdn.example.invalid/private.jpg'}]
+};
+
+function myfansFixture(resolve, status = 200) {
+  return {...myfans, http: {async get(url, options) {
+    assert.equal(options.params.sexual_orientation, 'woman');
+    assert.equal(new URL(url).origin, 'https://api.myfans.jp');
+    return {status, ok: status === 200, json: () => resolve(new URL(url).pathname)};
+  }}};
+}
+
+test('MyFans resolves posts by UUID without needing a feed, and renews the public trial on playback', async () => {
+  assert.equal(myfansManifest.capabilities.detail, true);
+  assert.equal(myfansManifest.capabilities.videos, true);
+  assert.equal(myfansManifest.type, 'comic');
+  let row = sample;
+  const source = myfansFixture(path => {
+    assert.equal(path, '/api/v2/posts/' + postID);
+    return row;
+  });
+  const detail = await source.detail(postID);
+  assert.equal(detail.id, postID);
+  assert.equal(detail.url, 'https://myfans.jp/posts/' + postID);
+  assert.equal(detail.title, 'Demo');
+  assert.equal(detail.date, sample.published_at);
+  assert.equal(detail.cover, artwork);
+  assert.equal(detail.presentation, 'post');
+  assert.equal(detail.text, sample.body);
+  assert.equal(detail.description, undefined);
+  assert.equal(detail.subtitle, undefined);
+  assert.equal(detail.locked, false);
+  assert.equal(detail.media.length, 1);
+  assert.equal(detail.media[0].previewOnly, true);
+  assert.deepEqual(detail.blocks.map(b => b.type), ['text', 'video']);
+  assert.equal(detail.blocks[1].id, detail.media[0].id);
+  assert.equal(detail.blocks[1].url, undefined);
+  assert.ok(!JSON.stringify(detail).includes('private.jpg'));
+  const renewed = trial.replace('revision=1', 'revision=2');
+  row = {...sample, videos: {trial: [{url: renewed}], main: [{url: full}]}};
+  assert.deepEqual(await source.videos(postID, detail.blocks[1].id),
+    [{url: renewed, format: 'hls', preferred: true}]);
+});
+
+test('MyFans resolves the same real post from recommendation, ranking and search', async () => {
+  const source = myfansFixture(path => {
+    if (path === '/api/v2/posts/' + postID) return sample;
+    if (path === '/api/ranking/posts') return [{genre: {key: 'all'}, data: [{id: postID}]}];
+    assert.ok(['/api/stream/posts/pick', '/api/stream/posts'].includes(path));
+    return {data: [sample]};
+  });
+  for (const page of [await source.feed('recommend'), await source.feed('ranking'),
+                      await source.search({keyword: 'demo'})]) {
+    assert.equal(page.items.length, 1);
+    const [preview] = page.items;
+    assert.equal(preview.id, postID);
+    assert.equal(preview.presentation, 'post');
+    const detail = await source.detail(preview.id, preview);
+    assert.equal(detail.blocks[1].id, preview.media[0].id);
+  }
+});
+
+test('MyFans locks empty posts and cannot reuse formerly accessible attachments', async () => {
+  let row = {...sample, visible: true, videos: {main: [{url: full}, {url: full + '?part=2'}]}};
+  const source = myfansFixture(() => row);
+  const preview = await source.detail(postID);
+  assert.equal(preview.media[0].previewOnly, false);
+  assert.equal((await source.videos(postID, preview.media[1].id))[0].url, full + '?part=2');
+  await assert.rejects(source.videos(postID, '2'), errorCode('UNSUPPORTED'));
+  row = {id: postID, visible: false};
+  for (const locked of [await source.detail(postID), await source.detail(postID, preview)]) {
+    assert.equal(locked.locked, true);
+    assert.equal(locked.presentation, 'post');
+    assert.equal(locked.text, '');
+    assert.deepEqual(locked.media, []);
+    assert.deepEqual(locked.blocks, []);
+  }
+  row = {...row, videos: {main: [{url: full}]}, images: sample.images};
+  assert.deepEqual((await source.detail(postID)).media, []);
+  await assert.rejects(source.videos(postID, '0'), errorCode('BLOCKED'));
+});
+
+test('MyFans keeps the original image private when only its thumbnail is public', async () => {
+  const row = {id: postID, kind: 'image', visible: false,
+    images: [{...sample.images[0], square_thumbnail_url: artwork}]};
+  const source = myfansFixture(() => row);
+  const locked = await source.detail(postID);
+  assert.equal(locked.coverBlurred, true);
+  assert.equal(locked.media[0].previewOnly, true);
+  assert.equal(locked.blocks[0].url, artwork);
+  assert.ok(!JSON.stringify(locked).includes('private.jpg'));
+  row.visible = true;
+  assert.equal((await source.detail(postID)).blocks[0].url, sample.images[0].url);
+  await assert.rejects(source.videos(postID, '0'), errorCode('UNSUPPORTED'));
+});
+
+test('MyFans rejects malformed identities, unsupported media and wrong response shapes', async () => {
+  const source = myfansFixture(() => assert.fail('invalid input reached HTTP'));
+  for (const id of ['', '../posts', 'demo', postID + '?other=1']) {
+    await assert.rejects(source.detail(id), errorCode('CONFIG'));
+  }
+  for (const id of ['', '-1', '0/1']) {
+    await assert.rejects(source.videos(postID, id), errorCode('CONFIG'));
+  }
+  for (const row of [null, {}, {...sample, id: postID.slice(0, -1) + '2'},
+                     {id: postID, visible: true, videos: {main: [{url: 'http://cdn.example.invalid/demo'}]}}]) {
+    await assert.rejects(myfansFixture(() => row).detail(postID), errorCode('PARSE'));
+  }
+  for (const [status, code] of [[401, 'LOGIN_REQUIRED'], [403, 'BLOCKED'], [404, 'NOT_FOUND'], [502, 'HTTP']]) {
+    await assert.rejects(myfansFixture(() => sample, status).detail(postID), errorCode(code));
+  }
+});
