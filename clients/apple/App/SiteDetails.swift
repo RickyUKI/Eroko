@@ -205,6 +205,7 @@ private enum DetailDestination: Hashable, Identifiable {
   @State private var cover: CGImage?
   @State private var imageFailed = false
   @State private var showLogin = false
+  @State private var reloadAfterLogin = false
   @State private var problem: String?
   @State private var attempt = 0
   @State private var imageAttempt = 0
@@ -648,11 +649,11 @@ private enum DetailDestination: Hashable, Identifiable {
             }
             if site.comments && detail.allowsComments {
               DetailEntriesPanel(session: session, library: library, site: site, work: detail, kind: .comments,
-                locale: locale, incognito: incognito, tr: tr, select: { relatedWork = $0 })
+                locale: locale, incognito: incognito, tr: tr, prompt: prompt, select: { relatedWork = $0 })
             }
             if site.related || !detail.recommendations.isEmpty {
               DetailEntriesPanel(session: session, library: library, site: site, work: detail, kind: .related,
-                locale: locale, incognito: incognito, tr: tr, select: { relatedWork = $0 })
+                locale: locale, incognito: incognito, tr: tr, prompt: prompt, select: { relatedWork = $0 })
             }
           }.frame(maxWidth: 760, alignment: .leading).padding(.horizontal, ParkGap.page).padding(.top, 14).padding(.bottom, 32)
         }.parkScroll()
@@ -757,9 +758,14 @@ private enum DetailDestination: Hashable, Identifiable {
         }
       } catch { if !Task.isCancelled { problem = siteMessage(error) } }
     }.siteConfirmation(prompt, tr: tr)
-    .sheet(isPresented: $showLogin) {
+    .sheet(isPresented: $showLogin, onDismiss: {
+      guard reloadAfterLogin else { return }
+      reloadAfterLogin = false
+      attempt += 1
+    }) {
       SiteSettingsPage(session: session, library: library, site: site, locale: locale, tr: tr, openLogin: true, signedIn: {
-        showLogin = false; attempt += 1
+        reloadAfterLogin = true
+        showLogin = false
       })
     }
   }
@@ -1312,6 +1318,8 @@ private struct AuthorPlayRequest: Identifiable {
   let locale: String
   let incognito: Bool
   let tr: (String) -> String
+  // Comments, related items and thumbnails share this page's verification queue.
+  let prompt: SitePrompt
   let select: (SiteWork) -> Void
   var parent: SiteComment? = nil
   @State private var selectedReply: SiteComment?
@@ -1326,7 +1334,7 @@ private struct AuthorPlayRequest: Identifiable {
   @State private var loading = false
   @State private var refreshing = false
   @State private var problem: String?
-  @StateObject private var prompt = SitePrompt()
+  @StateObject private var replyPrompt = SitePrompt()
 
   var body: some View {
     VStack(alignment: .leading, spacing: 8) {
@@ -1411,16 +1419,15 @@ private struct AuthorPlayRequest: Identifiable {
           }
         }.task(id: attempt) { await load() }
       }
-    }.siteConfirmation(prompt, tr: tr)
-    .sheet(item: $selectedReply) { row in
+    }.sheet(item: $selectedReply) { row in
       VStack(alignment: .leading) {
         ParkTitleBar(backTitle: tr("返回"), title: tr("查看回复"), back: { selectedReply = nil })
         ScrollView {
           DetailEntriesPanel(session: session, library: library, site: site, work: work, kind: .comments,
-            locale: locale, incognito: incognito, tr: tr, select: select, parent: row)
+            locale: locale, incognito: incognito, tr: tr, prompt: replyPrompt, select: select, parent: row)
             .padding(.horizontal, ParkGap.page)
         }
-      }.parkCanvas(ParkTone.ocean)
+      }.parkCanvas(ParkTone.ocean).siteConfirmation(replyPrompt, tr: tr)
     }
   }
 

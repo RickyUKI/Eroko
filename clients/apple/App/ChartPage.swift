@@ -212,6 +212,11 @@ private struct RankingFeed {
   @State private var configuring = false
   @State private var committing = false
 
+  private var showsBoard: Bool {
+    search == nil && work == nil && info == nil && original == nil &&
+      !filters && !configuring && !confirmReveal
+  }
+
   var body: some View {
     Group {
       if let search {
@@ -269,11 +274,16 @@ private struct RankingFeed {
           }.parkScroll()
         }
       }
-    }.task(id: revision) {
-      guard completedRevision != revision else { return }
+    }.task(id: showsBoard ? revision : nil) {
+      guard showsBoard, completedRevision != revision else { return }
       let ticket = revision
       loading = true; error = nil
-      defer { if !Task.isCancelled { loading = false } }
+      defer {
+        if !Task.isCancelled, ticket == revision {
+          loading = false
+          completedRevision = ticket
+        }
+      }
       do {
         if definitions == nil {
           let defs = try await prompt.perform { try await session.chartOptions(library, chart: chart, confirmation: $0) }
@@ -297,8 +307,7 @@ private struct RankingFeed {
         feed.receive(result, replacing: reset)
         expanded.formIntersection(feed.entries.map(\.id))
         replacing = false
-        completedRevision = ticket
-      } catch { if !Task.isCancelled { self.error = siteMessage(error) } }
+      } catch { if !Task.isCancelled, ticket == revision { self.error = siteMessage(error) } }
     }.siteConfirmation(prompt, tr: tr)
     .alert(tr("内容已屏蔽"),isPresented:$confirmReveal){
       Button(tr("取消"),role:.cancel){};Button(tr("继续")){setReveal(true)}

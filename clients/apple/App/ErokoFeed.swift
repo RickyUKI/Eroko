@@ -46,9 +46,10 @@ import ParkCore
     }
 
     func finish(_ token: Int) {
-        guard token == ticket, !Task.isCancelled else { return }
+        guard token == ticket, !Task.isCancelled || completed == token else { return }
         loading = false
         if completed != token, problem == nil { problem = "请求已取消" }
+        completed = token
     }
 
     func remove(_ id: String) {
@@ -104,7 +105,6 @@ import ParkCore
   @State private var randomTarget: String?
   @State private var randomRequest: UUID?
   @State private var randomError: String?
-  @StateObject private var randomPrompt = SitePrompt()
   @State private var catalog: SiteBrowseOptions?
   @State private var chosenFeed: String?
   @State private var preferredFeed: DiscoveryFeedSelection?
@@ -126,6 +126,11 @@ import ParkCore
   @StateObject private var translationPage = TranslationPage()
   @StateObject private var prompt = SitePrompt()
   @StateObject private var filterPrompt = SitePrompt()
+
+  private var showsResults: Bool {
+    selected == nil && randomTarget == nil && !showShorts && albumScope == nil &&
+      !showFilters && settingsPanel == nil && !settingsChanged
+  }
 
   private var feed: String? { chosenFeed ?? site.entryFeed?.key }
   private var searchOnly: Bool {
@@ -343,21 +348,24 @@ import ParkCore
           tool(tr(randomRequest == nil ? "随机一部" : "取消"), symbol: randomRequest == nil ? "dice" : "xmark.circle")
         }
         .task(id: randomRequest) {
-          guard randomRequest != nil else { return }
+          guard let request = randomRequest, showsResults else { return }
           do {
-            let reference = try await randomPrompt.perform { ticket in
+            let reference = try await prompt.perform { ticket in
               try await session.randomReference(library, site: site, confirmation: ticket)
             }
-            let target = try await randomPrompt.perform { ticket in
+            try Task.checkCancellation()
+            guard randomRequest == request, showsResults else { return }
+            let target = try await prompt.perform { ticket in
               try await session.resolveWorkReference(library, site: site, reference: reference, confirmation: ticket)
             }
             try Task.checkCancellation()
+            guard randomRequest == request, showsResults else { return }
             randomRequest = nil
             randomTarget = target
           } catch {
             if !Task.isCancelled { randomError = siteMessage(error); randomRequest = nil }
           }
-        }.siteConfirmation(randomPrompt, tr: tr)
+        }
       }
     }
   }
@@ -508,8 +516,9 @@ import ParkCore
       }
     }
     .onChange(of:scope){ voiceForm="all";voiceLanguage="all"}
-    .task(id: model.ticket) { [attempt = model.ticket] in
-      guard model.start(attempt) else { return }
+    .onChange(of: showsResults) { if !showsResults { randomRequest = nil } }
+    .task(id: showsResults ? model.ticket : nil) { [attempt = model.ticket] in
+      guard showsResults, model.start(attempt) else { return }
       defer { model.finish(attempt) }
       do {
         var requestKeyword = keyword

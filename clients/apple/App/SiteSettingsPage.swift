@@ -231,10 +231,20 @@ import WebKit
       }
     }.parkInsetList()
       .task(id: signingIn) {
-        guard !signingIn, !openLogin, settings.checksAccount, !management, !model.busy else { return }
-        let account = try? await session.currentSiteAccount(library, source: site.key)
-        guard !Task.isCancelled, !model.busy, !webLogin, !signingIn else { return }
-        model.account = account
+        guard !signingIn, !openLogin, settings.checksAccount, !management, !model.busy,
+              model.account?.loggedIn != true else { return }
+        do {
+          let account = try await session.currentSiteAccount(library, source: site.key)
+          guard !Task.isCancelled, !model.busy, !webLogin, !signingIn,
+                model.account?.loggedIn != true else { return }
+          model.account = account
+        } catch SourceFailure.LoginRequired {
+          // Logged out is a normal initial state.
+        } catch {
+          guard !Task.isCancelled, !model.busy, !webLogin, !signingIn,
+                model.account?.loggedIn != true else { return }
+          model.error = siteMessage(error)
+        }
       }
   }
 
@@ -335,14 +345,22 @@ private extension PluginOptionValue {
   @State private var submitting = false
   @State private var message: String?
 
+  private var canSubmit: Bool {
+    guard ready, !failed, !obscured, navigation.loginDocumentReady, let window, let url = navigation.page?.url else { return false }
+    return window.canFinish(at: url)
+  }
+
   var body: some View {
     ErokoSheet(title: tr("网页登录"), closeTitle: tr("取消"), close: cancel, closeID: "login-close") {
       if submitting {
         ProgressView()
       } else {
-        Button(tr("完成")) { submitting = true }
-          .disabled(!ready || failed || obscured)
-          .accessibilityIdentifier("login-done")
+        Button(tr("完成")) {
+          message = nil
+          submitting = true
+        }
+        .disabled(!canSubmit)
+        .accessibilityIdentifier("login-done")
       }
     } content: {
       VStack(spacing: 0) {
@@ -394,9 +412,16 @@ private extension PluginOptionValue {
     }
     .task(id: submitting) {
       guard submitting else { return }
-      defer { submitting = false }
+      defer {
+        submitting = false
+        // Some adapters clear a rejected session. A revoked window cannot
+        // submit again, so offer to reopen it with a fresh, isolated grant.
+        if !Task.isCancelled, message != nil, let window, !window.canFinish(at: window.start) {
+          failed = true
+        }
+      }
       do {
-        guard !obscured, ready, !failed, let window, let page = navigation.page else { return }
+        guard canSubmit, let window, let page = navigation.page else { return }
         let result = try await window.finish(in: page, session: session, library: library)
         try Task.checkCancellation()
         complete(result)
@@ -405,7 +430,10 @@ private extension PluginOptionValue {
         // The adapter may reject its format before checking account status.
         message = "尚未识别到登录，请确认网页显示账号后点击完成；如有验证提示，请先完成验证"
       } catch {
-        if !Task.isCancelled { message = siteMessage(error) }
+        if !Task.isCancelled {
+          message = siteMessage(error)
+          if case SourceFailure.Unavailable = error { failed = true }
+        }
       }
     }
   }

@@ -29,6 +29,7 @@ import SwiftUI
   @StateObject private var prompt = SitePrompt()
   @State private var batch: AggregateSearch?
   @State private var confirmation: Confirmation?
+  @State private var requestedSource: String?
 
   private struct Confirmation: Identifiable {
     let id = UUID()
@@ -122,7 +123,7 @@ import SwiftUI
           verificationRow(source: row.id, read: read)
         } else {
           LabeledContent {
-            Button { search.more(row.id) } label: { Label(tr("重试"), systemImage: "arrow.clockwise") }
+            Button { requestMore(row.id) } label: { Label(tr("重试"), systemImage: "arrow.clockwise") }
               .labelStyle(.iconOnly).parkRoundButton().accessibilityLabel(tr("重试"))
           } label: { Text(tr(siteMessage(error))).font(.callout).foregroundStyle(.secondary) }
         }
@@ -131,7 +132,7 @@ import SwiftUI
           Label(tr("查看全部结果"), systemImage: "arrow.right.circle").frame(minHeight: 44)
         }.accessibilityHint(row.site.name ?? row.id).accessibilityIdentifier("results:" + row.id)
       } else if row.hasNext {
-        Button { search.more(row.id) } label: {
+        Button { requestMore(row.id) } label: {
           Label(tr("加载更多"), systemImage: "plus.circle").frame(minHeight: 44)
         }
       } else if visible.isEmpty { Text(tr("暂无内容")).foregroundStyle(.secondary) }
@@ -147,14 +148,34 @@ import SwiftUI
     }
   }
 
+  private func requestMore(_ source: String) {
+    guard batch != nil, confirmation == nil, !search.cancelled else { return }
+    // Only a direct retry or load-more tap may present automatically.
+    // Parallel results from the original search keep their inline button.
+    queryFocused = false
+    requestedSource = source
+    search.more(source)
+  }
+
+  private var requestedRead: ManualRead? {
+    guard let requestedSource, let error = rows.first(where: { $0.id == requestedSource })?.error,
+          case SiteReadError.confirmation(let read) = error else { return nil }
+    return read
+  }
+
+  private func confirm(_ source: String, read: ManualRead) {
+    guard let batch, confirmation == nil, !search.cancelled else { return }
+    requestedSource = nil
+    queryFocused = false
+    confirmation = Confirmation(source: source, read: read, batch: batch, revision: revision)
+  }
+
   private func verificationRow(source: String, read: ManualRead) -> some View {
     VStack(alignment: .leading, spacing: 10) {
       Label(tr("站点需要在浏览器中确认后访问"), systemImage: "lock.shield")
         .font(.callout).foregroundStyle(.secondary)
       Button {
-        guard let batch, confirmation == nil, !search.cancelled else { return }
-        queryFocused = false
-        confirmation = Confirmation(source: source, read: read, batch: batch, revision: revision)
+        confirm(source, read: read)
       } label: {
         Label(tr("去确认"), systemImage: "safari").frame(minHeight: 30)
       }.parkSecondary().disabled(confirmation != nil || batch == nil)
@@ -413,9 +434,17 @@ import SwiftUI
     .task(id: confirmation?.id) { [confirmation] in
       if let confirmation { await verify(confirmation) }
     }
-    .onChange(of: revision) { confirmation = nil }
-    .onChange(of: search.cancelled) { if search.cancelled { confirmation = nil } }
-    .onDisappear { confirmation = nil }
+    .onChange(of: requestedRead != nil) {
+      guard let source = requestedSource, let read = requestedRead else { return }
+      requestedSource = nil
+      guard selected == nil, direct == nil, suggestedRoute == nil, !choosing, !translatePrompt,
+            !confirmReveal, !queryFocused, group == nil || group == source else { return }
+      confirm(source, read: read)
+    }
+    .onChange(of: group) { requestedSource = nil }
+    .onChange(of: revision) { requestedSource = nil; confirmation = nil }
+    .onChange(of: search.cancelled) { if search.cancelled { requestedSource = nil; confirmation = nil } }
+    .onDisappear { requestedSource = nil; confirmation = nil }
     .siteConfirmation(prompt, tr: tr)
     .alert(tr("内容已屏蔽"),isPresented:$confirmReveal){
       Button(tr("取消"),role:.cancel){};Button(tr("继续")){setReveal(true)}

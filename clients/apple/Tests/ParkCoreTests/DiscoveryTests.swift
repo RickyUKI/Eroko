@@ -248,6 +248,69 @@ final class SiteWebLoginTests: XCTestCase {
       }
     }
   }
+
+  func testDeclaredProvidersPermitOnlyHTTPSAuthoritiesWithDotBoundaries() throws {
+    let login = try form(["loginDomains": ["Accounts.EXAMPLE.invalid", "localhost", "127.0.0.1", "test.local"]])
+    for host in ["accounts.example.invalid", "id.accounts.example.invalid:443"] {
+      XCTAssertTrue(login.permitsProvider(try XCTUnwrap(URL(string: "https://" + host))))
+    }
+    for url in [
+      "https://accounts.example.invalid.other.invalid", "https://badaccounts.example.invalid",
+      "http://accounts.example.invalid", "https://accounts.example.invalid:444",
+      "https://demo@accounts.example.invalid", "https://localhost", "https://127.0.0.1", "https://test.local"
+    ] {
+      XCTAssertFalse(login.permitsProvider(try XCTUnwrap(URL(string: url))))
+    }
+  }
+
+  private func cookie(_ name: String, _ value: String = "demo", domain: String = "example.invalid",
+                      path: String = "/", expires: Date? = nil) throws -> HTTPCookie {
+    var properties: [HTTPCookiePropertyKey: Any] = [
+      .domain: domain, .path: path, .name: name, .value: value, .secure: "TRUE"
+    ]
+    properties[.expires] = expires
+    return try XCTUnwrap(HTTPCookie(properties: properties))
+  }
+
+  func testNamedAdapterAlsoRetainsFirstPartyWebSession() throws {
+    let login = try form([
+      "fields": [["key": "member"], ["key": "optional", "optional": true]],
+      "requiredCookies": ["member"]
+    ])
+    let target = try XCTUnwrap(URL(string: "https://example.invalid:443/account"))
+    let cookies = try [
+      cookie("member", "base"), cookie("member", "preferred", path: "/account"),
+      cookie("context", domain: ".example.invalid"), cookie("discarded", path: "/elsewhere"),
+      cookie("foreign", domain: "auth.example.invalid"), cookie("expired", expires: .distantPast)
+    ]
+    let submission = try login.webSubmission(cookies, at: target)
+    XCTAssertEqual(submission.fields, ["member": "preferred"])
+    XCTAssertEqual(submission.cookies.map(\.name), ["member", "member", "context"])
+    let foreign = try XCTUnwrap(URL(string: "https://auth.example.invalid/"))
+    XCTAssertThrowsError(try login.webSubmission(cookies, at: foreign))
+  }
+
+  func testMissingExpiredOrEmptyRequiredValuesCannotUseAnonymousCookies() throws {
+    let login = try form(["fields": [["key": "member"]], "requiredCookies": ["member"]])
+    let target = try XCTUnwrap(URL(string: "https://example.invalid:443/account"))
+    let context = try cookie("context")
+    XCTAssertThrowsError(try login.webSubmission([context], at: target))
+    for invalid in try [
+      cookie("member", ""), cookie("member", domain: "provider.invalid"),
+      cookie("member", path: "/another"), cookie("member", expires: .distantPast)
+    ] {
+      XCTAssertThrowsError(try login.webSubmission([context, invalid], at: target))
+    }
+  }
+
+  func testSessionOnlyAdapterDoesNotSendRawCookiesToManualLoginFields() throws {
+    let login = try form(["fields": [["key": "cookie"]], "requiredCookies": []])
+    let target = try XCTUnwrap(URL(string: "https://example.invalid:443/account"))
+    XCTAssertThrowsError(try login.webSubmission([], at: target))
+    let submission = try login.webSubmission([cookie("session"), cookie("context")], at: target)
+    XCTAssertNil(submission.fields)
+    XCTAssertEqual(submission.cookies.map(\.name), ["session", "context"])
+  }
 }
 
 final class SiteWindowCookieTests: XCTestCase {
@@ -307,5 +370,49 @@ final class SiteWindowCookieTests: XCTestCase {
     let headers = SiteWindowCookies.headers(cookies, host: "account.example.invalid", url: url)
     XCTAssertEqual(headers.count, 1)
     XCTAssertTrue(try XCTUnwrap(headers.first).hasPrefix("sample=placeholder; Path=/; Secure"))
+  }
+}
+
+final class SiteVerificationTests: XCTestCase {
+  private let url = URL(string: "https://www.example.org/browse")!
+
+  func testOrdinaryLoadOrLoginDoesNotCompleteVerification() {
+    var progress = SiteVerificationProgress()
+    for state: SiteVerificationState in [.unavailable, .ready, .ready, .login, .login] {
+      XCTAssertFalse(progress.observe(state, at: url, freshClearance: state == .login))
+    }
+    XCTAssertFalse(progress.observe(.ready, at: url, freshClearance: true))
+    XCTAssertFalse(progress.observe(.ready, at: url, freshClearance: false))
+    XCTAssertFalse(progress.observe(.ready, at: url, freshClearance: true))
+    XCTAssertTrue(progress.observe(.ready, at: url, freshClearance: true))
+  }
+
+  func testChallengeMustClearAndSettleOnOneDocument() {
+    var progress = SiteVerificationProgress()
+    XCTAssertFalse(progress.observe(.pending, at: url, freshClearance: true))
+    XCTAssertFalse(progress.observe(.ready, at: url, freshClearance: false))
+    progress.navigating()
+    XCTAssertFalse(progress.observe(.ready, at: url, freshClearance: false))
+    XCTAssertFalse(progress.observe(.login, at: url, freshClearance: true))
+    XCTAssertFalse(progress.observe(.ready, at: url.appendingPathComponent("other"), freshClearance: false))
+    XCTAssertFalse(progress.observe(.ready, at: url, freshClearance: false))
+    XCTAssertTrue(progress.observe(.ready, at: url, freshClearance: false))
+  }
+
+  func testVerificationFrameNeverBecomesTopLevel() {
+    let policy = SitePagePolicy.verification(url)
+    XCTAssertTrue(policy.permits(url))
+    let frame = URL(string: "https://challenges.cloudflare.com/example")
+    XCTAssertTrue(policy.permits(frame, subframe: true))
+    XCTAssertFalse(policy.permits(frame))
+    let captcha = URL(string: "https://www.google.com/recaptcha/api2/anchor")
+    XCTAssertTrue(policy.permits(captcha, subframe: true))
+    XCTAssertFalse(policy.permits(captcha))
+    XCTAssertFalse(policy.permits(URL(string: "https://www.google.com/search"), subframe: true))
+    for raw in ["https://example.org/", "https://other.example.org/", "http://www.example.org/",
+                "https://user@www.example.org/", "https://www.example.org:8443/",
+                "https://challenges.cloudflare.com.other.example.org/"] {
+      XCTAssertFalse(policy.permits(URL(string: raw), subframe: true))
+    }
   }
 }

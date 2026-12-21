@@ -1010,7 +1010,10 @@ extension ProgressSession {
     await AppleRuntimeDiagnostics.shared.record(root, stage: stage, outcome: .started)
     do {
       let raw: String = try await run { _, request in
-      if let confirmation { return try confirmation.readAgain(request: request) }
+      if let confirmation {
+        guard confirmation.sourceKey() == site else { throw SiteReadError.malformed }
+        return try confirmation.readAgain(request: request)
+      }
       let service = try library.service(directory: root, request: request)
       let response = try service.browse(
         source: site, method: method, arguments: arguments, request: request)
@@ -1036,7 +1039,11 @@ extension ProgressSession {
     guard let url = webURL(address) else { throw SiteReadError.malformed }
     let sites = try await installedSites(library)
     let root = directory
+    // Multiple installed adapters can claim the same host. Resume only the
+    // adapter that issued the ticket, even if the catalog order changed.
+    let confirmedSource = confirmation?.sourceKey()
     for site in [source] + sites.filter({ $0.key != source.key }) {
+      if let confirmedSource, site.key != confirmedSource { continue }
       let data = try await run { _, request in
         try library.service(directory: root, request: request).sourceManifest(source: site.key, request: request)
       }

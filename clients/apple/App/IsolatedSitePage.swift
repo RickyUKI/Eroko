@@ -13,6 +13,7 @@ import WebKit
   @Published private(set) var host: String?
   @Published private(set) var back = false
   @Published private(set) var forward = false
+  @Published var loginDocumentReady = false
 
   func update(_ view: WKWebView) {
     page = view
@@ -23,6 +24,7 @@ import WebKit
 
   func reset() {
     page = nil
+    loginDocumentReady = false
     host = nil
     back = false
     forward = false
@@ -75,6 +77,7 @@ import WebKit
       UUID().uuidString, isDirectory: true)
     private var active = true
     private var suspended = false
+    private var mainNavigation: WKNavigation?
     func setSuspended(_ value: Bool, _ view: WKWebView) {
       guard active, value != suspended else { return }
       suspended = value
@@ -155,7 +158,7 @@ import WebKit
     }
     func close(_ view: WKWebView) {
       active = false
-      verification?.close()
+      verification?.close(view)
       controls?.detach(view)
       view.navigationDelegate = nil
       view.stopLoading()
@@ -167,7 +170,8 @@ import WebKit
       _ view: WKWebView, decidePolicyFor action: WKNavigationAction,
       decisionHandler: @escaping @MainActor @Sendable (WKNavigationActionPolicy) -> Void
     ) {
-      if case .login = policy, action.targetFrame == nil, action.navigationType == .linkActivated,
+      guard active else { decisionHandler(.cancel); return }
+      if case .login = policy, action.targetFrame == nil, action.sourceFrame.isMainFrame,
          !action.shouldPerformDownload, policy.permits(action.request.url) {
         decisionHandler(.cancel)
         view.load(action.request)
@@ -178,40 +182,56 @@ import WebKit
         return
       }
       let allowed = policy.permits(action.request.url, subframe: !frame.isMainFrame)
-      if case .login = policy, frame.isMainFrame, !allowed { state(false, true) }
+      if frame.isMainFrame, !allowed, (verification != nil || originalNavigation != nil) { state(false, true) }
       decisionHandler(allowed ? .allow : .cancel)
     }
     func webView(
       _ view: WKWebView, decidePolicyFor response: WKNavigationResponse,
       decisionHandler: @escaping @MainActor @Sendable (WKNavigationResponsePolicy) -> Void
     ) {
+      guard active else { decisionHandler(.cancel); return }
       if !response.isForMainFrame, response.response.url?.absoluteString == "about:blank",
         policy.permits(response.response.url, subframe: true)
       {
         decisionHandler(.allow)
         return
       }
-      let bad =
-        (response.response as? HTTPURLResponse).map { !(200..<400).contains($0.statusCode) } ?? true
-      let canChallenge: Bool
-      if case .login = policy { canChallenge = true } else { canChallenge = verification != nil }
-      let permit =
-        policy.permits(response.response.url, subframe: !response.isForMainFrame)
-        && (!bad || canChallenge && (response.response as? HTTPURLResponse)?.value(forHTTPHeaderField: "cf-mitigated") == "challenge")
-        && response.canShowMIMEType
+      let http = response.response as? HTTPURLResponse
+      let status = http?.statusCode ?? 0
+      let challenge = http?.value(forHTTPHeaderField: "cf-mitigated")?.lowercased() == "challenge"
+      let interactive: Bool
+      if case .login = policy { interactive = true } else { interactive = verification != nil }
+      // Some providers serve the verification form as HTML without cf-mitigated.
+      // An error page can be displayed but can never by itself complete a read.
+      let interstitial = interactive && (challenge ||
+        ([403, 429, 503].contains(status) && http?.mimeType?.lowercased() == "text/html"))
+      let permit = policy.permits(response.response.url, subframe: !response.isForMainFrame)
+        && ((200..<400).contains(status) || interstitial) && response.canShowMIMEType
+      if response.isForMainFrame && permit {
+        verification?.response(view, status: status, challenge: challenge)
+        if case .login = policy {
+          originalNavigation?.loginDocumentReady = (200..<300).contains(status) && !challenge
+        }
+      }
       if !permit && response.isForMainFrame { state(false, true) }
       decisionHandler(permit ? .allow : .cancel)
     }
     func webView(_ view: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+      guard active else { return }
+      mainNavigation = navigation
+      verification?.navigating(view)
       controls?.detach(view)
-      if case .login = policy { originalNavigation?.update(view) }
+      if case .login = policy {
+        originalNavigation?.loginDocumentReady = false
+        originalNavigation?.update(view)
+      }
       state(false, false)
     }
     func webView(_ view: WKWebView, didCommit navigation: WKNavigation!) {
       if active, case .login = policy { originalNavigation?.update(view) }
     }
     func webView(_ view: WKWebView, didFinish navigation: WKNavigation!) {
-      guard active else { return }
+      guard active, navigation === mainNavigation else { return }
       if policy.permits(view.url) {
         controls?.attach(view)
         originalNavigation?.update(view)
@@ -219,17 +239,19 @@ import WebKit
       state(policy.permits(view.url), !policy.permits(view.url))
     }
     func webView(_ view: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
-      guard active, (error as? URLError)?.code != .cancelled else { return }
+      guard active, navigation === mainNavigation, (error as? URLError)?.code != .cancelled else { return }
       state(false, true)
     }
     func webView(
       _ view: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!,
       withError error: Error
     ) {
-      guard active, (error as? URLError)?.code != .cancelled else { return }
+      guard active, navigation === mainNavigation, (error as? URLError)?.code != .cancelled else { return }
       state(false, true)
     }
     func webViewWebContentProcessDidTerminate(_ view: WKWebView) {
+      guard active else { return }
+      verification?.navigating(view)
       controls?.detach(view)
       state(false, true)
     }

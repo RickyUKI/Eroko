@@ -559,16 +559,27 @@ enum ShortCachePlan {
 
 @MainActor private struct MovieConfirmationButton: View {
   let page: PlaybackConfirmation
+  @Binding var autoPrompted: Bool
   let tr: (String) -> String
   let retry: () -> Void
   @State private var visiting = false
+  @State private var resumeAfterDismiss = false
+  @Environment(\.scenePhase) private var scene
   @Environment(\.privacyObscured) private var obscured
   var body: some View {
     Button(tr("去确认")) { visiting = true }
-      .sheet(isPresented: $visiting) {
+      .onAppear {
+        guard !autoPrompted, !obscured, scene == .active, page.session.active() else { return }
+        autoPrompted = true
+        visiting = true
+      }
+      .sheet(isPresented: $visiting, onDismiss: {
+        defer { resumeAfterDismiss = false }
+        if resumeAfterDismiss && !obscured && scene == .active { retry() }
+      }) {
         SiteVisit(playback: page, tr: tr) { resume in
+          resumeAfterDismiss = resume
           visiting = false
-          if resume && !obscured { retry() }
         }
         .opacity(obscured ? 0 : 1).accessibilityHidden(obscured)
       }
@@ -578,6 +589,7 @@ enum ShortCachePlan {
 
 @MainActor private struct ShortMovieSurface:View {
   @ObservedObject var playback:MoviePlayback
+  @Binding var autoPrompted: Bool
   let tr:(String)->String
   let retry:()->Void
   var body:some View {
@@ -597,7 +609,7 @@ enum ShortCachePlan {
           Image(systemName: "play.slash.fill").font(.title2).foregroundStyle(NextTheme.tint(.dark))
           if let page = playback.confirmation {
             Text(tr("站点需要在浏览器中确认后访问"))
-            MovieConfirmationButton(page: page, tr: tr, retry: retry)
+            MovieConfirmationButton(page: page, autoPrompted: $autoPrompted, tr: tr, retry: retry)
           } else { Text(tr(playback.failureMessage ?? "短视频播放失败")) }
           Button(action: retry) { Label(tr("重试"), systemImage: "arrow.clockwise") }
             .parkPrimary().tint(NextTheme.accent)
@@ -638,6 +650,7 @@ enum ShortCachePlan {
   @State private var details=false
   @State private var setup=false
   @State private var preload=2
+  @State private var autoPrompted = false
   @State private var retained=2
   @State private var ready=false
   @State private var wasPlaying=true
@@ -663,7 +676,8 @@ enum ShortCachePlan {
         if deck.registerFailed {Button(tr("重试")){updateDeck(force:true)}}
         else if let slot=deck.current {
           GeometryReader { area in
-            ShortMovieSurface(playback:slot,tr:tr,retry:{updateDeck(force:true)})
+            ShortMovieSurface(playback:slot,autoPrompted:$autoPrompted,tr:tr,retry:{updateDeck(force:true)})
+              .id(focus)
               .frame(maxWidth: .infinity, maxHeight: .infinity)
               .contentShape(Rectangle())
               .simultaneousGesture(DragGesture(minimumDistance: 25).onEnded { gesture in
@@ -710,6 +724,7 @@ enum ShortCachePlan {
       else if next && job == nil && (rows.isEmpty || limited){Button(tr("加载更多")){limited=false;fetch()}}
     }.padding(.vertical, 6).background(Color.black.ignoresSafeArea())
       .environment(\.colorScheme, .dark).siteConfirmation(prompt,tr:tr)
+      .onChange(of: focus) { _, _ in autoPrompted = false }
     .sheet(isPresented:$setup){ShortVideoSettings(session:session,tr:tr,close:{setup=false},changed:{p,r in preload=p;retained=r;updateDeck(play:deck.current?.player?.timeControlStatus != .paused)})}
     .alert(tr("内容已屏蔽"),isPresented:$confirmReveal){Button(tr("取消"),role:.cancel){};Button(tr("继续")){reveal=true;restart()}}
     .task{
@@ -1052,6 +1067,7 @@ struct MovieReader: View {
   @State private var voiceBackground = false
   @State private var savingVoiceBackground = false
   @State private var voiceBackgroundError = false
+  @State private var autoPrompted = false
   @StateObject private var playback = MoviePlayback()
   @StateObject private var chat = MovieChat()
   @State private var chatEnabled = true
@@ -1195,7 +1211,7 @@ struct MovieReader: View {
             ParkGlyph(name: voiceAudio ? "headphones" : "play.slash.fill", tint: NextTheme.tint(scheme), size: 64)
             if let page = playback.confirmation {
               Text(tr("站点需要在浏览器中确认后访问")).font(.headline)
-              MovieConfirmationButton(page: page, tr: tr) { retry += 1 }
+              MovieConfirmationButton(page: page, autoPrompted: $autoPrompted, tr: tr) { retry += 1 }
             } else {
               Text(tr(playback.failureMessage ?? "媒体播放失败")).font(.headline)
             }
@@ -1235,6 +1251,7 @@ struct MovieReader: View {
           offline: bundle != nil, tr: tr, close: { showingVoiceInfo = false })
       }
     }
+    .onChange(of: key) { _, _ in autoPrompted = false }
     .task(id: LoadRequest(key: key, attachment: postAttachment, retry: retry)) {
       guard !Task.isCancelled else { return }
       webReady = false

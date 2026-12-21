@@ -134,6 +134,10 @@ pub struct ManualRead {
 
 #[uniffi::export]
 impl ManualRead {
+    pub fn source_key(&self) -> String {
+        self.source.clone()
+    }
+
     pub fn url(&self) -> String {
         self.page.to_string()
     }

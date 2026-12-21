@@ -44,6 +44,17 @@ fn domains(manifest: &Value) -> Vec<String> {
     park_storage::cookies::declared_domains(manifest)
 }
 impl SourceCatalog {
+    fn document_session(&self, entry: &Installed) -> Result<park_net::Session, Error> {
+        let state = crate::SourceState::open(&self.root, &entry.key)?;
+        crate::native_host::source_session(
+            &self.root,
+            &entry.key,
+            &self.sessions,
+            &state,
+            Some(entry.install_generation.as_deref().unwrap_or(&entry.sha256)),
+        )
+    }
+
     pub fn site_window(
         &self,
         key: &str,
@@ -52,21 +63,12 @@ impl SourceCatalog {
         call: Invocation,
     ) -> Result<park_net::SiteWindow, Error> {
         let _lock = self.lock(false, &call)?;
-        let list = registry(&self.root).map_err(|_| Error::Storage)?;
-        let entry = list["sources"]
-            .as_array()
-            .and_then(|rows| {
-                rows.iter()
-                    .find(|r| r["key"] == key && r["enabled"] != false)
-            })
-            .ok_or(Error::Config)?;
-        let manifest = installed_manifest(
-            &self.root,
-            key,
-            entry["sha256"].as_str().ok_or(Error::Config)?,
-            &self.polyfills,
-            call,
-        )?;
+        let entry = self.entry(key, false)?;
+        if entry.sha256.is_empty() {
+            return Err(Error::Config);
+        }
+        let bytes = read_script(&self.root, key, &entry.sha256)?;
+        let manifest = self.inspect_script_cached(key, &bytes, call)?;
         if login
             && manifest["account"]["loginUrl"]
                 .as_str()
@@ -76,17 +78,13 @@ impl SourceCatalog {
         {
             return Err(Error::Config);
         }
-        let state = crate::SourceState::open(&self.root, key)?;
-        let headers = crate::native_host::site_headers(&state.snapshot()["settings"])?;
-        let session = self
-            .sessions
-            .partition(key, Purpose::Source)?
-            .with_request_headers(headers);
-        let window = session.site_window(domains(&manifest), login)?;
+        let window = self
+            .document_session(&entry)?
+            .site_window(domains(&manifest), login)?;
         if !window.allowed(address) {
             return Err(Error::Config);
         }
-        Ok(window)
+        Ok(window.with_transport(&self.transport))
     }
 
     pub fn manual_read_window(
@@ -97,23 +95,17 @@ impl SourceCatalog {
         call: &Invocation,
     ) -> Result<park_net::SiteWindow, Error> {
         let _lock = self.lock(false, call)?;
-        let list = registry(&self.root).map_err(|_| Error::Storage)?;
-        let current = list["sources"].as_array().is_some_and(|rows| {
-            rows.iter()
-                .any(|row| row["key"] == key && row["enabled"] != false && row["sha256"] == digest)
-        });
-        let host = address.host_str().ok_or(Error::Config)?;
-        if !current || !park_net::public_https(address) {
+        let entry = self.entry(key, false)?;
+        if digest.is_empty() || entry.sha256 != digest || !park_net::public_https(address) {
             return Err(Error::Config);
         }
-        let state = crate::SourceState::open(&self.root, key)?;
-        let headers = crate::native_host::site_headers(&state.snapshot()["settings"])?;
+        let bytes = read_script(&self.root, key, digest)?;
+        let manifest = self.inspect_script_cached(key, &bytes, call.clone())?;
         self.warm.invalidate(key);
         Ok(self
-            .sessions
-            .partition(key, Purpose::Source)?
-            .with_request_headers(headers)
-            .site_window(vec![host.into()], true)?)
+            .document_session(&entry)?
+            .verification_window(address, domains(&manifest))?
+            .with_transport(&self.transport))
     }
 
     pub fn clear_site_cookies(

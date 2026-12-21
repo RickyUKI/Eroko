@@ -90,6 +90,27 @@ impl From<park_net::Error> for Error {
     }
 }
 
+/// A web login can precede the first plugin call after a cold launch. Both
+/// entry points must agree on the install/restore epoch before granting access.
+pub(crate) fn source_session(
+    root: &Path,
+    owner: &str,
+    sessions: &Sessions,
+    state: &SourceState,
+    generation: Option<&str>,
+) -> Result<Session, Error> {
+    let session = sessions
+        .partition(owner, Purpose::Source)?
+        .with_request_headers(site_headers(&state.snapshot()["settings"])?);
+    let checkpoint = park_storage::recovery::checkpoint(root).map_err(|_| Error::Storage)?;
+    let stamp = match generation {
+        Some(id) => Some(json!([checkpoint, id]).to_string()),
+        None => checkpoint,
+    };
+    session.restored(stamp)?;
+    Ok(session)
+}
+
 /// 由安装登记中的源身份及授权创建，每个 QuickJS 工作线程持有自己的宿主。
 pub struct NativeHost {
     root: PathBuf,
@@ -144,15 +165,7 @@ impl NativeHost {
         browser: Option<Arc<dyn BrowserTransport>>,
     ) -> Result<Self, Error> {
         let state = SourceState::open(root, owner)?;
-        let session = sessions
-            .partition(owner, Purpose::Source)?
-            .with_request_headers(site_headers(&state.snapshot()["settings"])?);
-        let checkpoint = park_storage::recovery::checkpoint(root).map_err(|_| Error::Storage)?;
-        let stamp = match generation {
-            Some(id) => Some(json!([checkpoint, id]).to_string()),
-            None => checkpoint,
-        };
-        session.restored(stamp)?;
+        let session = source_session(root, owner, sessions, &state, generation)?;
         let io = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -416,7 +429,7 @@ impl NativeHost {
         if has_site_headers {
             payload["hasSiteHeaders"] = json!(true);
         }
-        if let Some(ua) = self.session.user_agent_string() {
+        if let Some(ua) = self.session.browser_user_agent(&url)? {
             payload["userAgent"] = Value::String(ua);
         }
         if !self.confirmation.is_null() && read_adult_confirmed(&self.root) {
@@ -785,6 +798,9 @@ mod browser_tests {
         .unwrap();
         let page = Url::parse("https://example.com/item").unwrap();
         let session = sessions.partition("demo", Purpose::Source).unwrap();
+        session
+            .sync_browser_verification(&page, &["example.com".into()], &[], "Demo-UA")
+            .unwrap();
         let observed = park_net::ReadScope::observe();
         observed
             .browser_read(&page, &Method::GET, false, &session)
@@ -797,7 +813,9 @@ mod browser_tests {
         )
         .unwrap();
         let calls = browser.0.lock().unwrap();
-        assert!(calls.iter().all(|call| call["redirect"] == "error"
+        assert!(!calls.is_empty());
+        assert!(calls.iter().all(|call| call["userAgent"] == "Demo-UA"
+            && call["redirect"] == "error"
             && call["allowDocument"] == false
             && call["allowChallenge"] == false));
     }

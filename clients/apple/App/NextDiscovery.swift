@@ -611,7 +611,8 @@ private actor PreviewReads {
     @State private var loading = false
     @State private var problem: String?
     @State private var more = false
-    @State private var manual = false
+    @State private var challenge: (key: Request, read: ManualRead)?
+    @State private var retry: (key: Request, read: ManualRead?)?
     @State private var request = 0
     @State private var delivered: Request?
     @State private var source: String?
@@ -632,7 +633,12 @@ private actor PreviewReads {
                 revision: revision, visibility: visibility, request: request, incognito: incognito)
     }
 
-    private var active: Bool { phase == .active && !obscured && selected == nil }
+    private var active: Bool { phase == .active && !obscured && selected == nil && !login }
+
+    private var pendingRead: ManualRead? {
+        guard let challenge, challenge.key == key, challenge.read.canReadAgain() else { return nil }
+        return challenge.read
+    }
     private var aspect: CGFloat {
         site.mediaType == "voice" ? 1 : ParkAspect.defaultAspect(mediaType: site.mediaType, category: site.category)
     }
@@ -677,12 +683,16 @@ private actor PreviewReads {
                             Label(tr("去登录"), systemImage: "person.crop.circle")
                         }.parkSecondary()
                     } else {
+                        let needsVerification = pendingRead != nil
                         Button {
-                            manual = true
+                            guard !loading, retry == nil else { return }
+                            let read = pendingRead
                             more = continuation
                             request &+= 1
-                        } label: { Label(tr("重试"), systemImage: "arrow.clockwise") }
-                            .parkSecondary().disabled(loading)
+                            retry = (key, read)
+                        } label: {
+                            Label(tr(needsVerification ? "去确认" : "重试"), systemImage: needsVerification ? "safari" : "arrow.clockwise")
+                        }.parkSecondary().disabled(loading || retry != nil)
                     }
                 }.padding(.horizontal, ParkGap.page)
             }
@@ -691,7 +701,8 @@ private actor PreviewReads {
             // Reset stale results without destroying an open detail presentation.
             window = DiscoveryWindow()
             more = false
-            manual = false
+            retry = nil
+            challenge = nil
             problem = nil
             source = nil
             selection = nil
@@ -753,6 +764,13 @@ private actor PreviewReads {
     }
 
     private func fetch(_ current: Request) async {
+        guard !Task.isCancelled, current == key else { return }
+        // A preview may only open a window for an explicit tap on this exact request.
+        // Consume that tap before suspension so reappearing rows stay passive.
+        let manual = retry?.key == current
+        let original = manual ? retry?.read : nil
+        retry = nil
+        challenge = nil
         let append = more && window.hasNext && delivered?.revision == current.revision &&
                      delivered?.source == current.source && delivered?.incognito == current.incognito
         let first = source != current.source || delivered?.incognito != current.incognito
@@ -763,7 +781,6 @@ private actor PreviewReads {
             if !Task.isCancelled, key == current {
                 loading = false
                 more = false
-                manual = false
             }
         }
         do {
@@ -781,7 +798,7 @@ private actor PreviewReads {
             let number = append ? window.nextPage : 1
             let cursor = append ? window.cursor : nil
             // Pin the same feed and filters for all subsequent pages and verification retries.
-            if !append {
+            if !append && original == nil {
                 let preferred = try await PreviewReads.shared.preference(session, library: library, site: site)
                 try Task.checkCancellation()
                 guard key == current else { return }
@@ -791,8 +808,11 @@ private actor PreviewReads {
             let page: SiteWorkPage
             if manual {
                 page = try await prompt.perform { ticket in
-                    try await session.sitePage(library, site: site, keyword: "", page: number, cursor: cursor,
-                                               feedKey: plan?.key, values: plan?.values, confirmation: ticket)
+                    try Task.checkCancellation()
+                    guard key == current else { throw CancellationError() }
+                    if let original, ticket == nil { throw SiteReadError.confirmation(original) }
+                    return try await session.sitePage(library, site: site, keyword: "", page: number, cursor: cursor,
+                                                      feedKey: plan?.key, values: plan?.values, confirmation: ticket)
                 }
             } else {
                 page = try await PreviewReads.shared.read(session, library: library, site: site, page: number, cursor: cursor, selection: plan)
@@ -807,6 +827,9 @@ private actor PreviewReads {
             }
         } catch {
             guard !Task.isCancelled, key == current else { return }
+            if case SiteReadError.confirmation(let read) = error, read.canReadAgain() {
+                challenge = (current, read)
+            }
             problem = siteMessage(error)
             // Retain the exact continuation on failure for a manual retry.
             continuation = append

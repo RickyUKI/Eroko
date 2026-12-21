@@ -676,7 +676,7 @@
     {
       "key": "reddit",
       "name": "红迪",
-      "version": "0.0.17",
+      "version": "0.0.18",
       "type": "comic",
       "category": "other",
       "file": "reddit.js",
@@ -686,7 +686,7 @@
     {
       "key": "x",
       "name": "推特（X）",
-      "version": "0.0.28",
+      "version": "0.0.29",
       "type": "video",
       "category": "other",
       "file": "x.js",

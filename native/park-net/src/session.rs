@@ -41,7 +41,11 @@ impl Partition {
     }
 }
 
-fn seed_entries(store: &CookieStore, domains: &[String]) -> Vec<(String, String)> {
+fn seed_entries(
+    store: &CookieStore,
+    domains: &[String],
+    verification: Option<&Url>,
+) -> Vec<(String, String)> {
     let mut rows = Vec::new();
     for c in store.iter_unexpired() {
         let host = match &c.domain {
@@ -53,6 +57,13 @@ fn seed_entries(store: &CookieStore, domains: &[String]) -> Vec<(String, String)
         };
         if !crate::public_https(&url) || crate::authorize(&url, domains).is_err() {
             continue;
+        }
+        if let Some(target) = verification {
+            // Seed only cookies applicable to this host. A declared parent-domain
+            // cookie may apply, a parent host-only cookie or sibling cookie cannot.
+            if !c.domain.matches(target) || url.set_host(target.host_str()).is_err() {
+                continue;
+            }
         }
         url.set_path(c.path.as_ref());
         let mut raw = cookie::Cookie::from(c.clone());
@@ -75,28 +86,42 @@ fn parse_webview_cookie<'a>(
     url: &Url,
     domains: &[String],
     line: &'a str,
+    narrow_parent: bool,
 ) -> Result<cookie::Cookie<'a>, Error> {
     if line.len() > 16384 {
         return Err(Error::Limit);
     }
-    let raw = cookie::Cookie::parse(line).map_err(|_| Error::Blocked)?;
-    if let Some(host) = raw.domain() {
-        let origin = Url::parse(&format!("https://{host}/")).map_err(|_| Error::Blocked)?;
-        if !crate::public_https(&origin)
-            || crate::authorize(&origin, domains).is_err()
-            || psl::suffix_str(host) == Some(host)
-        {
-            return Err(Error::Blocked);
-        }
-    }
-    if (raw.name().starts_with("__Secure-") && raw.secure() != Some(true))
+    let mut raw = cookie::Cookie::parse(line).map_err(|_| Error::Blocked)?;
+    // Check the original attributes before narrowing a Domain cookie to host-only.
+    if url.scheme() != "https"
+        || (raw.name().starts_with("__Secure-") && raw.secure() != Some(true))
         || (raw.name().starts_with("__Host-")
             && (raw.secure() != Some(true) || raw.path() != Some("/") || raw.domain().is_some()))
     {
         return Err(Error::Blocked);
     }
-    if url.scheme() != "https" {
-        return Err(Error::Blocked);
+    if let Some(host) = raw.domain() {
+        let origin = Url::parse(&format!("https://{host}/")).map_err(|_| Error::Blocked)?;
+        let domain = origin.host_str().ok_or(Error::Blocked)?;
+        if !crate::public_https(&origin)
+            || !domain.eq_ignore_ascii_case(host)
+            || domain.ends_with('.')
+            || psl::domain_str(domain).is_none()
+        {
+            return Err(Error::Blocked);
+        }
+        if crate::authorize(&origin, domains).is_err() {
+            // A site may set Domain=example.org when only www.example.org is
+            // declared. Import for this authorized host alone, never its siblings.
+            let parent_matches = url
+                .host_str()
+                .and_then(|host| host.strip_suffix(domain))
+                .is_some_and(|prefix| prefix.ends_with('.') && prefix.len() > 1);
+            if !narrow_parent || !parent_matches || crate::authorize(url, domains).is_err() {
+                return Err(Error::Blocked);
+            }
+            raw.unset_domain();
+        }
     }
     Ok(raw)
 }
@@ -105,11 +130,27 @@ fn parse_webview_cookie<'a>(
 pub struct SiteWindow {
     session: Session,
     domains: Vec<String>,
+    verification: Option<Url>,
+    proxy: Option<String>,
     epoch: CancellationToken,
     login: bool,
     snapshot: Mutex<CookieStore>,
 }
 impl SiteWindow {
+    /// Only a credential-free HTTP(S) endpoint can be represented by the web view.
+    pub fn with_transport(mut self, transport: &crate::Transport) -> Self {
+        self.proxy = transport
+            .proxy
+            .as_ref()
+            .filter(|proxy| proxy.username().is_empty() && proxy.password().is_none())
+            .map(Url::to_string);
+        self
+    }
+
+    pub fn proxy_url(&self) -> Option<&str> {
+        self.proxy.as_deref().filter(|_| self.active())
+    }
+
     /// Headers apply to the initial authorized document only.
     pub fn request_headers(&self) -> Result<std::collections::HashMap<String, String>, Error> {
         if !self.active() {
@@ -141,14 +182,24 @@ impl SiteWindow {
     pub fn allowed(&self, url: &Url) -> bool {
         let mut url = url.clone();
         url.set_fragment(None);
-        self.active() && crate::public_https(&url) && crate::authorize(&url, &self.domains).is_ok()
+        self.active()
+            && crate::public_https(&url)
+            && self
+                .verification
+                .as_ref()
+                .is_none_or(|target| target.origin() == url.origin())
+            && crate::authorize(&url, &self.domains).is_ok()
     }
     pub fn seed(&self) -> Result<Vec<(String, String)>, Error> {
         let snapshot = self.snapshot.lock().map_err(|_| Error::Storage)?;
         if !self.active() {
             return Err(Error::Cancelled);
         }
-        Ok(seed_entries(&snapshot, &self.domains))
+        Ok(seed_entries(
+            &snapshot,
+            &self.domains,
+            self.verification.as_ref(),
+        ))
     }
     pub fn finish_login(&self, url: &Url, cookies: &[String]) -> Result<(), Error> {
         self.finish(url, cookies, None)
@@ -186,7 +237,7 @@ impl SiteWindow {
         }
         let mut incoming = CookieStore::default();
         for line in cookies {
-            let raw = parse_webview_cookie(url, &self.domains, line.as_str())?;
+            let raw = parse_webview_cookie(url, &self.domains, line.as_str(), true)?;
             incoming.insert_raw(&raw, url).map_err(|_| Error::Blocked)?;
         }
         let mut next = state.jar.clone();
@@ -198,7 +249,11 @@ impl SiteWindow {
             .chain(incoming.matches(url))
         {
             let domain = String::from(&old.domain);
-            if !Url::parse(&format!("https://{domain}/")).is_ok_and(|u| self.allowed(&u)) {
+            // The host is pinned for verification navigation. The cookies in this
+            // loop already match that URL, but can be scoped to a declared parent.
+            if !Url::parse(&format!("https://{domain}/")).is_ok_and(|u| {
+                crate::public_https(&u) && crate::authorize(&u, &self.domains).is_ok()
+            }) {
                 continue;
             }
             let path = old.path.as_ref();
@@ -238,11 +293,16 @@ pub struct Session {
     pub(crate) user_agent: Option<http::HeaderValue>,
 }
 impl Session {
-    pub fn user_agent_string(&self) -> Option<String> {
-        self.user_agent
+    /// Keep the same explicit override and per-origin fallback as native requests.
+    pub fn browser_user_agent(&self, url: &Url) -> Result<Option<String>, Error> {
+        let agent = match &self.user_agent {
+            Some(value) => Some(value.clone()),
+            None => self.verified_agent(url)?,
+        };
+        Ok(agent
             .as_ref()
-            .and_then(|value| value.to_str().ok())
-            .map(str::to_owned)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_owned))
     }
 
     pub fn browser_seed(&self, domains: &[String]) -> Result<Vec<(String, String)>, Error> {
@@ -250,7 +310,7 @@ impl Session {
             return Ok(Vec::new());
         }
         let state = self.lock()?;
-        Ok(seed_entries(&state.jar, domains))
+        Ok(seed_entries(&state.jar, domains, None))
     }
 
     /// 把无界面浏览器获得的站点 Cookie 与 UA 同步回隔离分区，供原生请求与会话驱逐后的复用。
@@ -277,7 +337,7 @@ impl Session {
         let mut next = state.jar.clone();
         let mut changed = false;
         for line in cookies {
-            let Ok(raw) = parse_webview_cookie(url, domains, line) else {
+            let Ok(raw) = parse_webview_cookie(url, domains, line, false) else {
                 continue;
             };
             let owned = cookie::Cookie::parse(raw.to_string()).map_err(|_| Error::Blocked)?;
@@ -305,11 +365,27 @@ impl Session {
         Ok(SiteWindow {
             session: self.clone(),
             domains,
+            verification: None,
+            proxy: None,
             epoch: state.generation.clone(),
             login,
             snapshot: Mutex::new(state.jar.clone()),
         })
     }
+
+    pub fn verification_window(
+        &self,
+        target: &Url,
+        domains: Vec<String>,
+    ) -> Result<SiteWindow, Error> {
+        let mut window = self.site_window(domains, true)?;
+        if !window.allowed(target) {
+            return Err(Error::Blocked);
+        }
+        window.verification = Some(target.clone());
+        Ok(window)
+    }
+
     pub(crate) fn verified_agent(&self, url: &Url) -> Result<Option<http::HeaderValue>, Error> {
         Ok(self.lock()?.verified_agents.get(&url.origin()).cloned())
     }
@@ -430,6 +506,16 @@ impl Session {
         state.generation = CancellationToken::new();
         state.commit(CookieStore::default())
     }
+
+    /// Retire pre-login grants without discarding the cookies and browser identity
+    /// established by the login just completed in this partition.
+    pub fn login_completed(&self) -> Result<(), Error> {
+        let mut state = self.lock()?;
+        state.generation.cancel();
+        state.generation = CancellationToken::new();
+        Ok(())
+    }
+
     pub fn invalidate(&self) -> Result<(), Error> {
         let mut state = self.part.lock().map_err(|_| Error::Storage)?;
         state.verified_agents.clear();

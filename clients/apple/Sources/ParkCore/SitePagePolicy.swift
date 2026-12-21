@@ -7,6 +7,13 @@ public enum SitePagePolicy: Sendable {
   case game(OnlineGame)
   case video(WebPlayback)
 
+  // Verification providers can render a widget, never replace the original site.
+  private static let widgetPaths = [
+    "challenges.cloudflare.com": "/",
+    "www.google.com": "/recaptcha/", "www.recaptcha.net": "/recaptcha/",
+    "newassets.hcaptcha.com": "/", "hcaptcha.com": "/"
+  ]
+
   public var url: URL? {
     switch self {
     case .login(let window): return window.start
@@ -23,8 +30,9 @@ public enum SitePagePolicy: Sendable {
       return window.permits(address, subframe: subframe)
     case .verification(let origin):
       if subframe && address.absoluteString == "about:blank" { return true }
-      if subframe && address.scheme == "https" && address.host?.lowercased() == "challenges.cloudflare.com"
-          && (address.port ?? 443) == 443 && address.user == nil && address.password == nil { return true }
+      if subframe, address.scheme == "https", let host = address.host?.lowercased(),
+         let path = Self.widgetPaths[host], address.path.hasPrefix(path),
+         (address.port ?? 443) == 443, address.user == nil, address.password == nil { return true }
       return SitePagePolicy.confirmation(origin).permits(address)
     case .confirmation(let origin):
       return address.scheme?.lowercased() == "https"
@@ -45,7 +53,13 @@ public enum SitePagePolicy: Sendable {
     switch self {
     case .confirmation, .verification:
       if case .verification = self {
-        rules.append(rule("^https://challenges\\.cloudflare\\.com(:443)?/", "ignore-previous-rules"))
+        var resources = Self.widgetPaths
+        resources["www.gstatic.com"] = "/recaptcha/"
+        resources["js.hcaptcha.com"] = "/"
+        for (domain, path) in resources.sorted(by: { $0.key < $1.key }) {
+          let pattern = "^https://" + NSRegularExpression.escapedPattern(for: domain) + "(:443)?" + path
+          rules.append(rule(pattern, "ignore-previous-rules"))
+        }
       }
       rules.append(
         rule(

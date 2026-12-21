@@ -1,6 +1,6 @@
 # Eroko 的来源、修改与许可
 
-**Eroko 0.10.2（构建 97）基于 [twobirdsfly/Hentai-Park](https://github.com/twobirdsfly/Hentai-Park) 重构。** 原项目版权归 HentaiPark 贡献者及相应权利人所有。Eroko 为独立维护的衍生项目。原有版权、许可与免责声明均予以保留。
+**Eroko 基于 [twobirdsfly/Hentai-Park](https://github.com/twobirdsfly/Hentai-Park) 重构。** 原项目版权归 HentaiPark 贡献者及相应权利人所有。Eroko 为独立维护的衍生项目。原有版权、许可与免责声明均予以保留。
 
 - 修改者为 [RickyUKI](https://github.com/RickyUKI) 和 Eroko 贡献者，修改日期为 2026 年 12 月 16 日至 21 日。
 - 基于标识为 0.17.2（构建 93）的本地源码快照。该快照含有本地修改，与上游同名标签存在差异。保留[原始项目说明](README.upstream.md)、[核心文件摘要](tools/eroko-upstream.json)和[第三方许可声明](docs/licenses/README.md)。
@@ -8,6 +8,7 @@
 
 ## 本次修改
 
+- 2026 年 12 月 21 日修改 Apple 客户端的原站验证和网页登录流程、Rust 站点会话管理，以及 X 和 Reddit 插件对已有网页会话的处理。
 - 2026 年 12 月 21 日为 Apple 客户端加入覆盖安装后的内置插件自动升级，调整 SupJav 的默认栏目及发现页预览缓存。
 - 2026 年 12 月 21 日更新 15 个内置站点插件，修复 yande.re 的列表排序和默认分级，改进发现页预览、站内筛选和内置站点更新流程。
 - 将应用改名为 Eroko，提供独立的 Apple 工程、应用标识、图标和版本配置。

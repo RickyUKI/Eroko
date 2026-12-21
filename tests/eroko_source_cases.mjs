@@ -17,6 +17,67 @@ function ensureOk(response) {
   return response;
 }
 
+function loginFixture(account, failure) {
+  const values = Object.fromEntries(account.requiredCookies.map(key => [key, 'demo']));
+  const initial = {...values, context: 'demo'};
+  let jar = {...initial};
+  const events = [];
+  const source = {
+    store: new Map(),
+    cookies: {
+      async get(url) {
+        assert.equal(url, account.cookieUrl);
+        return {...jar};
+      },
+      async set(url, entries) {
+        assert.equal(url, account.cookieUrl);
+        events.push('set');
+        Object.assign(jar, entries);
+      },
+      async clear(url) {
+        assert.equal(url, account.cookieUrl);
+        events.push('clear');
+        jar = {};
+      }
+    },
+    http: {
+      async get() {
+        events.push('check');
+        if (failure === 'NETWORK') throw Object.assign(new Error('Offline'), {code: failure});
+        return {ok: false, status: 401};
+      }
+    }
+  };
+  return {source, initial, values, events};
+}
+
+for (const key of ['x', 'reddit']) {
+  const {account} = (await loadSource(key + '.js')).def;
+  test(key + ' checks the existing web session and retains it on failure until explicit logout', async () => {
+    for (const failure of ['NETWORK', 'LOGIN_REQUIRED']) {
+      const {source, initial, values, events} = loginFixture(account, failure);
+      await assert.rejects(account.login.call(source, values), errorCode(failure));
+      assert.deepEqual(events, ['check']);
+      assert.deepEqual(await source.cookies.get(account.cookieUrl), initial);
+      await account.logout.call(source);
+      assert.deepEqual(events, ['check', 'clear']);
+      assert.deepEqual(await source.cookies.get(account.cookieUrl), {});
+    }
+  });
+
+  test(key + ' still validates and clears rejected manual credentials when any required value differs', async () => {
+    for (const field of account.requiredCookies) {
+      for (const failure of ['NETWORK', 'LOGIN_REQUIRED']) {
+        const {source, values, events} = loginFixture(account, failure);
+        values[field] = 'changed';
+        await assert.rejects(account.login.call(source, values), errorCode(failure));
+        assert.deepEqual(events, ['set', 'check', 'clear']);
+        assert.deepEqual(await source.cookies.get(account.cookieUrl), {});
+      }
+    }
+  });
+}
+
 test('Fansly never creates a playable URL from an empty media location', async () => {
   for (const value of [null, '', '   ', undefined, 'https://cdn3.fansly.com/']) {
     assert.equal(fansly.cleanUrl(value), '');

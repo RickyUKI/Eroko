@@ -25,6 +25,10 @@ pub struct SiteCookie {
 }
 #[uniffi::export]
 impl SiteDocumentSession {
+    pub fn proxy_url(&self) -> Option<String> {
+        self.0.proxy_url().map(str::to_owned)
+    }
+
     pub fn request_headers(&self) -> Result<HashMap<String, String>> {
         self.0
             .request_headers()

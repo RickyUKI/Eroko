@@ -119,6 +119,7 @@ import SwiftUI
     @State private var choosing = false
     @State private var folderError = false
     @State private var reload = 0
+    @StateObject private var folderPrompt = SitePrompt()
     var body: some View {
         VStack(spacing: 0) {
             ParkTitleBar(backTitle: tr("完成"), title: tr("原站互动"), back: { dismiss() })
@@ -151,7 +152,9 @@ import SwiftUI
                                 .task(id: reload) {
                                     folderError = false
                                     do {
-                                        let response = try await session.siteFavoriteFolders(library, site: target)
+                                        let response = try await folderPrompt.perform {
+                                            try await session.siteFavoriteFolders(library, site: target, confirmation: $0)
+                                        }
                                         try Task.checkCancellation()
                                         folders = response
                                         folderError = response.isEmpty
@@ -176,6 +179,7 @@ import SwiftUI
                 }
             }.parkInsetList()
         }.parkCanvas(ParkTone.iris).disabled(busy).interactiveDismissDisabled(busy)
+        .siteConfirmation(folderPrompt, tr: tr)
         .task(id: reload) { await perform(nil) }
         .onReceive(NotificationCenter.default.publisher(for: .parkSiteAccountChanged)) { event in
             if event.object as? String == work.source { dismiss() }
@@ -213,6 +217,7 @@ import SwiftUI
     let tr: (String) -> String
     @State private var sites: [InstalledSite] = []
     @State private var selected: InstalledSite?
+    @State private var login = false
     @State private var revision = 0
     @State private var failed = false
     @State private var loaded = false
@@ -233,12 +238,14 @@ import SwiftUI
                 }.buttonStyle(.plain)
             } else { EmptyView() }
         }
-        .sheet(item: $selected) { site in
+        .sheet(item: $selected, onDismiss: { login = false }) { site in
             SiteFavoritesSheet(session: session, library: library, site: site,
-                               locale: locale, incognito: incognito, tr: tr)
+                               locale: locale, incognito: incognito, tr: tr, login: $login)
         }
-        .onReceive(NotificationCenter.default.publisher(for: .parkHomeSiteVisibilityChanged)) { _ in
-            selected = nil
+        .onReceive(NotificationCenter.default.publisher(for: .parkHomeSiteVisibilityChanged)) { event in
+            // Our own login invalidates site caches before its success callback.
+            // Keep this sheet so it can refresh once the browser has closed.
+            if !login || event.object as? String != selected?.key { selected = nil }
             revision += 1
         }
         .onReceive(NotificationCenter.default.publisher(for: .parkSiteOrderChanged)) { _ in
@@ -276,7 +283,9 @@ import SwiftUI
     @State private var append = false
     @State private var loading = true
     @State private var error: String?
-    @State private var login = false
+    @Binding var login: Bool
+    @State private var reloadAfterLogin = false
+    @StateObject private var prompt = SitePrompt()
     @StateObject private var translationPage = TranslationPage()
 
     var body: some View {
@@ -320,19 +329,31 @@ import SwiftUI
             SiteDetails(session: session, library: library, site: site, workId: work.id, preview: work,
                         locale: locale, incognito: incognito, tr: tr, close: { selected = nil })
         }
-        .sheet(isPresented: $login) {
+        .sheet(isPresented: $login, onDismiss: {
+            guard reloadAfterLogin else { return }
+            reloadAfterLogin = false
+            resetAccount()
+        }) {
             SiteSettingsPage(session: session, library: library, site: site, locale: locale,
-                             tr: tr, openLogin: true, signedIn: { login = false })
+                             tr: tr, openLogin: true, signedIn: { reloadAfterLogin = true; login = false })
         }
         .onReceive(NotificationCenter.default.publisher(for: .parkSiteAccountChanged)) { event in
             guard event.object as? String == site.key else { return }
-            selected = nil
-            folders = []
-            folder = nil
-            clearPage()
-            request()
+            if login { reloadAfterLogin = true } else { resetAccount() }
         }
-        .task(id: revision) { await load() }
+        .task(id: selected == nil ? revision : nil) {
+            guard selected == nil, loading else { return }
+            await load()
+        }
+        .siteConfirmation(prompt, tr: tr)
+    }
+
+    private func resetAccount() {
+        selected = nil
+        folders = []
+        clearPage()
+        // Changing a selected folder already requests the first page.
+        if folder != nil { folder = nil } else { request() }
     }
 
     private func clearPage() {
@@ -353,10 +374,13 @@ import SwiftUI
         let epoch = revision
         let number = append ? page + 1 : 1
         let current = folder
-        defer { if epoch == revision { loading = false } }
+        let token = append ? cursor : nil
+        defer { if epoch == revision, !Task.isCancelled { loading = false } }
         do {
             if !append {
-                let result = try await session.siteFavoriteFolders(library, site: site)
+                let result = try await prompt.perform {
+                    try await session.siteFavoriteFolders(library, site: site, confirmation: $0)
+                }
                 guard epoch == revision, !Task.isCancelled else { return }
                 folders = result
                 if let current, !result.contains(where: { $0.id == current }) {
@@ -364,8 +388,10 @@ import SwiftUI
                     return
                 }
             }
-            let result = try await session.siteFavorites(library, site: site, folder: current,
-                                                        page: number, cursor: append ? cursor : nil)
+            let result = try await prompt.perform {
+                try await session.siteFavorites(library, site: site, folder: current,
+                                                page: number, cursor: token, confirmation: $0)
+            }
             guard epoch == revision, !Task.isCancelled else { return }
             var merged = append ? items : []
             var seen = Set(merged.map(\.id))
@@ -377,7 +403,7 @@ import SwiftUI
         } catch {
             guard epoch == revision, !Task.isCancelled else { return }
             if case SourceFailure.LoginRequired = error { self.error = "登录后可使用原站收藏" }
-            else { self.error = "站点加载失败，请重试" }
+            else { self.error = siteMessage(error) }
         }
     }
 }

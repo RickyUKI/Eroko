@@ -429,7 +429,11 @@ impl SourceCatalog {
                     }
                     self.warm.invalidate(key);
                 }
-                "account.enableManaged" | "account.login" => {
+                "account.login" => {
+                    partition()?.login_completed()?;
+                    self.warm.invalidate(key);
+                }
+                "account.enableManaged" => {
                     partition()?.invalidate()?;
                     self.warm.invalidate(key);
                 }
@@ -740,6 +744,69 @@ mod tests {
             "{} sites: serial {serial:?}, batch {cold:?}, cached {warm:?}",
             actual.len()
         );
+    }
+
+    #[test]
+    fn login_before_first_call_preserves_window_session_until_logout() {
+        park_storage::privacy::install(vec![7; 32]).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("park");
+        fs::create_dir_all(root.join("sources")).unwrap();
+        let script = r#"Park.register({
+            key:'demo', name:'Demo', version:'0.0.1', homepage:'https://example.com/',
+            domains:['example.com'], feeds:[{key:'f',label:'Feed'}], async feed(){},
+            account:{ type:'cookies', loginUrl:'https://www.example.com/login',
+                cookieUrl:'https://www.example.com/', fields:[],
+                async login(){return {name:'Demo'}}, async logout(){return true} }
+        });"#;
+        let digest = format!("{:x}", Sha256::digest(script.as_bytes()));
+        fs::write(root.join("sources/demo.js"), script).unwrap();
+        fs::write(
+            root.join("sources.json"),
+            serde_json::json!({"sources":[{
+                "key":"demo","enabled":true,"sha256":digest,"installGeneration":"one"
+            }]})
+            .to_string(),
+        )
+        .unwrap();
+        let catalog = test_catalog(&root);
+        let address = url::Url::parse("https://www.example.com/login").unwrap();
+        let grant = catalog.site_window("demo", &address, true, call()).unwrap();
+        grant
+            .finish_verification(
+                &address,
+                &["demo=sample; Domain=.example.com; Path=/; Secure".into()],
+                "Demo-UA",
+            )
+            .unwrap();
+        let (_, login) = catalog
+            .invoke("demo", "account.login", &[], call())
+            .unwrap();
+        assert_eq!(login["ok"], true);
+        assert!(!grant.active());
+        let session = catalog
+            .sessions
+            .partition("demo", park_net::Purpose::Source)
+            .unwrap();
+        assert_eq!(
+            session.browser_user_agent(&address).unwrap().as_deref(),
+            Some("Demo-UA")
+        );
+        let verification = catalog
+            .manual_read_window("demo", &digest, &address, &call())
+            .unwrap();
+        assert_eq!(verification.seed().unwrap().len(), 1);
+        assert!(!verification.allowed(&url::Url::parse("https://example.com/").unwrap()));
+        let (_, logout) = catalog
+            .invoke("demo", "account.logout", &[], call())
+            .unwrap();
+        assert_eq!(logout["ok"], true);
+        assert!(!verification.active());
+        assert!(session.browser_user_agent(&address).unwrap().is_none());
+        assert!(session
+            .browser_seed(&["example.com".into()])
+            .unwrap()
+            .is_empty());
     }
 
     #[test]

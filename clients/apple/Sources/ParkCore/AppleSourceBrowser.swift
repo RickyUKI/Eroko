@@ -5,7 +5,94 @@ import WebKit
 import UIKit
 #endif
 
+public enum SiteVerificationState: String, Sendable {
+  case unavailable, pending, login, ready
+}
+
+/// A normal page alone isn't proof of verification. Require a visible gate
+/// followed by a usable document or a newly issued clearance, then stability.
+public struct SiteVerificationProgress {
+  private var sawChallenge = false
+  private var candidate: URL?
+
+  public init() {}
+
+  public mutating func navigating(challenge: Bool = false) {
+    candidate = nil
+    if challenge { sawChallenge = true }
+  }
+
+  public mutating func observe(_ state: SiteVerificationState, at url: URL, freshClearance: Bool) -> Bool {
+    guard state == .ready, sawChallenge || freshClearance else {
+      navigating(challenge: state == .pending)
+      return false
+    }
+    defer { candidate = url }
+    return candidate == url
+  }
+}
+
 public enum SiteWindowCookies {
+  fileprivate static func proxyURL(_ raw: String) throws -> URL {
+    guard #available(iOS 17, macOS 14, *),
+          let url = URL(string: raw.contains("://") ? raw : "http://" + raw),
+          let scheme = url.scheme?.lowercased(), ["http", "https"].contains(scheme),
+          let host = url.host, !host.isEmpty, url.user == nil, url.password == nil,
+          (1...65535).contains(url.port ?? 80) else { throw SourceFailure.Configuration }
+    return url
+  }
+
+  @MainActor fileprivate static func configure(_ store: WKWebsiteDataStore, proxy: URL?) {
+    guard #available(iOS 17, macOS 14, *), let proxy, let host = proxy.host else { return }
+    let secure = proxy.scheme?.lowercased() == "https"
+    let port = NWEndpoint.Port(rawValue: UInt16(proxy.port ?? (secure ? 443 : 80)))!
+    let endpoint = NWEndpoint.hostPort(host: NWEndpoint.Host(host), port: port)
+    store.proxyConfigurations = [
+      ProxyConfiguration(httpCONNECTProxy: endpoint, tlsOptions: secure ? NWProtocolTLS.Options() : nil)
+    ]
+  }
+
+  @MainActor public static func configureProxy(_ address: String?, in view: WKWebView) throws {
+    guard let address, !address.isEmpty else { return }
+    let store = view.configuration.websiteDataStore
+    guard !store.isPersistent else { throw SourceFailure.Unsupported }
+    configure(store, proxy: try proxyURL(address))
+  }
+
+  /// The isolated content world returns one status string. No form values,
+  /// page content, script state, or third-party frame contents leave WebKit.
+  @MainActor public static func verificationState(in view: WKWebView) async throws -> SiteVerificationState {
+    let script = #"""
+      (() => {
+        if (document.readyState !== 'complete' || !document.body ||
+            document.querySelector('#cf-error-details, #cf-error-title')) return 'unavailable';
+        const visible = node => {
+          const style = getComputedStyle(node);
+          return !node.hidden && style.display !== 'none' && style.visibility !== 'hidden' &&
+            Number(style.opacity) !== 0 && node.getClientRects().length > 0;
+        };
+        const shown = selector => Array.from(document.querySelectorAll(selector)).some(visible);
+        const title = document.title.trim();
+        if (location.pathname.startsWith('/cdn-cgi/challenge-platform/') ||
+            /^(Just a moment|Checking your browser|Verify you are human|请稍候|請稍候|请稍等|請稍等|しばらくお待ちください|잠시만 기다리세요|Un momento|Einen Moment|Один момент|لحظة واحدة)[\s.…!！]*$/i.test(title) ||
+            /^Attention Required!?\s*\|\s*Cloudflare/i.test(title) ||
+            shown('#challenge-form, #cf-challenge-running, #challenge-running, #challenge-stage, .cf-turnstile, iframe[src^="https://challenges.cloudflare.com/"], iframe[src*="/recaptcha/api2/anchor"], iframe[src^="https://newassets.hcaptcha.com/"]'))
+          return 'pending';
+        if (shown('input[type="password"], input[autocomplete="one-time-code"]')) return 'login';
+        return document.body.childElementCount || document.body.textContent.trim() ? 'ready' : 'unavailable';
+      })()
+      """#
+    return try await withCheckedThrowingContinuation { continuation in
+      view.evaluateJavaScript(script, in: nil, in: .defaultClient) { result in
+        switch result {
+        case .success(let value):
+          continuation.resume(returning: SiteVerificationState(rawValue: value as? String ?? "") ?? .unavailable)
+        case .failure(let error): continuation.resume(throwing: error)
+        }
+      }
+    }
+  }
+
   /// An explicit result callback avoids selecting WebKit's Void overload on newer SDKs.
   @MainActor public static func userAgent(in view: WKWebView) async throws -> String {
     try await withCheckedThrowingContinuation { continuation in
@@ -23,7 +110,7 @@ public enum SiteWindowCookies {
     }
   }
 
-  static func matches(_ cookie: HTTPCookie, host: String, url: URL) -> Bool {
+  public static func matches(_ cookie: HTTPCookie, host: String, url: URL) -> Bool {
     guard url.host?.lowercased() == host, !cookie.isSecure || url.scheme?.lowercased() == "https" else { return false }
     let domain = cookie.domain.lowercased()
     guard domain == host ||
@@ -138,11 +225,7 @@ final class AppleSourceBrowser: SourceBrowser, @unchecked Sendable {
   init?(proxy address: String) {
     let raw = address.trimmingCharacters(in: .whitespacesAndNewlines)
     if raw.isEmpty { proxy = nil; observeLifecycle(); return }
-    guard #available(iOS 17.0, macOS 14.0, *),
-          let url = URL(string: raw.contains("://") ? raw : "http://" + raw),
-          let scheme = url.scheme?.lowercased(), ["http", "https"].contains(scheme),
-          url.host != nil, url.user == nil, url.password == nil,
-          (1...65535).contains(url.port ?? 80) else { return nil }
+    guard let url = try? SiteWindowCookies.proxyURL(raw) else { return nil }
     proxy = url
     observeLifecycle()
   }
@@ -325,14 +408,7 @@ final class AppleSourceBrowser: SourceBrowser, @unchecked Sendable {
   init(origin: URL, domains: [String], media: Bool, proxy: URL?) {
     let configuration = WKWebViewConfiguration()
     configuration.websiteDataStore = .nonPersistent()
-    if #available(iOS 17.0, macOS 14.0, *), let proxy, let host = proxy.host {
-      let secure = proxy.scheme?.lowercased() == "https"
-      let port = NWEndpoint.Port(rawValue: UInt16(proxy.port ?? (secure ? 443 : 80)))!
-      let endpoint = NWEndpoint.hostPort(host: NWEndpoint.Host(host), port: port)
-      configuration.websiteDataStore.proxyConfigurations = [
-        ProxyConfiguration(httpCONNECTProxy: endpoint, tlsOptions: secure ? NWProtocolTLS.Options() : nil)
-      ]
-    }
+    SiteWindowCookies.configure(configuration.websiteDataStore, proxy: proxy)
     view = WKWebView(frame: .zero, configuration: configuration)
     self.origin = origin
     self.domains = domains
@@ -696,10 +772,10 @@ final class AppleSourceBrowser: SourceBrowser, @unchecked Sendable {
       return
     }
     guard media else { ready = true; runNext(); return }
-    inspectMediaDocument(until: documentDeadline)
+    inspectMediaDocument(until: min(documentDeadline, .now() + 3))
   }
 
-  private func inspectDocument(_ job: Job, stable: Bool, turnstileSince: DispatchTime? = nil) {
+  private func inspectDocument(_ job: Job, stable: Bool, challengeSince: DispatchTime? = nil) {
     guard !closed, queue.first?.id == job.id else { return }
     let version = generation
     let script = #"""
@@ -771,12 +847,13 @@ final class AppleSourceBrowser: SourceBrowser, @unchecked Sendable {
           return
         }
         if raw == "CONFIRM" || raw == "TURNSTILE" {
-          let firstSeen = raw == "TURNSTILE" ? (turnstileSince ?? .now()) : turnstileSince
-          let waitLimit = raw == "TURNSTILE" ? min(self.documentDeadline, (firstSeen ?? .now()) + 10) : self.documentDeadline
+          let firstSeen = challengeSince ?? .now()
+          // Give a transient interstitial time to settle. A human cannot interact with this hidden view.
+          let waitLimit = min(self.documentDeadline, firstSeen + 3)
           if DispatchTime.now() < waitLimit {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
               guard let self, self.generation == version else { return }
-              self.inspectDocument(job, stable: false, turnstileSince: firstSeen)
+              self.inspectDocument(job, stable: false, challengeSince: firstSeen)
             }
             return
           }
@@ -791,7 +868,7 @@ final class AppleSourceBrowser: SourceBrowser, @unchecked Sendable {
           }
           DispatchQueue.main.asyncAfter(deadline: .now() + (loading ? 0.25 : 0.5)) { [weak self] in
             guard let self, self.generation == version else { return }
-            self.inspectDocument(job, stable: !loading, turnstileSince: turnstileSince)
+            self.inspectDocument(job, stable: !loading, challengeSince: challengeSince)
           }
           return
         }

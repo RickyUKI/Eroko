@@ -76,9 +76,58 @@ public struct SiteLoginForm: Decodable, Sendable {
     guard type == "cookies", localStorageKeys?.isEmpty != false else { return false }
     return [loginUrl, cookieUrl].allSatisfy {
       guard let text = $0, let url = URL(string: text) else { return false }
-      return url.scheme == "https" && url.host != nil && (url.port ?? 443) == 443
-        && url.user == nil && url.password == nil
+      return Self.webHost(url) != nil
     }
+  }
+
+  fileprivate static func webHost(_ url: URL) -> String? {
+    guard url.scheme?.lowercased() == "https", (url.port ?? 443) == 443,
+          url.user == nil, url.password == nil, let host = url.host?.lowercased(),
+          !host.isEmpty else { return nil }
+    return host
+  }
+
+  /// Identity providers are navigation-only. Only the source grant can authorize import.
+  func permitsProvider(_ url: URL) -> Bool {
+    guard let host = Self.webHost(url), !host.hasSuffix(".local"), !host.hasSuffix(".localhost"),
+          let suffix = host.split(separator: ".").last,
+          suffix.contains(where: { $0.isLetter }), !host.contains(":") else { return false }
+    return (loginDomains ?? []).contains { declared in
+      let domain = declared.lowercased()
+      return domain.contains(".") && !domain.hasPrefix(".") && !domain.hasSuffix(".")
+        && (host == domain || host.hasSuffix("." + domain))
+    }
+  }
+
+  /// Keep the entire target session for HTTP requests, but only pass the declared
+  /// fields to adapters that must also initialize their own account state.
+  func webSubmission(_ cookies: [HTTPCookie], at target: URL, now: Date = Date()) throws
+    -> (cookies: [HTTPCookie], fields: [String: String]?) {
+    guard canOpenWebLogin, target == URL(string: cookieUrl ?? ""), let host = Self.webHost(target) else {
+      throw SourceFailure.LoginRequired
+    }
+    let scoped = cookies.filter { cookie in
+      (cookie.expiresDate.map { $0 > now } ?? true)
+        && SiteWindowCookies.matches(cookie, host: host, url: target)
+    }
+    let usable = scoped.filter { !$0.value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    let required = Set(requiredCookies ?? [])
+    guard !usable.isEmpty, required.isSubset(of: Set(usable.map(\.name))) else {
+      throw SourceFailure.LoginRequired
+    }
+    guard !required.isEmpty, let fields, !fields.isEmpty else { return (scoped, nil) }
+    let keys = Set(fields.map(\.key))
+    // WebKit returns an unordered store. Prefer the most specific path if a
+    // site uses the same cookie name in several sections of its website.
+    let candidates = usable.filter { keys.contains($0.name) }.sorted {
+      if $0.path.count != $1.path.count { return $0.path.count > $1.path.count }
+      if $0.domain.lowercased() == host { return $1.domain.lowercased() != host }
+      if $1.domain.lowercased() == host { return false }
+      return $0.domain.count > $1.domain.count
+    }
+    let values = Dictionary(candidates.map { ($0.name, $0.value) }, uniquingKeysWith: { first, _ in first })
+    guard accepts(values) else { throw SourceFailure.LoginRequired }
+    return (scoped, values)
   }
 
   public func accepts(_ values: [String: String]) -> Bool {
@@ -165,6 +214,7 @@ extension ProgressSession {
     let account = try await run { _, request in
       try library.service(directory: root, request: request).signIn(source: source, values: values, request: request)
     }
+    guard account.loggedIn else { throw SourceFailure.LoginRequired }
     await MainActor.run { NotificationCenter.default.post(name: .parkSiteAccountChanged, object: source) }
     return account
   }
@@ -191,12 +241,11 @@ public struct SiteLoginWindow: Sendable {
   func permits(_ address: URL, subframe: Bool) -> Bool {
     guard grant.active() else { return false }
     if subframe && address.absoluteString == "about:blank" { return true }
-    guard address.scheme == "https", address.user == nil, address.password == nil,
-          (address.port ?? 443) == 443, let host = address.host?.lowercased() else { return false }
+    guard let host = SiteLoginForm.webHost(address) else { return false }
     if grant.allows(address: address.absoluteString) { return true }
     if subframe && ["challenges.cloudflare.com", "www.google.com", "www.recaptcha.net",
                     "newassets.hcaptcha.com", "hcaptcha.com"].contains(host) { return true }
-    return form.loginDomains?.contains(where: { $0.lowercased() == host }) == true
+    return form.permitsProvider(address)
   }
 
   public func canFinish(at url: URL) -> Bool {
@@ -205,8 +254,10 @@ public struct SiteLoginWindow: Sendable {
 
   @MainActor public func prepare(_ view: WKWebView) async throws -> URLRequest {
     guard canFinish(at: start) else { throw SourceFailure.Cancelled }
-    let store = view.configuration.websiteDataStore.httpCookieStore
     guard !view.configuration.websiteDataStore.isPersistent else { throw SourceFailure.Unsupported }
+    try SiteWindowCookies.configureProxy(grant.proxyUrl(), in: view)
+    view.customUserAgent = grant.userAgent()
+    let store = view.configuration.websiteDataStore.httpCookieStore
     for entry in try grant.forWebview() {
       guard let url = URL(string: entry.address), canFinish(at: url) else { continue }
       for cookie in HTTPCookie.cookies(withResponseHeaderFields: ["Set-Cookie": entry.header], for: url) {
@@ -215,7 +266,12 @@ public struct SiteLoginWindow: Sendable {
     }
     try Task.checkCancellation()
     guard grant.active() else { throw SourceFailure.Cancelled }
-    return URLRequest(url: start)
+    var request = URLRequest(url: start)
+    // A sign-in may redirect to a third party. Never attach private API headers.
+    for (name, value) in try grant.requestHeaders() where ["accept", "accept-language"].contains(name.lowercased()) {
+      request.setValue(value, forHTTPHeaderField: name)
+    }
+    return request
   }
 
   /// Called only by the visible window's Done button. No access to Safari, form
@@ -223,31 +279,33 @@ public struct SiteLoginWindow: Sendable {
   @MainActor public func finish(in view: WKWebView, session: ProgressSession, library: SourceLibrary) async throws -> SiteAccount? {
     guard !view.isLoading, let page = view.url, canFinish(at: page),
           let host = target.host?.lowercased(), canFinish(at: target),
-          !view.configuration.websiteDataStore.isPersistent else { throw SourceFailure.LoginRequired }
+          !view.configuration.websiteDataStore.isPersistent else {
+      throw SourceFailure.LoginRequired
+    }
+    switch try await SiteWindowCookies.verificationState(in: view) {
+    case .ready: break
+    case .login where checksAccount: break
+    default: throw SourceFailure.LoginRequired
+    }
+    let agent = try await SiteWindowCookies.userAgent(in: view)
     let store = view.configuration.websiteDataStore.httpCookieStore
     let cookies: [HTTPCookie] = await withCheckedContinuation { done in
       store.getAllCookies { done.resume(returning: $0) }
     }
-    let scoped = cookies.filter { cookie in
-      guard cookie.expiresDate.map({ $0 > Date() }) ?? true else { return false }
-      return SiteWindowCookies.matches(cookie, host: host, url: target)
-    }
+    let submission = try form.webSubmission(cookies, at: target)
+    let rows = SiteWindowCookies.headers(submission.cookies, host: host, url: target)
     try Task.checkCancellation()
-    guard view.url == page, !view.isLoading, canFinish(at: page), !scoped.isEmpty,
-          Set(form.requiredCookies ?? []).isSubset(of: Set(scoped.map(\.name))) else {
+    guard view.url == page, !view.isLoading, canFinish(at: page), !rows.isEmpty else {
       throw SourceFailure.LoginRequired
     }
-    // Some adapters also initialize local account state in their declared
-    // login method. Let that method validate only the named fields it expects.
-    if let required = form.requiredCookies, !required.isEmpty {
-      let keys = Set((form.fields ?? []).map(\.key))
-      let values = Dictionary(scoped.filter { keys.contains($0.name) }.map { ($0.name, $0.value) },
-                              uniquingKeysWith: { first, _ in first })
-      guard form.accepts(values) else { throw SourceFailure.LoginRequired }
+    // Account adapters can make authenticated requests during login. Install the
+    // matching browser session before those requests, while this grant is active.
+    try await session.run { _, _ in
+      try grant.finishVerification(address: target.absoluteString, cookies: rows, userAgent: agent)
+    }
+    if let values = submission.fields {
       return try await session.signIn(library, source: source, values: values)
     }
-    let rows = SiteWindowCookies.headers(scoped, host: host, url: target)
-    try grant.finishLogin(address: target.absoluteString, cookies: rows)
     let account: SiteAccount?
     if checksAccount {
       let result = try await session.currentSiteAccount(library, source: source)

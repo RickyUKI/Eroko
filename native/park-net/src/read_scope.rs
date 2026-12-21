@@ -140,6 +140,169 @@ mod tests {
         session.clear().unwrap();
         assert!(!replay.active());
     }
+
+    #[test]
+    fn verification_allows_matching_declared_cookie_domains_but_pins_navigation() {
+        let root = tempfile::tempdir().unwrap();
+        let sessions = test_sessions(root.path());
+        let session = sessions.partition("demo", Purpose::Source).unwrap();
+        let parent = Url::parse("https://example.org/").unwrap();
+        let target = Url::parse("https://www.example.org/page").unwrap();
+        let sibling = Url::parse("https://api.example.org/").unwrap();
+        let domains = vec!["example.org".to_owned()];
+        for url in [&parent, &sibling] {
+            session
+                .sync_browser_verification(
+                    url,
+                    &domains,
+                    &["private=demo; Path=/; Secure".into()],
+                    "",
+                )
+                .unwrap();
+        }
+        let window = session
+            .verification_window(&target, domains.clone())
+            .unwrap();
+        assert!(window.allowed(&target));
+        assert!(!window.allowed(&parent));
+        assert!(!window.allowed(&sibling));
+        assert!(window.seed().unwrap().is_empty());
+        assert!(window
+            .finish_verification(&sibling, &[], "Demo-UA")
+            .is_err());
+        for domain in ["org", "other.org", "api.example.org"] {
+            let invalid = format!("example=no; Path=/; Secure; Domain={domain}");
+            assert!(window
+                .finish_verification(&target, &[invalid], "Demo-UA")
+                .is_err());
+        }
+        let cookie = "example=yes; Path=/; Secure; HttpOnly; Domain=.example.org".to_owned();
+        window
+            .finish_verification(&target, &[cookie], "Demo-UA")
+            .unwrap();
+        let next = session
+            .verification_window(&target, domains.clone())
+            .unwrap();
+        let rows = next.seed().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].0, "https://www.example.org/");
+        assert!(rows[0].1.contains("Domain=example.org"));
+        assert!(rows[0].1.contains("HttpOnly"));
+        assert_eq!(
+            session.cookies(&target, &domains).unwrap()["example"],
+            "yes"
+        );
+        next.finish_verification(&target, &[], "Demo-UA").unwrap();
+        assert!(session.cookies(&target, &domains).unwrap().is_empty());
+        assert_eq!(
+            session.cookies(&parent, &domains).unwrap()["private"],
+            "demo"
+        );
+    }
+
+    #[test]
+    fn authorized_window_narrows_only_valid_undeclared_parent_cookies() {
+        let root = tempfile::tempdir().unwrap();
+        let sessions = test_sessions(root.path());
+        let session = sessions.partition("demo", Purpose::Source).unwrap();
+        let target = Url::parse("https://www.example.co.uk/").unwrap();
+        let domains = vec!["www.example.co.uk".to_owned()];
+        let window = session.site_window(domains.clone(), true).unwrap();
+        let parent = "example=yes; Domain=.example.co.uk; Secure; Path=/".to_owned();
+        for invalid in [
+            "bad=no; Domain=.co.uk; Secure; Path=/",
+            "bad=no; Domain=.ample.co.uk; Secure; Path=/",
+            "bad=no; Domain=api.example.co.uk; Secure; Path=/",
+            "__Host-bad=no; Domain=.example.co.uk; Secure; Path=/",
+            "__Secure-bad=no; Domain=.example.co.uk; Path=/",
+        ] {
+            assert!(window
+                .finish_login(&target, &[parent.clone(), invalid.into()])
+                .is_err());
+            assert!(session.cookies(&target, &domains).unwrap().is_empty());
+        }
+        window.finish_login(&target, &[parent]).unwrap();
+        let verification = session
+            .verification_window(&target, domains.clone())
+            .unwrap();
+        let rows = verification.seed().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].0, target.as_str());
+        assert!(!rows[0].1.contains("Domain="));
+        assert_eq!(
+            session.cookies(&target, &domains).unwrap()["example"],
+            "yes"
+        );
+        for host in [
+            "example.co.uk",
+            "api.example.co.uk",
+            "sub.www.example.co.uk",
+        ] {
+            let url = Url::parse(&format!("https://{host}/")).unwrap();
+            assert!(session
+                .header(&url, &session.token().unwrap())
+                .unwrap()
+                .is_empty());
+        }
+    }
+
+    #[test]
+    fn login_rotates_grants_and_keeps_only_the_matching_origins_browser_identity() {
+        let root = tempfile::tempdir().unwrap();
+        let sessions = test_sessions(root.path());
+        let session = sessions.partition("demo", Purpose::Source).unwrap();
+        let url = Url::parse("https://www.example.org/").unwrap();
+        let other = Url::parse("https://api.example.org/").unwrap();
+        let domains = vec!["example.org".to_owned()];
+        let window = session.site_window(domains.clone(), true).unwrap();
+        window
+            .finish_verification(&url, &["demo=sample; Secure; Path=/".into()], "Demo-UA")
+            .unwrap();
+        session.login_completed().unwrap();
+        assert!(!window.active());
+        assert!(window.finish_login(&url, &[]).is_err());
+        assert_eq!(session.cookies(&url, &domains).unwrap()["demo"], "sample");
+        assert_eq!(
+            session.browser_user_agent(&url).unwrap().as_deref(),
+            Some("Demo-UA")
+        );
+        assert!(session.browser_user_agent(&other).unwrap().is_none());
+        let custom = session
+            .clone()
+            .with_user_agent(http::HeaderValue::from_static("Custom-UA"));
+        assert_eq!(
+            custom.browser_user_agent(&url).unwrap().as_deref(),
+            Some("Custom-UA")
+        );
+        session.clear().unwrap();
+        assert!(session.browser_user_agent(&url).unwrap().is_none());
+        assert!(session.cookies(&url, &domains).unwrap().is_empty());
+    }
+
+    #[test]
+    fn only_active_web_windows_receive_credential_free_proxy_endpoints() {
+        let root = tempfile::tempdir().unwrap();
+        let sessions = test_sessions(root.path());
+        let session = sessions.partition("demo", Purpose::Source).unwrap();
+        let window = |url: &str| {
+            let transport = crate::Transport::new(
+                Some(Url::parse(url).unwrap()),
+                crate::Transport::public_roots(),
+            )
+            .unwrap();
+            session
+                .site_window(vec!["example.org".into()], true)
+                .unwrap()
+                .with_transport(&transport)
+        };
+        let grant = window("http://proxy.example.org:8080");
+        assert_eq!(grant.proxy_url(), Some("http://proxy.example.org:8080/"));
+        assert!(window("http://demo:demo@proxy.example.org")
+            .proxy_url()
+            .is_none());
+        session.clear().unwrap();
+        assert!(grant.proxy_url().is_none());
+    }
 }
 
 /// 首次读取只记录网络操作的来源。手动确认后的读取在发出每一跳前执行同一约束。
