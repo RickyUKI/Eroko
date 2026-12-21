@@ -125,6 +125,7 @@ fn discovery_site(entry: &park_runtime::Installed, manifest: Option<&Value>) -> 
         return json!({"key":entry.key,"unavailable":true});
     };
     let mut site = json!({
+        "scriptDigest":entry.sha256,
         "key":entry.key, "name":manifest["name"], "category":entry.category_override.as_deref().or(manifest["category"].as_str()), "type":manifest["type"], "color":manifest["color"],
         "lorebooks":manifest["feeds"].as_array().is_some_and(|feeds| feeds.iter().any(|f| f["key"]=="lorebooks")),
         "feed":manifest["feeds"].as_array().is_some_and(|rows| !rows.is_empty()),

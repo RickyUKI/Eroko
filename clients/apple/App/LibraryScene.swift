@@ -169,6 +169,10 @@ enum LibraryDestination {
             // Opening the library and drawing the first shelf have priority over maintenance.
             do { try await Task.sleep(for: .milliseconds(950)) } catch { return }
             guard !Task.isCancelled, let session = try? await ProgressSession.openApplicationLibrary() else { return }
+            // A notification can open a different tab before Discover starts.
+            if let library = InstalledSources.library {
+                try? await session.prepareBundledSites(library)
+            }
             #if os(iOS)
             try? await notices.deliver(session)
             #endif

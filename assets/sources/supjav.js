@@ -9,7 +9,7 @@ Park.register({
     "ru": {"JAV 视频，支持热门、搜索与多线路播放": "JAV: популярное, поиск и воспроизведение с нескольких серверов", "中文字幕": "Китайские субтитры", "无码": "Без цензуры", "此影片没有可解析的播放线路": "Для этого видео нет доступного сервера", "播放线路暂不可用": "Серверы воспроизведения временно недоступны"},
     "ar": {"JAV 视频，支持热门、搜索与多线路播放": "فيديوهات JAV مع قوائم شائعة وبحث وتشغيل من عدة خوادم", "中文字幕": "ترجمة صينية", "无码": "غير خاضع للرقابة", "此影片没有可解析的播放线路": "لا يوجد خادم تشغيل متاح لهذا الفيديو", "播放线路暂不可用": "خوادم التشغيل غير متاحة مؤقتًا"},
   },
-  key: 'supjav', name: 'SupJav', version: '0.0.13', minAppVersion: '0.9.2', type: 'video', category: 'jav', color: '#F59E0B',
+  key: 'supjav', name: 'SupJav', version: '0.0.14', minAppVersion: '0.9.2', type: 'video', category: 'jav', color: '#F59E0B',
   description: 'JAV 视频，支持热门、搜索与多线路播放',
   homepage: 'https://supjav.com', domains: ['supjav.com', 'lk1.supremejav.com'], language: 'zh',
   network: {mode: 'browser', origin: 'https://supjav.com', vpnHint: true},
@@ -22,7 +22,7 @@ Park.register({
     {key: 'hot', label: '本周热门', category: 'jav', section: 'site', metric: '站内热门', feed: 'hot'},
     {key: 'monthly-hot', label: '本月热门', category: 'jav', section: 'site', metric: '站内热门', feed: 'monthly-hot'}],
   defaultFeed: 'hot', feeds: [{key: 'hot', label: '本周热门'}, {key: 'today-hot', label: '今日热门'},
-    {key: 'monthly-hot', label: '本月热门'}, {key: 'new', label: '最近更新'},
+    {key: 'monthly-hot', label: '本月热门'},
     {key: 'chinese', label: '中文字幕'}, {key: 'uncensored', label: '无码'},
     {key: 'categories', label: '分类', options: [{key: 'category', label: '分类', default: '', dynamic: true, values: []}]}],
   searchHint: '搜索番号、作品名或演员',
@@ -145,7 +145,7 @@ Park.register({
   async feed(key, req) {
     if (key === 'categories') return this.categoryFeed(req);
     const routes = {hot: ['/zh/popular', 'week'], 'today-hot': ['/zh/popular', 'day'], 'monthly-hot': ['/zh/popular', 'month'],
-      new: ['/zh'], chinese: ['/zh/category/chinese-subtitles'], uncensored: ['/zh/category/uncensored-jav']};
+      chinese: ['/zh/category/chinese-subtitles'], uncensored: ['/zh/category/uncensored-jav']};
     const route = routes[key];
     if (!route) throw Park.error('CONFIG', '未知视频列表');
     return this.listing(route[0], req, route[1] ? {sort: route[1]} : {});

@@ -1,6 +1,5 @@
-//! Reviewed upgrades for the original built-in sources. Keys, both versions
-//! and both byte hashes are pinned. A version comparison alone cannot tell an
-//! untouched installation from a script edited or installed by the user.
+//! Packaged upgrades never touch private state. Hosts that do not opt into
+//! manifest validation keep the original five byte-pinned transitions.
 use super::*;
 use sha2::{Digest, Sha256};
 
@@ -67,42 +66,50 @@ impl Patch {
     }
 }
 
+pub(super) fn pinned(row: &Value, entry: &Value, bytes: &[u8]) -> bool {
+    PATCHES.iter().any(|patch| {
+        patch.matches(row) && entry["version"] == patch.after && hash(bytes) == patch.new_hash
+    })
+}
+
 pub(super) fn upgrade(
     root: &Path,
     dir: &Path,
     index: &Value,
     registry: &mut Value,
     asset: &mut impl FnMut(&str) -> Option<Vec<u8>>,
+    mut approve: impl FnMut(&Value, &Value, &[u8]) -> bool,
 ) -> Result<()> {
-    for patch in PATCHES {
-        let key = patch.key;
-        if registry["removedOfficial"]
-            .as_array()
-            .ok_or(Error::InvalidJournal)?
-            .iter()
-            .any(|value| value == key)
-        {
-            continue;
-        }
-        let Some(row) = registry["sources"]
-            .as_array()
-            .ok_or(Error::InvalidJournal)?
-            .iter()
-            .find(|row| patch.matches(row))
-        else {
+    // seed has already checked the unique keys and exact <key>.js paths.
+    let entries: std::collections::HashMap<_, _> = index["sources"]
+        .as_array()
+        .ok_or(Error::InvalidJournal)?
+        .iter()
+        .filter_map(|entry| Some((entry["key"].as_str()?, entry)))
+        .collect();
+    let rows = registry["sources"]
+        .as_array()
+        .ok_or(Error::InvalidJournal)?;
+    for i in 0..rows.len() {
+        let row = &registry["sources"][i];
+        let key = row["key"].as_str().ok_or(Error::InvalidJournal)?;
+        let Some(&entry) = entries.get(key) else {
             continue;
         };
-        let name = format!("{key}.js");
-        if !index["sources"]
-            .as_array()
-            .ok_or(Error::InvalidJournal)?
-            .iter()
-            .any(|entry| {
-                entry["key"] == key && entry["version"] == patch.after && entry["file"] == name
-            })
+        if row["version"] == entry["version"]
+            || row["origin"] != "builtin"
+            || row["url"] != ""
+            || row["enabled"] != true
+            || row.get("repositoryUrl").is_some()
+            || registry["removedOfficial"]
+                .as_array()
+                .ok_or(Error::InvalidJournal)?
+                .iter()
+                .any(|value| value == key)
         {
             continue;
         }
+        let name = format!("{key}.js");
         // Never follow a symlink, restore a missing script, or overwrite a
         // locally modified file just because the registry still has its hash.
         let path = dir.join(&name);
@@ -111,35 +118,46 @@ pub(super) fn upgrade(
         {
             continue;
         }
-        if hash(&fs::read(&path).map_err(|_| Error::IoFailure)?) != patch.old_hash {
+        let Ok(local) = fs::read(&path) else { continue };
+        if row["sha256"] != hash(&local) {
             continue;
         }
         let Some(bytes) = asset(&name) else {
             continue;
         };
-        if bytes.len() > 4 * 1024 * 1024 || hash(&bytes) != patch.new_hash {
+        if bytes.is_empty() || bytes.len() > 4 * 1024 * 1024 || !approve(row, entry, &bytes) {
             continue;
         }
-        let mut previous = InstallJournal::capture(root, key)?;
+        let mut previous = match InstallJournal::capture(root, key) {
+            Ok(snapshot) => snapshot,
+            Err(Error::PendingRecovery) => return Err(Error::PendingRecovery),
+            // Unreadable private state must not block other sites.
+            Err(_) => continue,
+        };
         if previous.source.as_ref() != Some(row)
             || previous.was_removed != Some(false)
             || previous
                 .code
                 .as_ref()
-                .is_none_or(|code| hash(code.as_bytes()) != patch.old_hash)
+                .is_none_or(|code| code.as_bytes() != local)
         {
             continue;
         }
 
-        let mut updated = row.clone();
-        updated["version"] = patch.after.into();
-        updated["sha256"] = patch.new_hash.into();
-        replace_record(registry, key, Some(&updated), None)?;
+        let journal = format!("source_install_{key}.json");
+        let updated = &mut registry["sources"][i];
+        updated["version"] = entry["version"].clone();
+        updated["sha256"] = hash(&bytes).into();
+        // A previous manual restore has an explicit session generation. Use
+        // the new script digest as the generation, just like a fresh seed.
+        updated
+            .as_object_mut()
+            .ok_or(Error::InvalidJournal)?
+            .remove("installGeneration");
         // Reuse the encrypted per-source journal. Retain a complete snapshot
         // for older recovery readers. No initialization, state or cookie writes.
         previous.bundled_patch = Some(true);
         previous.next_cookies = Some(previous.cookies.clone());
-        let journal = format!("source_install_{key}.json");
         let encoded = serde_json::to_vec(&previous).map_err(|_| Error::InvalidJournal)?;
         put(root, &journal, Some(&encoded))?;
         if let Err(failure) =
@@ -210,6 +228,76 @@ mod tests {
             let mut row = original(patch);
             row[field] = v;
             assert!(!patch.matches(&row), "{field}");
+        }
+    }
+
+    #[test]
+    fn sync_only_replaces_intact_enabled_builtins_and_can_retry_skipped_items() {
+        crate::privacy::install(vec![7; 32]).unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let dir = directory(root).unwrap();
+        let keys = [
+            "personal",
+            "remote",
+            "linked",
+            "disabled",
+            "removed",
+            "edited",
+            "missing",
+            "malformed",
+            "retry",
+            "demo",
+        ];
+        let mut rows = Vec::new();
+        let mut entries = Vec::new();
+        for key in keys {
+            let file = format!("{key}.js");
+            let mut row = json!({"key":key, "version":"0.0.1", "sha256":hash(b"old"),
+                "url":"", "origin":"builtin", "enabled":true});
+            match key {
+                "personal" => row["origin"] = "url".into(),
+                "remote" => row["origin"] = "official".into(),
+                "linked" => row["repositoryUrl"] = "https://example.org/".into(),
+                "disabled" => row["enabled"] = false.into(),
+                "malformed" => fs::write(root.join("source_state_malformed.json"), b"{").unwrap(),
+                _ => (),
+            }
+            if key != "missing" {
+                fs::write(
+                    dir.join(&file),
+                    if key == "edited" { "user" } else { "old" },
+                )
+                .unwrap();
+            }
+            rows.push(row);
+            entries.push(json!({"key":key,"version":"0.0.2","file":file}));
+        }
+        let index = json!({"sources":entries});
+        let mut expected = json!({"sources":rows, "removedOfficial":["removed"]});
+        put_json(root, "sources.json", &expected).unwrap();
+        for (i, key) in [(9, "demo"), (8, "retry")] {
+            seed_with_updates(
+                root,
+                &index,
+                |name| {
+                    assert!(matches!(name, "malformed.js" | "retry.js" | "demo.js"));
+                    if name == "retry.js" && key == "demo" {
+                        None
+                    } else {
+                        Some(b"new".to_vec())
+                    }
+                },
+                |_, _, _| true,
+            )
+            .unwrap();
+            expected["sources"][i]["version"] = "0.0.2".into();
+            expected["sources"][i]["sha256"] = hash(b"new").into();
+            assert_eq!(registry(root).unwrap(), expected);
+            assert_eq!(fs::read(dir.join(format!("{key}.js"))).unwrap(), b"new");
+            assert_eq!(fs::read(dir.join("edited.js")).unwrap(), b"user");
+            assert!(!dir.join("missing.js").exists());
+            assert!(!pending(root).unwrap());
         }
     }
 

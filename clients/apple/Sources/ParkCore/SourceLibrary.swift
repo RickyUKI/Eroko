@@ -71,7 +71,7 @@ public final class SourceLibrary: BundledScripts, @unchecked Sendable {
         support: directory.path, cacheDirectory: cache.path, polyfills: script, proxy: proxy,
         systemRoots: [])
     }
-    try service.loadBundledPlugins(index: index, assets: self, request: request)
+    try service.syncBundledPlugins(index: index, assets: self, app: Self.pluginHostVersion, request: request)
     active = (directory, proxy, service)
     return service
   }
@@ -81,15 +81,17 @@ public struct InstalledSite: Identifiable, Sendable, Codable, Equatable {
   public struct Feed: Sendable, Codable, Equatable {
     public let key: String
     fileprivate let defaults: Data
+    private let scriptDigest: String?
 
-    init(key: String, defaults: [String: Any]) throws {
+    init(key: String, defaults: [String: Any], scriptDigest: String? = nil) throws {
       self.key = key
+      self.scriptDigest = scriptDigest
       self.defaults = try JSONSerialization.data(withJSONObject: defaults, options: .sortedKeys)
     }
 
-    /// A plugin update can change the filters without renaming its entry feed.
+    /// A script may change how the same feed and defaults are interpreted.
     public var previewIdentity: String {
-      key + "." + Data(SHA256.hash(data: defaults)).base64EncodedString()
+      key + "." + (scriptDigest ?? "") + "." + Data(SHA256.hash(data: defaults)).base64EncodedString()
     }
   }
   public let key: String
@@ -176,7 +178,7 @@ public struct InstalledSite: Identifiable, Sendable, Codable, Equatable {
       for option in feed["options"] as? [[String: Any]] ?? [] {
         if let key = option["key"] as? String { defaults[key] = option["default"] }
       }
-      entryFeed = try Feed(key: key, defaults: defaults)
+      entryFeed = try Feed(key: key, defaults: defaults, scriptDigest: site["scriptDigest"] as? String)
     } else {
       entryFeed = nil
     }
@@ -823,8 +825,7 @@ extension ProgressSession {
     fileprivate let root: URL
   }
 
-  /// Only preflight local versions here. Inspect scripts on demand, after the
-  /// user taps the update button. Never replace a repository or personal copy.
+  /// Fallback for eligible updates that remain after automatic synchronization.
   public func bundledUpdateKeys(_ library: SourceLibrary) async throws -> [String] {
     let root = directory
     return try await run { _, request in
@@ -861,8 +862,7 @@ extension ProgressSession {
     }
   }
 
-  /// Seeding skips installed plugins. Offer a newer bundled copy for review
-  /// without changing an installed script, contacting a repository or downgrading.
+  /// A manual retry previews the local copy before asking for confirmation.
   public func bundledSiteUpdate(_ library: SourceLibrary, key: String, builtinOnly: Bool = false) async throws -> SiteReview? {
     let root = directory, app = SourceLibrary.pluginHostVersion
     return try await run { _, request in
@@ -953,6 +953,14 @@ extension ProgressSession {
     try await run { _, request in
       let keys = try library.bundledSites().map { $0.0 }
       try library.service(directory: root, request: request).resetPluginOrder(bundled: keys, request: request)
+    }
+  }
+
+  /// Site reads use this same locked service. No network or discovery enumeration.
+  public func prepareBundledSites(_ library: SourceLibrary) async throws {
+    let root = directory
+    try await run { _, request in
+      _ = try library.service(directory: root, request: request)
     }
   }
 

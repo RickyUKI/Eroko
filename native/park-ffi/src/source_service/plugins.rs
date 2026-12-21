@@ -366,6 +366,27 @@ impl SourceService {
 }
 #[uniffi::export]
 impl SourceService {
+    /// Apple opts into local bundle updates. Other hosts retain their existing policy.
+    pub fn sync_bundled_plugins(
+        &self,
+        index: String,
+        assets: Box<dyn BundledScripts>,
+        app: String,
+        request: Arc<Request>,
+    ) -> Result<()> {
+        let list: Value = serde_json::from_str(&index).map_err(|_| SourceFailure::Unsupported)?;
+        if list["apiVersion"] != api() {
+            return Err(SourceFailure::Unsupported);
+        }
+        self.catalog.sync_bundled(
+            &list,
+            |name| assets.asset(name.into()),
+            api(),
+            &app,
+            &budget(&request),
+        )?;
+        Ok(())
+    }
     pub fn load_bundled_plugins(
         &self,
         index: String,

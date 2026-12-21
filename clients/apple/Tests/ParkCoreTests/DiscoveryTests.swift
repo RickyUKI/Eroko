@@ -38,6 +38,21 @@ final class DiscoveryTests: XCTestCase {
     XCTAssertNil(try selection(manifest, from: "absent"))
   }
 
+  func testWeeklyEntrySurvivesRemovalOfRecentFeedAndInvalidatesOldPreviews() throws {
+    let manifest = """
+      {"key":"supjav","defaultFeed":"hot","feeds":[
+        {"key":"hot","label":"本周热门"},{"key":"today-hot","label":"今日热门"},
+        {"key":"monthly-hot","label":"本月热门"},{"key":"chinese"},{"key":"uncensored"},{"key":"categories"}
+      ]}
+      """
+    XCTAssertNil(try selection(manifest, from: "hot"))
+    let old = try InstalledSite.Feed(key: "hot", defaults: [:], scriptDigest: "old")
+    let new = try InstalledSite.Feed(key: "hot", defaults: [:], scriptDigest: "new")
+    XCTAssertNotEqual(old.previewIdentity, new.previewIdentity)
+    let restored = try JSONDecoder().decode(InstalledSite.Feed.self, from: JSONEncoder().encode(new))
+    XCTAssertEqual(restored.previewIdentity, new.previewIdentity)
+  }
+
   func testRecentUpdatesBeatNewReleasesAndKeepFeedDefaults() throws {
     let manifest = """
       {"key":"av123","feeds":[

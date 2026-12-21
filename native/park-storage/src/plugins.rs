@@ -95,10 +95,17 @@ fn put_json(root: &Path, name: &str, value: &Value) -> Result<()> {
     )
 }
 /// 安装包中的初始脚本先于登记写入，退出后可以用相同字节重试。
-pub fn seed(
+pub fn seed(root: &Path, index: &Value, asset: impl FnMut(&str) -> Option<Vec<u8>>) -> Result<()> {
+    seed_with_updates(root, index, asset, bundled::pinned)
+}
+
+/// The caller holds the catalog write lock. Only installed, intact bundled
+/// scripts go through the host's offline upgrade policy.
+pub fn seed_with_updates(
     root: &Path,
     index: &Value,
     mut asset: impl FnMut(&str) -> Option<Vec<u8>>,
+    approve: impl FnMut(&Value, &Value, &[u8]) -> bool,
 ) -> Result<()> {
     use sha2::{Digest, Sha256};
     let mut list = registry(root)?;
@@ -154,9 +161,7 @@ pub fn seed(
     if changed {
         put_json(root, "sources.json", &list)?;
     }
-    // Only a reviewed packaged transition can replace an existing registration.
-    // Ordinary seed continues to skip every other installed source.
-    bundled::upgrade(root, &dir, index, &mut list, &mut asset)
+    bundled::upgrade(root, &dir, index, &mut list, &mut asset, approve)
 }
 fn replace_record(
     registry: &mut Value,

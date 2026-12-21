@@ -526,6 +526,83 @@ mod tests {
     }
 
     #[test]
+    fn bundled_sync_checks_manifest_and_keeps_existing_user_data() {
+        park_storage::privacy::install(vec![7; 32]).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let catalog = test_catalog(root);
+        let index = |version: &str| {
+            serde_json::json!({"sources":[{
+                "key":"demo","version":version,"file":"demo.js","minAppVersion":"0.9.0"
+            }]})
+        };
+        let demo = |version: &str| {
+            script("demo", "Demo").replace(
+                "version:'0.0.1'",
+                &format!("version:'{version}',minAppVersion:'0.9.0'"),
+            )
+        };
+        let sync = |version: &str, source: &str, api, host| {
+            catalog
+                .sync_bundled(
+                    &index(version),
+                    |_| Some(source.as_bytes().to_vec()),
+                    api,
+                    host,
+                    &call(),
+                )
+                .unwrap();
+        };
+        sync("0.0.9", &demo("0.0.9"), 2, "0.9.0");
+        let registry = root.join("sources.json");
+        let file = root.join("sources/demo.js");
+        let mut expected = catalog.management(&call()).unwrap();
+        let row = &mut expected["sources"][0];
+        row["installGeneration"] = "1234".into(); // restored via Update All
+        row["categoryOverride"] = "custom".into();
+        row["order"] = 42.into();
+        fs::write(&registry, expected.to_string()).unwrap();
+        let state = root.join("source_state_demo.json");
+        let data = park_storage::privacy::encode(
+            &state,
+            br#"{"settings":{"demo":true},"data":{"session":"demo"}}"#,
+        )
+        .unwrap();
+        fs::write(&state, &data).unwrap();
+        let next = demo("0.0.10");
+        for (v, js, api, host) in [
+            ("0.0.8", demo("0.0.8"), 2, "0.9.0"),
+            (
+                "0.0.10",
+                next.replace("key:'demo'", "key:'other'"),
+                2,
+                "0.9.0",
+            ),
+            ("0.0.10", "invalid javascript".to_owned(), 2, "0.9.0"),
+            ("0.0.10", demo("0.0.11"), 2, "0.9.0"),
+            ("0.0.10", next.clone(), 1, "0.9.0"),
+            ("0.0.10", next.clone(), 2, "0.8.9"),
+            ("0.0.10", next.replace("0.9.0", "1.0.0"), 2, "0.9.0"),
+        ] {
+            sync(v, &js, api, host);
+            assert_eq!(catalog.management(&call()).unwrap(), expected);
+            assert_eq!(fs::read_to_string(&file).unwrap(), demo("0.0.9"));
+        }
+        sync("0.0.10", &next, 2, "0.9.0");
+        let row = &mut expected["sources"][0];
+        row["version"] = "0.0.10".into();
+        row["sha256"] = format!("{:x}", Sha256::digest(&next)).into();
+        row.as_object_mut().unwrap().remove("installGeneration");
+        assert_eq!(catalog.management(&call()).unwrap(), expected);
+        assert_eq!(fs::read_to_string(&file).unwrap(), next);
+        assert_eq!(fs::read(&state).unwrap(), data);
+        assert!(!park_storage::plugins::pending(root).unwrap());
+        catalog
+            .sync_bundled(&index("0.0.10"), |_| unreachable!(), 2, "0.9.0", &call())
+            .unwrap();
+    }
+
+    #[test]
     fn discovery_enforces_registry_order_enabled_flags_and_file_identity() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();

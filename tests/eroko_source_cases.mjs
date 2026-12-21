@@ -277,3 +277,26 @@ test('latest tabs use each source’s chronological route and keep popularity se
     assert.equal(await source.feed('latest', {page: 1}), new URL(route, def.BASE).href);
   }
 });
+
+test('SupJav opens weekly popular without a duplicate recent tab and keeps search separate', async () => {
+  const {manifest, def, call} = await loadSource('supjav.js');
+  assert.equal(manifest.defaultFeed, 'hot');
+  assert.equal(manifest.feeds[0].label, '本周热门');
+  assert.deepEqual(manifest.feeds.map(feed => feed.key),
+    ['hot', 'today-hot', 'monthly-hot', 'chinese', 'uncensored', 'categories']);
+  const requests = [];
+  def.http.get = async (url, {params}) => {
+    requests.push([new URL(url).pathname, params]);
+    return {ok: true, body: '<div class="pagination"><a href="/zh/popular/page/2/">2</a></div>'};
+  };
+  assert.equal((await call('feed', manifest.defaultFeed, {})).hasNext, true);
+  assert.equal((await call('feed', manifest.defaultFeed, {page: 2})).hasNext, false);
+  await call('ranking', 'today-hot', {});
+  await call('ranking', 'monthly-hot', {});
+  await call('search', {keyword: 'demo', page: 2});
+  assert.deepEqual(requests, [
+    ['/zh/popular/', {sort: 'week'}], ['/zh/popular/page/2/', {sort: 'week'}],
+    ['/zh/popular/', {sort: 'day'}], ['/zh/popular/', {sort: 'month'}],
+    ['/zh/page/2/', {s: 'demo'}]
+  ]);
+});

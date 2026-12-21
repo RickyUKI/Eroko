@@ -266,6 +266,45 @@ impl SourceCatalog {
         self.warm.invalidate_all();
         park_storage::plugins::seed(&self.root, index, asset).map_err(|_| Error::Storage)
     }
+    /// Inspect changed scripts without granting network, storage or account capabilities.
+    pub fn sync_bundled(
+        &self,
+        index: &Value,
+        asset: impl FnMut(&str) -> Option<Vec<u8>>,
+        api: u64,
+        app: &str,
+        call: &Invocation,
+    ) -> Result<(), Error> {
+        let host = release(app)?;
+        let _lock = self.lock(true, call)?;
+        self.warm.invalidate_all();
+        let validate = |old: &Value, entry: &Value, bytes: &[u8]| -> Result<bool, Error> {
+            call.check()?;
+            let version = |v: &Value| release(v.as_str().ok_or(Error::Config)?);
+            if version(&old["version"])? >= version(&entry["version"])?
+                || version(&entry["minAppVersion"])? > host
+            {
+                return Ok(false);
+            }
+            let key = entry["key"].as_str().ok_or(Error::Config)?;
+            let script = std::str::from_utf8(bytes).map_err(|_| Error::Script)?;
+            let manifest = SourceRuntime::inspect(
+                key,
+                script.trim_start_matches('\u{feff}'),
+                &self.polyfills,
+                call.clone(),
+            )?;
+            Ok(manifest["key"] == key
+                && manifest["version"] == entry["version"]
+                && manifest["apiVersion"] == api
+                && manifest["minAppVersion"] == entry["minAppVersion"])
+        };
+        park_storage::plugins::seed_with_updates(&self.root, index, asset, |old, entry, bytes| {
+            validate(old, entry, bytes).unwrap_or(false)
+        })
+        .map_err(|_| Error::Storage)?;
+        call.check()
+    }
     pub(super) fn lock(&self, exclusive: bool, call: &Invocation) -> Result<fs::File, Error> {
         let file = park_storage::recovery::gate_file(&self.root).map_err(|_| Error::Storage)?;
         loop {
