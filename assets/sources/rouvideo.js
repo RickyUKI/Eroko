@@ -93,7 +93,7 @@ Park.register({
       "熟女": "ناضجات"
     }
   },
-  key: 'rouvideo', name: '肉视频', version: '0.0.3', minAppVersion: '0.9.2', type: 'video', category: 'adult', color: '#E85D75',
+  key: 'rouvideo', name: '肉视频', version: '0.0.4', minAppVersion: '0.9.2', type: 'video', category: 'adult', color: '#E85D75',
   description: '成人视频库，支持分类、搜索与原生 HLS 播放', homepage: 'https://rou.video', domains: ['rou.video'], language: 'zh',
   linkPatterns: ['rou\\.video/v/([a-z0-9]+)(?:[/?#]|$)'], idPattern: '^[a-z0-9]{10,40}$',
   imageNetwork: {mode: 'browser', origin: 'https://rou.video', domains: ['v.rn252.xyz']},
@@ -119,6 +119,54 @@ Park.register({
     Park.url.response(this, r, this.BASE + path);
     return Park.html.parse(r.body);
   },
+  // The current site can send the page as a TanStack data stream without
+  // rendering <main>. Decode only literal loader data, never run page scripts.
+  routerData(doc) {
+    if (doc.querySelector('main a[href]')) return null;
+    const script = [...doc.querySelectorAll('script[data-tsr-stream-part]')]
+      .map(node => node.textContent || '').find(text => text.includes('$_TSR.router='));
+    if (!script) return null;
+    const start = script.indexOf(',matches:'), end = script.lastIndexOf('})($R[');
+    if (start >= 0 && end > start && end - start <= 2 * 1024 * 1024) {
+      // Consume complete quoted strings first so titles can't be rewritten as syntax.
+      const raw = script.slice(start + ',matches:'.length, end);
+      const json = raw.replace(/"(?:\\.|[^"\\])*"|\$R\[\d+\]=|([a-zA-Z_]\w*):|![01]/g, (token, key) => {
+        if (key) return '"' + key + '":';
+        if (token[0] === '$') return '';
+        if (token[0] === '!') return token === '!0' ? 'true' : 'false';
+        return token;
+      });
+      let matches;
+      try { matches = JSON.parse(json); } catch (_) { /* Unknown serialization. */ }
+      const data = Array.isArray(matches) && matches[matches.length - 1]?.l;
+      if (data && typeof data === 'object' && !Array.isArray(data)) return data;
+    }
+    throw Park.error('PARSE', '站点返回了无效结果');
+  },
+  listing(data, rows, page, home = false) {
+    const totalPages = home ? 1 : data.totalPage;
+    if (!Array.isArray(rows) || !Number.isSafeInteger(totalPages) || totalPages < 0 || (!home && data.pageNum !== page)) {
+      throw Park.error('PARSE', '站点返回了无效结果');
+    }
+    const items = [], seen = new Set();
+    for (const row of rows) {
+      const item = this.routerItem(row);
+      if (!item || seen.has(item.id)) continue;
+      seen.add(item.id);
+      items.push(item);
+    }
+    if (!items.length && (home || rows.length || page <= totalPages)) throw Park.error('PARSE', '站点返回了无效结果');
+    return {items, page, totalPages, hasNext: page < totalPages};
+  },
+  routerItem(row) {
+    const tags = Array.isArray(row?.tags) ? row.tags : [];
+    if (!row || !/^[a-z0-9]{10,40}$/.test(row.id || '') || row.published === false || row.archived === true ||
+        row.isEpisode === true || tags.includes('AI短劇') || tags.includes('AI短剧')) return null;
+    const title = String(row.nameZh || row.name || '').trim(), cover = this.absolute(row.coverImageUrl);
+    if (!title) return null;
+    return {id: row.id, title, cover, coverAspect: 16 / 10, uploaded: row.createdAt || '',
+      duration: Number(row.duration) || 0, url: this.BASE + '/v/' + row.id};
+  },
   cards(doc, series = false) {
     const out = [], seen = new Set(), pattern = series ? /^\/s\/([a-z0-9]+)$/ : /^\/v\/([a-z0-9]+)$/;
     for (const a of doc.querySelectorAll('a[href]')) {
@@ -142,7 +190,17 @@ Park.register({
     else if (key === 'latest') path = '/v?order=createdAt&page=' + page;
     else if (key === 'category') { const tag = String(options.category || 'all'); if (!this.feeds[2].options[0].values.some(v => v.value === tag)) throw Park.error('CONFIG', '视频列表地址无效'); path = tag === 'all' ? '/v?page=' + page : '/t/' + encodeURIComponent(tag) + '?page=' + page; }
     else throw Park.error('CONFIG', '未知视频列表');
-    const doc = await this.doc(path), main = doc.querySelector('main');
+    const doc = await this.doc(path), data = this.routerData(doc);
+    if (data) {
+      if (key === 'recommend') {
+        const shelves = ['latestVideos', 'dailyHotCNAV', 'dailyHotSelfie', 'dailyHot91', 'dailyOnlyFans', 'dailyJV',
+          'hotCNAV', 'hotSelfie', 'hot91'];
+        return this.listing(data, shelves.flatMap(k => Array.isArray(data[k]) ? data[k] : []), page, true);
+      }
+      if (key === 'latest' && data.order !== 'createdAt') throw Park.error('PARSE', '站点返回了无效结果');
+      return this.listing(data, data.videos, page);
+    }
+    const main = doc.querySelector('main');
     if (!main) throw Park.error('PARSE', '成人视频详情解析失败');
     if (key === 'recommend') for (const section of main.querySelectorAll('section')) { if (Park.html.text(section.querySelector('h2')) === 'AI短劇') section.remove(); }
     const items = this.cards(main);
@@ -152,14 +210,23 @@ Park.register({
   async search(req = {}) {
     const keyword = String(req.keyword || '').trim(), page = this.page(req.page);
     if (!keyword) return {items: [], page, totalPages: 0, hasNext: false};
-    const doc = await this.doc('/search', {q: keyword, page});
+    const doc = await this.doc('/search', {q: keyword, page}), data = this.routerData(doc);
+    if (data) return this.listing(data, data.videos, page);
     const main = doc.querySelector('main');
     if (!main) throw Park.error('PARSE', '成人视频详情解析失败');
     return {...this.pageInfo(doc, page), items: this.cards(main)};
   },
   jsonLd(doc) { for (const node of doc.querySelectorAll('script[type="application/ld+json"]')) { try { const v = JSON.parse(node.textContent || ''); if (v && (v['@type'] === 'VideoObject' || v.name)) return v; } catch (_) {} } return {}; },
   async detail(value) {
-    const id = this.id(value), doc = await this.doc('/v/' + id), data = this.jsonLd(doc);
+    const id = this.id(value), doc = await this.doc('/v/' + id), route = this.routerData(doc);
+    if (route) {
+      const video = route.video, item = this.routerItem(video);
+      if (!item || item.id !== id) throw Park.error('PARSE', '成人视频详情解析失败');
+      const tags = (Array.isArray(video.tags) ? video.tags : []).filter(name => typeof name === 'string' && name)
+        .map(name => ({name, keyword: name}));
+      return {...item, description: String(video.description || ''), tags: tags.length ? [{namespace: 'tag', label: '标签', tags}] : []};
+    }
+    const data = this.jsonLd(doc);
     const title = String(data.name || Park.html.text(doc.querySelector('h1')) || '').trim(), cover = this.absolute((Array.isArray(data.thumbnailUrl) ? data.thumbnailUrl[0] : data.thumbnailUrl) || doc.querySelector('meta[property="og:image"]')?.getAttribute('content'));
     if (!title || !cover) throw Park.error('PARSE', '成人视频详情解析失败');
     const tags = [...new Set((doc.querySelector('meta[name="keywords"]')?.getAttribute('content') || '').split(',').map(t => t.trim()).filter(Boolean))].map(name => ({name, keyword: name}));

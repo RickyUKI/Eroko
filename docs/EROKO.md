@@ -1,6 +1,14 @@
 # Eroko 工程与验证说明
 
-2026 年 12 月 17 日。Eroko 基于 [twobirdsfly/Hentai-Park](https://github.com/twobirdsfly/Hentai-Park) 重构，沿用 [AGPL-3.0-only](../LICENSE)。功能按模块重构，保留原项目协议与数据兼容层。详见[修改和署名](../NOTICE.md)。
+2026 年 12 月 21 日。Eroko 基于 [twobirdsfly/Hentai-Park](https://github.com/twobirdsfly/Hentai-Park) 重构，沿用 [AGPL-3.0-only](../LICENSE)。功能按模块重构，保留原项目协议与数据兼容层。详见[修改和署名](../NOTICE.md)。
+
+## 0.10.2 · 构建 97
+
+- yande.re 直接读取官网公开列表，按页面顺序显示作品。站内和发现页默认使用「最新」和「全部」分级。保留主动保存的站内筛选。旧版用户可在发现页点「内置站点 · 更新」，核对站点和版本后点「更新全部」。此入口只检查已启用的内置副本，不替换个人或订阅仓库安装的插件。
+- Iwara、Hanime.tv、Chub AI、Character Tavern、Literotica、Pornhub、PornPics、Rule34Video、Thumbzilla、TubeSafari、XVideos 增加或补齐按时间浏览的入口。肉视频与肉视频短剧适配新版页面数据。GalgameX 在「最新」中使用发行日期，在「资源更新」中显示资源更新时间。
+- 2026 年 12 月 21 日，用 0.10.1 构建 95 的内置脚本在 iOS 27.3 独立模拟器环境验证 15 项更新，更新后每个插件的前两页都有新条目。匿名访问 yande.re 时官网和模拟器前两页的 80 个编号及次序完全一致。列表随原站更新，原站账号偏好、屏蔽规则或个人预设可能导致不同结果。
+- 此次检查覆盖 102 个插件的入口及筛选规则。其中 92 个有列表，83 个成功返回条目。哔咔漫画、Reddit、X、次元茶馆需要登录。iXXX、Lush Stories、SpankBang、itch.io 和 JavDB 遇到站点验证，未确认线上顺序。另有 8 个反搜插件和 2 个订阅插件没有通用列表。未使用个人账号，未测试实体设备及媒体播放。
+- 已安装 0.10.1 的用户可使用原签名身份和应用标识覆盖安装。构建 96 为本地验证包，正式版 0.10.2 使用构建 97，插件兼容版本仍为 0.17.2。
 
 ## 0.10.1 · 构建 95
 

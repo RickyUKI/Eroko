@@ -165,7 +165,7 @@
     },
     key: 'literotica',
     name: 'Literotica',
-    version: '0.0.12', minAppVersion: '0.9.2',
+    version: '0.0.13', minAppVersion: '0.9.2',
     type: 'novel',
     category: 'novel',
     language: 'en',
@@ -177,7 +177,8 @@
     linkPatterns: ['literotica\\.com/s/([a-z0-9-]+)'],
     idPattern: '^[a-z0-9][a-z0-9-]+$',
     defaultFeed: 'rank',
-    feeds: [{ key: 'rank', label: '排行' }, {key: 'categories', label: '分类', options: [{key: 'category', label: '分类', type: 'select', default: '', dynamic: true, values: []}]}],
+    feeds: [{ key: 'rank', label: '排行' }, {key: 'latest', label: '最新'},
+      {key: 'categories', label: '分类', options: [{key: 'category', label: '分类', type: 'select', default: '', dynamic: true, values: []}]}],
     async filterOptions(req) {
       if (req.scope !== 'feed' || req.feed !== 'categories' || req.filter !== 'category') return [];
       const d = await doc(this, HOME + '/stories'), options = [{value: '', label: '全部'}], seen = new Set();
@@ -217,6 +218,7 @@
       return {items, page, total: data.meta.submissions_count, hasNext: page * 35 < data.meta.submissions_count};
     },
     async feed(key, req) {
+      if (key === 'latest') return this.categoryList(req, '');
       if (key === 'categories') {
         const category = String(req.options?.category || '');
         if (category && (!/^[a-z0-9-]{1,80}$/.test(category) || /audio|poetry|non-english|adult-how-to|reviews-and-essays/.test(category))) throw Park.error('CONFIG', '分类无效');

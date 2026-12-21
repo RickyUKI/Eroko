@@ -58,10 +58,12 @@ public struct SiteFilterPreset: Codable, Sendable {
 
   @MainActor
   public func restored(source: String, feed: String?, keyword: String, definitions: [PluginOption],
+                       preferred: DiscoveryFeedSelection? = nil,
                        load: (SiteFilterQuery) async throws -> [PluginOption.Choice]) async throws -> [String: PluginOptionValue] {
     var pending = definitions
     var resolved = Set<String>()
     var result: [String: PluginOptionValue] = [:]
+    let defaults = SiteBrowseOptions.defaults(definitions, feed: feed, preferred: preferred)
     while let index = pending.firstIndex(where: { resolved.isSuperset(of: $0.dependsOn ?? []) }) {
       try Task.checkCancellation()
       let option = pending.remove(at: index)
@@ -71,7 +73,7 @@ public struct SiteFilterPreset: Codable, Sendable {
         guard let value = result[name] else { return false }
         return value != .none && value != .text("") && value != .list([])
       }) else { continue }
-      result[key] = option.defaultValue
+      result[key] = defaults[key]
       guard let previous = filters[key], option.secret != true, option.type != "password" else { continue }
       if previous == .none { result[key] = nil; continue }
       var choices = option.values ?? []
@@ -186,37 +188,57 @@ private struct DiscoveryCatalog: Decodable, Sendable {
 
     // Uploads and updates take precedence over release dates. Hanime1 uses
     // "latest" for releases and AV123 uses "new" for the same thing.
+    var selected = entry
     for name in ["uploads", "recent", "latest", "new"] {
       guard let feed = feeds.first(where: { $0.key == name }),
             feed.label != "最新上市" else { continue }
-      if feed.key == entry.key { break }
-      return DiscoveryFeedSelection(key: feed.key, values: SiteBrowseOptions.defaults(feed.options ?? []))
+      selected = feed
+      break
     }
 
     // Literotica's unfiltered category list uses /stories/new. Other sources
     // with category feeds may require choosing a single, narrower category.
-    if key == "literotica", entry.key == "rank",
+    if selected.key == entry.key, key == "literotica", entry.key == "rank",
        let feed = feeds.first(where: { $0.key == "categories" }),
        let options = feed.options,
        options.contains(where: { $0.key == "category" && $0.defaultValue == .text("") }) {
-      return DiscoveryFeedSelection(key: feed.key, values: SiteBrowseOptions.defaults(options))
+      selected = feed
     }
 
-    // Change only a static sort offered on the entry feed. A search-only
-    // option or a sort from another tab is not valid for this request.
-    guard let options = entry.options, let order = options.first(where: { $0.key == "sort" }),
-          order.dynamic != true, order.secret != true, order.keywordDependent != true,
-          order.dependsOn?.isEmpty != false, (order.type ?? "select") == "select",
-          let choice = order.values?.first(where: {
-            switch $0.value {
-            case .text("latest"), .text("recent"), .text("date"), .text("dateDescending"), .text("newest"),
-                 .text("new"), .text("最新上傳"): return true
-            default: return false
-            }
-          }), order.defaultValue != choice.value else { return nil }
+    // The latest feed can still default to resource updates. Resolve its own
+    // sort after switching feeds, without borrowing search or category options.
+    return latestSelection(for: selected, changedFeed: selected.key != entry.key)
+  }
+
+  func tabSelection(key: String) -> DiscoveryFeedSelection? {
+    // An explicit Popular or Ranking tab expresses a sort preference. Other
+    // tabs (e.g. characters and lorebooks) represent separate content types.
+    guard metadataOnly != true, rankingOnly != true, !key.isEmpty, key != anonymousDefaultFeed,
+          !["popular", "trending", "ranking", "rank", "recommended", "recommend"].contains(key),
+          let selected = feeds?.first(where: { $0.key == key }) else { return nil }
+    return latestSelection(for: selected, changedFeed: false)
+  }
+
+  private func latestSelection(for selected: SiteBrowseOptions.Feed,
+                               changedFeed: Bool) -> DiscoveryFeedSelection? {
+    let options = selected.options ?? []
+    var sort: PluginOptionValue?
+    if let order = options.first(where: { $0.key == "sort" }),
+       order.dynamic != true, order.secret != true, order.keywordDependent != true,
+       order.dependsOn?.isEmpty != false, (order.type ?? "select") == "select",
+       let choice = order.values?.first(where: {
+         switch $0.value {
+         case .text("latest"), .text("recent"), .text("date"), .text("dateDescending"), .text("newest"),
+              .text("new"), .text("最新上傳"): return true
+         default: return false
+         }
+       }), order.defaultValue != choice.value {
+      sort = choice.value
+    }
+    guard changedFeed || sort != nil else { return nil }
     var values = SiteBrowseOptions.defaults(options)
-    values[order.key] = choice.value
-    return DiscoveryFeedSelection(key: entry.key, values: values)
+    if let sort { values["sort"] = sort }
+    return DiscoveryFeedSelection(key: selected.key, values: values)
   }
 }
 
@@ -270,8 +292,16 @@ public struct SiteBrowseOptions: Sendable {
     discovery.selection(defaultKey: defaultKey)
   }
 
-  public static func defaults(_ options: [PluginOption]) -> [String: PluginOptionValue] {
-    options.reduce(into: [:]) { values, option in values[option.key] = option.defaultValue }
+  /// Select a tab's own latest sort without navigating to a different tab.
+  public func tabSelection(key: String) -> DiscoveryFeedSelection? {
+    discovery.tabSelection(key: key)
+  }
+
+  public static func defaults(_ options: [PluginOption], feed: String? = nil,
+                              preferred: DiscoveryFeedSelection? = nil) -> [String: PluginOptionValue] {
+    // Search and explicitly selected sibling feeds have their own schemas.
+    if let preferred, preferred.key == feed { return preferred.values }
+    return options.reduce(into: [:]) { values, option in values[option.key] = option.defaultValue }
   }
 
   public static func reset(_ keys: Set<String>, in options: [PluginOption], values: inout [String: PluginOptionValue]) {

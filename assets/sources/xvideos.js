@@ -9,12 +9,12 @@ Park.register({
     "ru": {"标清": "Стандартное качество", "综合成人视频，支持排行、搜索和高清播放": "Видео для взрослых с рейтингами, поиском и высоким качеством", "高清": "Высокое качество"},
     "ar": {"标清": "جودة قياسية", "综合成人视频，支持排行、搜索和高清播放": "فيديوهات للبالغين مع تصنيفات وبحث وتشغيل بجودة عالية", "高清": "جودة عالية"},
   },
-  key: 'xvideos', name: 'XVideos', version: '0.0.13', minAppVersion: '0.13.6', type: 'video', category: 'adult', color: '#E31B23',
+  key: 'xvideos', name: 'XVideos', version: '0.0.14', minAppVersion: '0.13.6', type: 'video', category: 'adult', color: '#E31B23',
   description: '综合成人视频，支持排行、搜索和高清播放', homepage: 'https://www.xvideos.com', domains: ['xvideos.com'], language: 'en',
   network: {mode: 'native', vpnHint: true}, imageHeaders: {Referer: 'https://www.xvideos.com/'},
   media: {mode: 'native', scope: 'session', origin: 'https://www.xvideos.com'},
   linkPatterns: ['xvideos\\.com/(video\\.[a-z0-9]+/[^?#\\s]+)(?:[?#]|$)'],
-  defaultFeed: 'ranking', feeds: [{key: 'ranking', label: '排行榜'}, {key: 'categories', label: '标签', options: [
+  defaultFeed: 'ranking', feeds: [{key: 'ranking', label: '排行榜'}, {key: 'latest', label: '最新'}, {key: 'categories', label: '标签', options: [
     {key: 'tagGroup', label: '索引', type: 'select', default: 'popular', values: [
       {value: 'popular', label: '热门'}, {value: '09', label: '0–9'},
       ...'abcdefghijklmnopqrstuvwxyz'.split('').map(value => ({value, label: value.toUpperCase()})),
@@ -66,11 +66,23 @@ Park.register({
     for (const a of doc.querySelectorAll('.pagination a[href], .pagination3 a[href]')) {
       const u = new URL(a.getAttribute('href'), finalUrl);
       const index = kind === 'feed' ? /\/(\d+)$/.exec(u.pathname)?.[1] : u.searchParams.get('p') || /\/(\d+)\/?$/.exec(u.pathname)?.[1];
+      if (kind === 'latest' && (!this.siteUrl(u) || u.pathname !== '/new/' + page)) continue;
       if (index !== null && index !== undefined && Number(index) === page) { cursor = this.pageUrl(u.href, kind); break; }
     }
     return {items: this.cards(doc), page, hasNext: !!cursor, cursor};
   },
   async feed(key, req) {
+    if (key === 'latest') {
+      // The homepage is page one. Its next link is /new/1, not /new/0.
+      if (req.cursor) {
+        const url = Park.url.site(this, req.cursor);
+        const page = Number(req.page);
+        if (!url || !Number.isSafeInteger(page) || page < 2 || url.pathname !== '/new/' + (page - 1)) {
+          throw Park.error('CONFIG', '视频列表地址无效');
+        }
+      }
+      return this.listing(this.BASE + '/', req, 'latest');
+    }
     if (key === 'categories') {
       const tag = req.options?.tag;
       if (tag) {

@@ -93,7 +93,7 @@ Park.register({
       "熟女": "ناضجات"
     }
   },
-  key: 'rouvideo-drama', name: '肉视频短剧', version: '0.0.3', minAppVersion: '0.9.2', type: 'video', category: 'aiDrama', color: '#B58CFF',
+  key: 'rouvideo-drama', name: '肉视频短剧', version: '0.0.4', minAppVersion: '0.9.2', type: 'video', category: 'aiDrama', color: '#B58CFF',
   description: 'AI短剧，支持推荐、搜索和分集播放', homepage: 'https://rou.video/series', domains: ['rou.video'], language: 'zh',
   linkPatterns: ['rou\\.video/s/([a-z0-9]+)(?:[/?#]|$)'], idPattern: '^[a-z0-9]{10,40}$',
   imageNetwork: {mode: 'browser', origin: 'https://rou.video', domains: ['v.rn252.xyz']}, imageHeaders: {Referer: 'https://rou.video/'},
@@ -113,6 +113,53 @@ Park.register({
     if (!r.ok) throw Park.error('HTTP', 'AI短剧请求失败', {status: r.status});
     Park.url.response(this, r, this.BASE + path);
     return Park.html.parse(r.body);
+  },
+  // The current site can send the page as a TanStack data stream without
+  // rendering <main>. Decode only literal loader data, never run page scripts.
+  routerData(doc) {
+    if (doc.querySelector('main a[href]')) return null;
+    const script = [...doc.querySelectorAll('script[data-tsr-stream-part]')]
+      .map(node => node.textContent || '').find(text => text.includes('$_TSR.router='));
+    if (!script) return null;
+    const start = script.indexOf(',matches:'), end = script.lastIndexOf('})($R[');
+    if (start >= 0 && end > start && end - start <= 2 * 1024 * 1024) {
+      // Consume complete quoted strings first so titles can't be rewritten as syntax.
+      const raw = script.slice(start + ',matches:'.length, end);
+      const json = raw.replace(/"(?:\\.|[^"\\])*"|\$R\[\d+\]=|([a-zA-Z_]\w*):|![01]/g, (token, key) => {
+        if (key) return '"' + key + '":';
+        if (token[0] === '$') return '';
+        if (token[0] === '!') return token === '!0' ? 'true' : 'false';
+        return token;
+      });
+      let matches;
+      try { matches = JSON.parse(json); } catch (_) { /* Unknown serialization. */ }
+      const data = Array.isArray(matches) && matches[matches.length - 1]?.l;
+      if (data && typeof data === 'object' && !Array.isArray(data)) return data;
+    }
+    throw Park.error('PARSE', '站点返回了无效结果');
+  },
+  listing(data, rows, page, home = false) {
+    const totalPages = home ? 1 : data.totalPage;
+    if (!Array.isArray(rows) || !Number.isSafeInteger(totalPages) || totalPages < 0 || (!home && data.pageNum !== page)) {
+      throw Park.error('PARSE', '站点返回了无效结果');
+    }
+    const items = [], seen = new Set();
+    for (const row of rows) {
+      const item = this.routerItem(row);
+      if (!item || seen.has(item.id)) continue;
+      seen.add(item.id);
+      items.push(item);
+    }
+    if (!items.length && (home || rows.length || page <= totalPages)) throw Park.error('PARSE', '站点返回了无效结果');
+    return {items, page, totalPages, hasNext: page < totalPages};
+  },
+  routerItem(row) {
+    if (!row || !/^[a-z0-9]{10,40}$/.test(row.id || '') || !Array.isArray(row.tags) ||
+        !row.tags.some(tag => tag === 'AI短劇' || tag === 'AI短剧')) return null;
+    const title = String(row.nameZh || row.name || '').trim(), cover = this.absolute(row.coverImageUrl);
+    if (!title) return null;
+    return {id: row.id, title, cover, coverAspect: 3 / 4, uploaded: row.lastEpisodeAt || row.createdAt || '',
+      url: this.BASE + '/s/' + row.id};
   },
   cards(doc) {
     const out = [], seen = new Set();
@@ -134,7 +181,17 @@ Park.register({
     if (!['recommend', 'latest', 'category'].includes(key)) throw Park.error('CONFIG', 'AI短剧列表选项无效');
     const params = {tag: 'AI短劇', page};
     if (key === 'category') { const tag = String(options.category || 'AI短劇'); if (!this.feeds[2].options[0].values.some(v => v.value === tag)) throw Park.error('CONFIG', 'AI短剧列表选项无效'); params.tag = tag; }
-    const doc = await this.doc(key === 'recommend' ? '/home' : '/series', key === 'recommend' ? undefined : params), main = doc.querySelector('main');
+    const doc = await this.doc(key === 'recommend' ? '/home' : '/series', key === 'recommend' ? undefined : params);
+    const data = this.routerData(doc);
+    if (data) {
+      if (key === 'recommend') {
+        const shelves = ['heroRanking', 'rankedSeries', 'freshSeries'];
+        return this.listing(data, shelves.flatMap(k => Array.isArray(data[k]) ? data[k] : []), page, true);
+      }
+      if (key === 'latest' && data.sort !== 'updated') throw Park.error('PARSE', '站点返回了无效结果');
+      return this.listing(data, data.list, page);
+    }
+    const main = doc.querySelector('main');
     if (!main) throw Park.error('PARSE', 'AI短剧列表解析失败');
     const section = key === 'recommend' ? [...main.querySelectorAll('section')].find(s => Park.html.text(s.querySelector('h2')) === 'AI短劇') : main;
     if (!section) throw Park.error('PARSE', 'AI短剧列表解析失败');
@@ -145,12 +202,29 @@ Park.register({
   async search(req = {}) {
     const keyword = String(req.keyword || '').trim(), page = this.page(req.page);
     if (!keyword) return {items: [], page, totalPages: 0, hasNext: false};
-    const doc = await this.doc('/search', {q: keyword, tab: 'series', page}), main = doc.querySelector('main');
+    const doc = await this.doc('/search', {q: keyword, tab: 'series', page}), data = this.routerData(doc);
+    if (data) return this.listing(data, data.seriesList, page);
+    const main = doc.querySelector('main');
     if (!main) throw Park.error('PARSE', 'AI短剧列表解析失败');
     return {...this.pageInfo(doc, page), items: this.cards(main)};
   },
   async detail(value) {
-    const id = this.id(value), doc = await this.doc('/s/' + id), title = Park.html.text(doc.querySelector('h1')), cover = this.absolute(doc.querySelector('meta[property="og:image"]')?.getAttribute('content'));
+    const id = this.id(value), doc = await this.doc('/s/' + id), route = this.routerData(doc);
+    if (route) {
+      const item = this.routerItem(route.series);
+      if (!item || item.id !== id || !Array.isArray(route.episodes) || !route.episodes.length) {
+        throw Park.error('PARSE', 'AI短剧详情解析失败');
+      }
+      const seen = new Set();
+      const chapters = [...route.episodes].sort((a, b) => a.episode - b.episode).map((row, index) => {
+        const chapter = this.id(row.id);
+        if (row.episode !== index + 1 || seen.has(chapter)) throw Park.error('PARSE', 'AI短剧详情解析失败');
+        seen.add(chapter);
+        return {id: chapter, title: String(row.nameZh || row.name || row.episode)};
+      });
+      return {...item, description: String(route.series.description || ''), chapters};
+    }
+    const title = Park.html.text(doc.querySelector('h1')), cover = this.absolute(doc.querySelector('meta[property="og:image"]')?.getAttribute('content'));
     if (!title || !cover) throw Park.error('PARSE', 'AI短剧详情解析失败');
     const grid = [...doc.querySelectorAll('main section')].find(s => Park.html.text(s.querySelector('h2')) === '選集');
     if (!grid) throw Park.error('PARSE', 'AI短剧详情解析失败');

@@ -81,6 +81,16 @@ public struct InstalledSite: Identifiable, Sendable, Codable, Equatable {
   public struct Feed: Sendable, Codable, Equatable {
     public let key: String
     fileprivate let defaults: Data
+
+    init(key: String, defaults: [String: Any]) throws {
+      self.key = key
+      self.defaults = try JSONSerialization.data(withJSONObject: defaults, options: .sortedKeys)
+    }
+
+    /// A plugin update can change the filters without renaming its entry feed.
+    public var previewIdentity: String {
+      key + "." + Data(SHA256.hash(data: defaults)).base64EncodedString()
+    }
   }
   public let key: String
   public let name: String?
@@ -166,7 +176,7 @@ public struct InstalledSite: Identifiable, Sendable, Codable, Equatable {
       for option in feed["options"] as? [[String: Any]] ?? [] {
         if let key = option["key"] as? String { defaults[key] = option["default"] }
       }
-      entryFeed = Feed(key: key, defaults: try JSONSerialization.data(withJSONObject: defaults))
+      entryFeed = try Feed(key: key, defaults: defaults)
     } else {
       entryFeed = nil
     }
@@ -813,9 +823,47 @@ extension ProgressSession {
     fileprivate let root: URL
   }
 
+  /// Only preflight local versions here. Inspect scripts on demand, after the
+  /// user taps the update button. Never replace a repository or personal copy.
+  public func bundledUpdateKeys(_ library: SourceLibrary) async throws -> [String] {
+    let root = directory
+    return try await run { _, request in
+      let service = try library.service(directory: root, request: request)
+      let raw = try service.pluginRegistry(request: request)
+      let index = try Data(contentsOf: library.resources.appendingPathComponent("index.json"))
+      return try Self.bundledUpdateKeys(index: index, registry: Data(raw.utf8))
+    }
+  }
+
+  static func bundledUpdateKeys(index: Data, registry: Data) throws -> [String] {
+    struct List: Decodable {
+      struct Row: Decodable {
+        let key, version: String
+        let file, origin: String?
+        let enabled: Bool?
+      }
+      let sources: [Row]
+    }
+    let decoder = JSONDecoder()
+    let bundled = try decoder.decode(List.self, from: index)
+    let installed = try decoder.decode(List.self, from: registry)
+    var versions = [String: String]()
+    for row in installed.sources where row.origin == "builtin" && row.enabled != false {
+      versions[row.key] = row.version
+    }
+    let release = #"^[0-9]+\.[0-9]+\.[0-9]+$"#
+    return bundled.sources.compactMap { row in
+      guard row.file == row.key + ".js", let current = versions[row.key],
+            current != row.version, current.range(of: release, options: .regularExpression) != nil,
+            row.version.range(of: release, options: .regularExpression) != nil,
+            current.compare(row.version, options: .numeric) == .orderedAscending else { return nil }
+      return row.key
+    }
+  }
+
   /// Seeding skips installed plugins. Offer a newer bundled copy for review
   /// without changing an installed script, contacting a repository or downgrading.
-  public func bundledSiteUpdate(_ library: SourceLibrary, key: String) async throws -> SiteReview? {
+  public func bundledSiteUpdate(_ library: SourceLibrary, key: String, builtinOnly: Bool = false) async throws -> SiteReview? {
     let root = directory, app = SourceLibrary.pluginHostVersion
     return try await run { _, request in
       struct Index: Decodable {
@@ -831,7 +879,8 @@ extension ProgressSession {
       let rows = registry?["sources"] as? [[String: Any]]
       let release = #"^[0-9]+\.[0-9]+\.[0-9]+$"#
       guard let row = rows?.first(where: { $0["key"] as? String == key }),
-            let origin = row["origin"] as? String, origin == "builtin" || origin == "official",
+            let origin = row["origin"] as? String, origin == "builtin" || (!builtinOnly && origin == "official"),
+            !builtinOnly || row["enabled"] as? Bool != false,
             let installed = row["version"] as? String,
             installed.range(of: release, options: .regularExpression) != nil,
             entry.version.range(of: release, options: .regularExpression) != nil,

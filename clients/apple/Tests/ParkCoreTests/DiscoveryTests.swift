@@ -3,6 +3,24 @@ import XCTest
 @testable import ParkCore
 
 final class DiscoveryTests: XCTestCase {
+  func testBundledUpdateListProtectsLocalChoices() throws {
+    let cases = [
+      ("older", "builtin", "0.0.9", true), ("newer", "builtin", "0.0.11", true),
+      ("current", "builtin", "0.0.10", true), ("personal", "url", "0.0.1", true),
+      ("remote", "official", "0.0.1", true), ("disabled", "builtin", "0.0.1", false),
+      ("invalid", "builtin", "dev", true)
+    ]
+    let files = (cases.map { $0.0 } + ["removed"]).map {
+      ["key": $0, "file": $0 + ".js", "version": "0.0.10"]
+    }
+    let installed: [[String: Any]] = cases.map {
+      ["key": $0.0, "origin": $0.1, "version": $0.2, "enabled": $0.3]
+    }
+    let index = try JSONSerialization.data(withJSONObject: ["sources": files])
+    let registry = try JSONSerialization.data(withJSONObject: ["sources": installed])
+    XCTAssertEqual(try ProgressSession.bundledUpdateKeys(index: index, registry: registry), ["older"])
+  }
+
   private func selection(_ manifest: String, from key: String = "popular") throws -> DiscoveryFeedSelection? {
     try SiteBrowseOptions(manifest: manifest, locale: "en").discoverySelection(defaultKey: key)
   }
@@ -41,7 +59,7 @@ final class DiscoveryTests: XCTestCase {
 
   func testStaticSortKeepsRatingAndDoesNotMutateManifestDefaults() throws {
     let manifest = """
-      {"key":"yandere","feeds":[{"key":"popular","options":[
+      {"key":"rated-fixture","feeds":[{"key":"popular","options":[
         {"key":"rating","default":"safe"},
         {"key":"sort","default":"score","values":[
           {"value":"score","label":"评分"},{"value":"date","label":"最新"}
@@ -53,6 +71,93 @@ final class DiscoveryTests: XCTestCase {
     XCTAssertEqual(feed.key, "popular")
     XCTAssertEqual(feed.values, ["rating": .text("safe"), "sort": .text("date")])
     XCTAssertEqual(SiteBrowseOptions.defaults(options.feeds[0].options ?? [])["sort"], .text("score"))
+  }
+
+  @MainActor
+  func testYandereDefaultsIncludeAllRatingsAndKeepExplicitPreset() async throws {
+    let manifest = """
+      {"key":"yandere","feeds":[{"key":"popular","label":"最新","options":[
+        {"key":"rating","default":"","values":[{"value":"","label":"全部"},{"value":"safe","label":"Safe"}]},
+        {"key":"sort","default":"date","values":[{"value":"score","label":"评分"},{"value":"date","label":"最新"}]}
+      ]}]}
+      """
+    let catalog = try SiteBrowseOptions(manifest: manifest, locale: "zh")
+    let preferred = catalog.discoverySelection(defaultKey: "popular")
+    let options = try XCTUnwrap(catalog.feeds.first?.options)
+    XCTAssertNil(preferred, "The site's own defaults already specify latest and all ratings")
+    let defaults = SiteBrowseOptions.defaults(options, feed: "popular", preferred: preferred)
+    XCTAssertEqual(defaults, ["rating": .text(""), "sort": .text("date")])
+    let preset = SiteFilterPreset(filters: ["rating": .text("safe"), "sort": .text("score")], common: [:], dates: nil)
+    let restored = try await preset.restored(source: "yandere", feed: "popular", keyword: "",
+                                              definitions: options, preferred: preferred) { _ in
+      XCTFail("Static choices do not need a network request")
+      return []
+    }
+    XCTAssertEqual(restored, preset.filters)
+    XCTAssertEqual(SiteBrowseOptions.defaults(options, feed: "popular", preferred: preferred), defaults)
+  }
+
+  @MainActor
+  func testLatestFeedAlsoUsesItsOwnLatestSortAndRestoresPartialPresets() async throws {
+    let manifest = """
+      {"key":"galgamex","feeds":[{"key":"ranking"},{"key":"latest","label":"资源更新","options":[
+        {"key":"section","default":"gal","values":[{"value":"gal","label":"Galgame"},{"value":"tr","label":"同人"}]},
+        {"key":"sort","default":"resource_updated","values":[
+          {"value":"resource_updated","label":"资源更新"},{"value":"newest","label":"最新"}
+        ]}
+      ]}],"searchFilters":[{"key":"sort","default":"resource_updated"}]}
+      """
+    let catalog = try SiteBrowseOptions(manifest: manifest, locale: "en")
+    let preferred = try XCTUnwrap(catalog.discoverySelection(defaultKey: "ranking"))
+    let options = try XCTUnwrap(catalog.feeds.last?.options)
+    XCTAssertEqual(preferred.key, "latest")
+    XCTAssertEqual(preferred.values, ["section": .text("gal"), "sort": .text("newest")])
+    XCTAssertEqual(SiteBrowseOptions.defaults(options, feed: "latest", preferred: preferred), preferred.values)
+    XCTAssertEqual(SiteBrowseOptions.defaults([], feed: "ranking", preferred: preferred), [:])
+    XCTAssertEqual(SiteBrowseOptions.defaults(catalog.searchFilters, feed: nil, preferred: preferred),
+                   ["sort": .text("resource_updated")])
+    for sort in [nil, "obsolete", "resource_updated"] {
+      var preset = SiteFilterPreset(filters: ["section": .text("tr")], common: [:], dates: nil)
+      if let sort { preset.filters["sort"] = .text(sort) }
+      let restored = try await preset.restored(source: "galgamex", feed: "latest", keyword: "",
+                                                definitions: options, preferred: preferred) { _ in
+        XCTFail("Static choices do not need a network request")
+        return []
+      }
+      let expected = sort == "resource_updated" ? "resource_updated" : "newest"
+      XCTAssertEqual(restored, ["section": .text("tr"), "sort": .text(expected)])
+    }
+  }
+
+  func testPreviewIdentityTracksFilterChangesUnderAnUnchangedFeedKey() throws {
+    let old = try InstalledSite.Feed(key: "popular", defaults: ["rating": "safe", "sort": "date"])
+    let current = try InstalledSite.Feed(key: "popular", defaults: ["rating": "", "sort": "date"])
+    let reordered = try InstalledSite.Feed(key: "popular", defaults: ["sort": "date", "rating": ""])
+    let byScore = try InstalledSite.Feed(key: "popular", defaults: ["rating": "", "sort": "score"])
+    XCTAssertEqual(current.previewIdentity, reordered.previewIdentity)
+    XCTAssertNotEqual(current.previewIdentity, old.previewIdentity)
+    XCTAssertNotEqual(current.previewIdentity, byScore.previewIdentity)
+  }
+
+  func testContentTabsUseTheirOwnLatestSortWithoutRedirectingToAnotherTab() throws {
+    let manifest = """
+      {"key":"chub","feeds":[
+        {"key":"characters","options":[{"key":"sort","default":"default","values":[{"value":"latest","label":"最新"}]}]},
+        {"key":"lorebooks","options":[{"key":"sort","default":"default","values":[{"value":"latest","label":"最新"}]}]},
+        {"key":"popular","options":[{"key":"sort","default":"score","values":[{"value":"date","label":"最新"}]}]},
+        {"key":"latest","options":[{"key":"sort","default":"date"}]}
+      ],"searchFilters":[{"key":"sort","default":"default","values":[{"value":"created_at","label":"最新"}]}]}
+      """
+    let catalog = try SiteBrowseOptions(manifest: manifest, locale: "en")
+    XCTAssertEqual(catalog.discoverySelection(defaultKey: "characters")?.key, "latest")
+    for key in ["characters", "lorebooks"] {
+      let tab = try XCTUnwrap(catalog.tabSelection(key: key))
+      XCTAssertEqual(tab.key, key)
+      XCTAssertEqual(tab.values["sort"], .text("latest"))
+    }
+    XCTAssertNil(catalog.tabSelection(key: "popular"))
+    XCTAssertNil(catalog.tabSelection(key: "missing"))
+    XCTAssertNil(catalog.tabSelection(key: "latest"))
   }
 
   func testPreservesCurrentEntryForInapplicableFeeds() throws {

@@ -148,6 +148,14 @@ import ParkCore
     if searching { return catalog?.searchFilters ?? [] }
     return catalog?.feeds.first { $0.key == feed }?.options ?? []
   }
+  private var activePreference: DiscoveryFeedSelection? {
+    guard !searching, referenceDomain == nil, let feed else { return nil }
+    if preferredFeed?.key == feed { return preferredFeed }
+    return catalog?.tabSelection(key: feed)
+  }
+  private var initialValues: [String: PluginOptionValue] {
+    SiteBrowseOptions.defaults(definitions, feed: searching ? nil : feed, preferred: activePreference)
+  }
 
   @State private var topWorkID: String?
   @Environment(\.sizeCategory) private var textSize
@@ -163,7 +171,7 @@ import ParkCore
     preferList ?? (referenceDomain != nil || site.browseLayout == "list" || site.mediaType == "novel" || site.mediaType == "article")
   }
   private var activeFilters: Int {
-    let defaults = SiteBrowseOptions.defaults(definitions)
+    let defaults = initialValues
     let changed = filters[scope]?.filter { defaults[$0.key] != $0.value }.count ?? 0
     let bounds = limits[scope]?.values.filter { $0.values.contains(where: { !$0.isEmpty }) }.count ?? 0
     return changed + bounds + (dateRanges[scope] != nil ? 1 : 0)
@@ -187,14 +195,15 @@ import ParkCore
   /// Reflect the current filter (including a restored preset) in those labels.
   private func sortLabel(_ channel: SiteBrowseOptions.Feed) -> String? {
     guard let catalog, let order = channel.options?.first(where: { $0.key == "sort" }) else { return nil }
-    let preferred = preferredFeed?.key == channel.key ? preferredFeed?.values["sort"] : nil
+    let selection = preferredFeed?.key == channel.key ? preferredFeed : catalog.tabSelection(key: channel.key)
+    let preferred = selection?.values["sort"]
     let value = filters["feed:" + channel.key]?["sort"] ?? preferred ?? order.defaultValue
     guard let choice = order.values?.first(where: { $0.value == value }) else { return nil }
     return catalog.localized(choice.label)
   }
 
   private func channelName(_ channel: SiteBrowseOptions.Feed, in catalog: SiteBrowseOptions) -> String {
-    if ["popular", "recommended", "trending"].contains(channel.key), let label = sortLabel(channel) {
+    if ["popular", "recommended", "trending", "latest"].contains(channel.key), let label = sortLabel(channel) {
       return label
     }
     return catalog.localized(channel.label ?? channel.key)
@@ -505,13 +514,15 @@ import ParkCore
       do {
         var requestKeyword = keyword
         var requestFilterSearch = filterSearch
-        var requestValues = filters[scope] ?? SiteBrowseOptions.defaults(definitions)
+        var requestValues = filters[scope] ?? initialValues
         if catalog == nil {
           let options = try await session.browseOptions(library, site: site.key, locale: locale)
           try Task.checkCancellation()
           guard model.ticket == attempt else { return }
           catalog = options
-          if !searching, startingTag == nil, referenceDomain == nil, chosenFeed == nil, let entry = site.entryFeed {
+          // A tag opens search first. Clearing it should return to the same
+          // feed as opening the site directly, without changing search filters.
+          if startingLink == nil, !searchOnly, referenceDomain == nil, chosenFeed == nil, let entry = site.entryFeed {
             preferredFeed = options.discoverySelection(defaultKey: entry.key)
             chosenFeed = preferredFeed?.key
           }
@@ -539,7 +550,7 @@ import ParkCore
           guard model.ticket == attempt, scope == requestedScope else { return }
           if let preset {
             requestValues = try await preset.restored(source: site.key, feed: savedFeed, keyword: requestKeyword,
-                                                      definitions: definitions) { query in
+                                                      definitions: definitions, preferred: activePreference) { query in
               try await prompt.perform { ticket in
                 try await session.filterChoices(library, query: query, confirmation: ticket)
               }
@@ -549,10 +560,8 @@ import ParkCore
             limits[requestedScope] = preset.boundaries(commonRules)
             dateRanges[requestedScope] = preset.dates
             remembered.insert(requestedScope)
-          } else if let preferredFeed, savedFeed == preferredFeed.key {
-            requestValues = preferredFeed.values
           } else {
-            requestValues = SiteBrowseOptions.defaults(definitions)
+            requestValues = initialValues
           }
           filters[requestedScope] = requestValues
         }
@@ -581,7 +590,7 @@ import ParkCore
       ShortVideoSequence(session: session, library: library, site: site, initialID: shortStart,
         incognito: incognito, tr: tr, close: { showShorts = false }) { page, cursor, reveal, ticket in
           try await session.sitePage(library, site: site, keyword: keyword, page: page, cursor: cursor, feedKey: feed,
-            values: filters[scope] ?? SiteBrowseOptions.defaults(definitions), filterSearch: filterSearch,
+            values: filters[scope] ?? initialValues, filterSearch: filterSearch,
             link: startingLink, referenceDomain: referenceDomain,
             common: try SiteCommonRule.validated(limits[scope] ?? [:], rules: commonRules),
             confirmation: ticket, revealBlocked: reveal)
@@ -592,7 +601,7 @@ import ParkCore
         let target = scope
         let targetFeed = searching ? nil : feed
         PluginFilterForm(localize: catalog.localized, definitions: definitions,
-                         values: filters[scope] ?? SiteBrowseOptions.defaults(definitions), tr: tr,
+                         values: filters[scope] ?? initialValues, tr: tr, resetValues: initialValues,
                          query: { option, values in
                            SiteFilterQuery(source: site.key, feed: !searching ? feed : nil,
                                            keyword: keyword, option: option, values: values, definitions: definitions)
@@ -608,8 +617,9 @@ import ParkCore
             let safe = Set(definitions.filter { $0.secret != true && $0.type != "password" }.map(\.key))
             let selected = values.filter { safe.contains($0.key) }
             let common = try SiteCommonRule.validated(boundaries, rules: commonRules)
-            let usePreset = remember && (selected != SiteBrowseOptions.defaults(definitions).filter { safe.contains($0.key) }
-                                         || !common.isEmpty || dates != nil)
+            // A deliberately selected plugin default (e.g. score) can differ
+            // from the latest-first entry. Only an explicit opt-out clears it.
+            let usePreset = remember && (!selected.isEmpty || !common.isEmpty || dates != nil)
             if usePreset || remembered.contains(target) {
               let preset = SiteFilterPreset(filters: selected, common: common, dates: dates)
               try await session.saveFilterPreset(source: site.key, feed: targetFeed, value: usePreset ? preset : nil)
@@ -647,7 +657,7 @@ import ParkCore
   }
 
   private func openAlbum() {
-    let values = filters[scope] ?? SiteBrowseOptions.defaults(definitions)
+    let values = filters[scope] ?? initialValues
     do {
       let options = try JSONSerialization.jsonObject(with: JSONEncoder().encode(values))
       let input: [String:Any]

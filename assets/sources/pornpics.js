@@ -9,12 +9,13 @@ Park.register({
     "ru": {"国际写真图集，支持评分榜、热门、搜索与整套原图阅读": "Фотогалереи: рейтинг, популярное, поиск и просмотр всех оригиналов", "图集列表解析失败": "Не удалось разобрать список галерей", "图集地址无效": "Недопустимый адрес галереи"},
     "ar": {"国际写真图集，支持评分榜、热门、搜索与整套原图阅读": "معارض صور مع التقييم والشائع والبحث وعرض جميع الصور الأصلية", "图集列表解析失败": "تعذر تحليل قائمة المعارض", "图集地址无效": "عنوان المعرض غير صالح"},
   },
-  key: 'pornpics', name: 'PornPics', version: '0.0.12', minAppVersion: '0.9.2', type: 'comic', category: 'gallery',
+  key: 'pornpics', name: 'PornPics', version: '0.0.13', minAppVersion: '0.9.2', type: 'comic', category: 'gallery',
   language: 'en', color: '#F16E24', homepage: 'https://www.pornpics.com',
   description: '国际写真图集，支持评分榜、热门、搜索与整套原图阅读',
   domains: ['pornpics.com'], network: {mode: 'native', vpnHint: true},
   imageHeaders: {Referer: 'https://www.pornpics.com/'},
   defaultFeed: 'rating', feeds: [{key: 'rating', label: '排行'}, {key: 'popular', label: '热门'},
+    {key: 'latest', label: '最新'},
     {key: 'categories', label: '分类', options: [{key: 'category', label: '分类', type: 'select', default: '', dynamic: true, values: []}]}],
   linkPatterns: ['pornpics\\.com/(?:[a-z]{2}/)?galleries/([a-z0-9-]+-\\d+)/'],
   idPattern: '^[a-z0-9-]+-\\d{1,12}$',
@@ -118,15 +119,19 @@ Park.register({
   },
   async feed(key, req) {
     if (key === 'categories') return this.categoryFeed(req);
-    if (!['rating', 'popular'].includes(key)) throw Park.error('CONFIG', '未知列表');
+    if (!['rating', 'popular', 'latest'].includes(key)) throw Park.error('CONFIG', '未知列表');
     const page = Math.max(1, Math.floor(Number(req.page) || 1));
     if (page === 1 || !this.feedParams.has(key)) {
-      const {html, doc} = await this.page(this.BASE + '/' + key + '/');
+      const path = key === 'latest' ? 'recent' : key;
+      const {html, doc} = await this.page(this.BASE + '/' + path + '/');
       const get = name => new RegExp('var\\s+' + name + '\\s*=\\s*[\"\x27]([^\"\x27]+)').exec(html)?.[1];
       const category = get('P_CID'), period = get('PP_PERIOD');
       if (!/^\d+$/.test(category || '') || !/^\d+$/.test(period || '')) throw Park.error('PARSE', '图集列表解析失败');
       this.feedParams.set(key, {category_id: category, period, lang: 'en', orientation: '3'});
-      if (page === 1) return {items: this.cards(doc), page, hasNext: this.cards(doc).length >= 20};
+      if (page === 1) {
+        const items = this.cards(doc);
+        return {items, page, hasNext: items.length >= 20};
+      }
     }
     const data = await this.http.json(this.BASE + '/popular/api/galleries/list/', {params: {...this.feedParams.get(key), offset: (page - 1) * 20, limit: 20}});
     return {items: this.apiItems(data), page, hasNext: data.length >= 20};

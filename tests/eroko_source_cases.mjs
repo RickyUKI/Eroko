@@ -203,3 +203,77 @@ test('MyFans rejects malformed identities, unsupported media and wrong response 
     await assert.rejects(myfansFixture(() => sample, status).detail(postID), errorCode(code));
   }
 });
+
+const yande = await loadSource('yandere.js');
+
+function indexFixture(order, next = false) {
+  const rows = [...order].reverse().map(id => ({
+    id, tags: 'sample', created_at: 1700000000 + id, rating: id % 2 ? 'q' : 's',
+    preview_url: 'https://example.org/preview.jpg', file_url: 'https://example.org/sample.jpg',
+  }));
+  const list = order.map(id => '<li id="p' + id + '"></li>').join('');
+  const script = rows.map(p => 'Post.register(' + JSON.stringify(p) + ')').join('\n');
+  return '<ul id="post-list-posts">' + list + '</ul><script>\n' + script + '\n</script>' +
+    (next ? '<a rel="next" href="/post?page=2">Next</a>' : '');
+}
+
+test('yande.re uses the site index order, with all ratings and no order:id', async () => {
+  const {manifest, def} = yande;
+  const feed = manifest.feeds.find(f => f.key === manifest.defaultFeed);
+  const options = Object.fromEntries(feed.options.map(o => [o.key, o.default]));
+  assert.deepEqual(options, {rating: '', sort: 'date'});
+  const requests = [];
+  const source = {...def, http: {async get(url, {params}) {
+    assert.equal(url, 'https://yande.re/post');
+    requests.push(params);
+    return {ok: true, body: params.page ? indexFixture([42, 44]) : indexFixture([81, 53, 54], true)};
+  }}};
+  for (const req of [{}, {options, page: 1}]) {
+    const page = await source.feed(feed.key, req);
+    assert.deepEqual(page.items.map(x => x.id), ['81', '53', '54']);
+    assert.ok(page.items.every(x => x.uploaded));
+    assert.equal(page.hasNext, true);
+  }
+  const second = await source.feed(feed.key, {options, page: 2});
+  assert.deepEqual(second.items.map(x => x.id), ['42', '44']);
+  assert.equal(second.hasNext, false);
+  assert.deepEqual(requests, [{}, {}, {page: 2}]);
+});
+
+test('yande.re honors explicit rating, score limits and search overrides', async () => {
+  const {def} = yande;
+  const source = {...def, indexPage: (page, tags) => ({page, tags}),
+    api: async params => { assert.equal(params.tags, 'rating:safe order:score'); return []; }};
+  const selected = {options: {sort: 'date', rating: 'safe'}, common: {score: {min: 0, max: 5}}};
+  assert.deepEqual(await source.feed('popular', selected), {page: 1, tags: 'rating:safe score:0..5'});
+  assert.deepEqual(await source.search({keyword: 'demo order:id rating:safe', filters: {sort: 'date'}}),
+    {page: 1, tags: 'demo rating:safe'});
+  await source.feed('popular', {options: {sort: 'score', rating: 'safe'}});
+  await assert.rejects(source.feed('popular', {options: {rating: 'unknown'}}), errorCode('CONFIG'));
+});
+
+test('yande.re distinguishes empty pages from broken listing data', async () => {
+  const read = body => ({...yande.def, http: {get: async () => ({ok: true, body})}}).feed('popular', {});
+  const empty = await read('<div id="post-list">Nobody here but us chickens!</div>');
+  assert.deepEqual(empty, {items: [], page: 1, hasNext: false});
+  await assert.rejects(read('<html>Redirecting</html>'), errorCode('PARSE'));
+  await assert.rejects(read(indexFixture([24]).replace('id="p24"', 'id="p25"')), errorCode('PARSE'));
+  await assert.rejects(read(indexFixture([24]).replace('{"id":24', '{"id":alert(24)')), errorCode('PARSE'));
+});
+
+test('latest tabs use each source’s chronological route and keep popularity separate', async () => {
+  const iwara = (await loadSource('iwara.js')).def;
+  const queries = [];
+  const mock = {...iwara, api: async (_, params) => {
+    queries.push(params);
+    return {limit: 20, count: 0, results: []};
+  }};
+  await mock.feed('latest', {page: 2});
+  await mock.feed('popular', {page: 1});
+  assert.deepEqual(queries, [{sort: 'date', page: 1, limit: 20}, {sort: 'views', page: 0, limit: 20}]);
+  for (const [key, route] of [['xvideos', '/'], ['thumbzilla', '/browse/time/'], ['pornhub', '/video?o=mr']]) {
+    const {def} = await loadSource(key + '.js');
+    const source = {...def, listing: (url) => url};
+    assert.equal(await source.feed('latest', {page: 1}), new URL(route, def.BASE).href);
+  }
+});

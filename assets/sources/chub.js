@@ -34,6 +34,11 @@
       tavernKind: kind,
     };
   }
+  function sortOption(latest) {
+    return {key: 'sort', label: '排序', default: 'default', values: [
+      {value: 'default', label: '热门'}, {value: latest, label: '最新'},
+    ]};
+  }
   async function page(source, kind, keyword, number, sort) {
     if (!kinds.has(kind) || !Number.isInteger(number) || number < 1 || number > 1000) throw Park.error('CONFIG', '访问受限');
     const url = new URL('/search', GATEWAY);
@@ -83,18 +88,24 @@
       ru: {'角色卡与世界书': 'Карточки и книги мира', '角色卡': 'Карточки', '世界书': 'Книги мира', '类型': 'Тип', '排序': 'Сортировка', '全部': 'Все', '热门': 'Популярное', '最新': 'Новое'},
       ar: {'角色卡与世界书': 'بطاقات الشخصيات وكتب العالم', '角色卡': 'بطاقات الشخصيات', '世界书': 'كتب العالم', '类型': 'النوع', '排序': 'الترتيب', '全部': 'الكل', '热门': 'الشائع', '最新': 'الأحدث'},
     },
-    key: 'chub', name: 'Chub AI', version: '0.0.4', minAppVersion: '0.14.0',
+    key: 'chub', name: 'Chub AI', version: '0.0.5', minAppVersion: '0.14.0',
     type: 'tavern', category: 'tavern', color: '#9B5B78',
     description: '角色卡与世界书', homepage: SITE, domains: ['chub.ai', 'charhub.io'],
     network: {vpnHint: true},
     defaultFeed: 'characters',
-    feeds: [{key: 'characters', label: '角色卡'}, {key: 'lorebooks', label: '世界书'}],
+    feeds: [
+      {key: 'characters', label: '角色卡', options: [sortOption('latest')]},
+      {key: 'lorebooks', label: '世界书', options: [sortOption('latest')]},
+    ],
     searchFilters: [
       {key: 'kind', label: '类型', default: 'all', values: [{value: 'all', label: '全部'}, {value: 'character', label: '角色卡'}, {value: 'lorebook', label: '世界书'}]},
-      {key: 'sort', label: '排序', default: 'default', values: [{value: 'default', label: '热门'}, {value: 'created_at', label: '最新'}]},
+      sortOption('created_at'),
     ],
-    async feed(key, {page: number = 1} = {}) {
-      return page(this, key === 'lorebooks' ? 'lorebook' : 'character', '', number, 'default');
+    async feed(key, {page: number = 1, options = {}} = {}) {
+      if (!['characters', 'lorebooks'].includes(key)) throw Park.error('CONFIG', '未知列表');
+      const sort = options.sort || 'default';
+      if (!['default', 'latest'].includes(sort)) throw Park.error('CONFIG', '筛选参数无效');
+      return page(this, key === 'lorebooks' ? 'lorebook' : 'character', '', number, sort === 'latest' ? 'created_at' : 'default');
     },
     async search({keyword = '', page: number = 1, filters = {}} = {}) {
       if (filters.kind === 'character' || filters.kind === 'lorebook') {

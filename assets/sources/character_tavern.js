@@ -111,10 +111,10 @@
         '包含世界书': 'يتضمن كتاب عالم', '原创内容': 'محتوى أصلي',
       },
     },
-    key: 'character_tavern', name: 'Character Tavern', version: '0.0.4', minAppVersion: '0.14.0',
+    key: 'character_tavern', name: 'Character Tavern', version: '0.0.5', minAppVersion: '0.14.0',
     type: 'tavern', category: 'tavern', color: '#805F9A', description: '角色卡',
     homepage: SITE, domains: ['character-tavern.com'], network: {vpnHint: true},
-    defaultFeed: 'popular', feeds: [{key: 'popular', label: '热门'}],
+    defaultFeed: 'popular', feeds: [{key: 'popular', label: '热门'}, {key: 'latest', label: '最新'}],
     searchFilters: [
       {key: 'sort', label: '排序', default: 'best', values: [
         {value: 'best', label: '最佳'},
@@ -133,7 +133,8 @@
       {key: 'isOC', label: '原创内容', type: 'switch', default: false},
     ],
     async feed(key, {page = 1} = {}) {
-      return this.search({keyword: '', page, filters: {sort: 'popular'}});
+      if (!['popular', 'latest'].includes(key)) throw Park.error('CONFIG', '未知列表');
+      return this.search({keyword: '', page, filters: {sort: key === 'latest' ? 'newest' : 'popular'}});
     },
     async search({keyword = '', page = 1, filters = {}} = {}) {
       if (!Number.isInteger(page) || page < 1 || page > 1000 || String(keyword).length > 200) throw Park.error('CONFIG', '访问受限');

@@ -9,14 +9,14 @@ Park.register({
     "ru": {"成人视频，支持热门、搜索和多清晰度 MP4 播放": "Видео для взрослых: популярное, поиск и MP4 в разных качествах"},
     "ar": {"成人视频，支持热门、搜索和多清晰度 MP4 播放": "فيديوهات البالغين مع قوائم شائعة وبحث وتشغيل MP4 بجودات متعددة"},
   },
-  key: 'thumbzilla', name: 'Thumbzilla', version: '0.0.12', minAppVersion: '0.13.6', type: 'video', category: 'adult', color: '#FF9900',
+  key: 'thumbzilla', name: 'Thumbzilla', version: '0.0.13', minAppVersion: '0.13.6', type: 'video', category: 'adult', color: '#FF9900',
   description: '成人视频，支持热门、搜索和多清晰度 MP4 播放', homepage: 'https://www.thumbzilla.com',
   domains: ['thumbzilla.com'], language: 'en',
   network: {mode: 'auto', origin: 'https://www.thumbzilla.com', vpnHint: true}, imageHeaders: {Referer: 'https://www.thumbzilla.com/'},
   media: {mode: 'native', scope: 'session', origin: 'https://www.thumbzilla.com'},
   linkPatterns: ['thumbzilla\\.com/watch/(\\d+)/'], idPattern: '^\\d{1,15}$',
   defaultFeed: 'popular', feeds: [
-    {key: 'popular', label: '热门'},
+    {key: 'popular', label: '热门'}, {key: 'latest', label: '最新'},
     {key: 'categories', label: '分类', options: [{key: 'category', label: '分类', type: 'select', default: '', dynamic: true, values: []}]},
   ], searchHint: '搜索作品名或标签',
   BASE: 'https://www.thumbzilla.com',
@@ -26,9 +26,9 @@ Park.register({
   },
   siteUrl(value) { return Park.url.site(this, value); },
   pageUrl(value, kind) {
-    const u = this.siteUrl(value), path = kind === 'feed' ? '/most_viewed/' : '/search/';
+    const u = this.siteUrl(value), path = kind === 'latest' ? '/browse/time/' : '/most_viewed/';
     if (!u || (kind === 'search' && !/^\/search\/(?:views\/|rating\/|date\/|duration\/)?$/.test(u.pathname) && !/^\/category\/[a-z0-9_-]+\/$/i.test(u.pathname)) ||
-        (kind === 'feed' && u.pathname !== path) ||
+        (kind !== 'search' && u.pathname !== path) ||
         (u.searchParams.has('page') && !/^[1-9]\d{0,5}$/.test(u.searchParams.get('page')))) throw Park.error('CONFIG', '视频列表地址无效');
     return u.href;
   },
@@ -79,6 +79,7 @@ Park.register({
     return {items: this.cards(doc), page, hasNext: !!cursor, cursor};
   },
   async feed(key, req) {
+    if (key === 'latest') return this.listing(this.BASE + '/browse/time/', req, 'latest');
     if (key === 'categories') {
       const category = String(req.options?.category || '');
       if (!category) return this.listing(this.BASE + '/most_viewed/', req, 'feed');

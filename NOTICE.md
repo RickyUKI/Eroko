@@ -1,13 +1,14 @@
 # Eroko 的来源、修改与许可
 
-**Eroko 0.10.1（构建 95）基于 [twobirdsfly/Hentai-Park](https://github.com/twobirdsfly/Hentai-Park) 重构。** 原项目版权归 HentaiPark 贡献者及相应权利人所有。Eroko 为独立维护的衍生项目。原有版权、许可与免责声明均予以保留。
+**Eroko 0.10.2（构建 97）基于 [twobirdsfly/Hentai-Park](https://github.com/twobirdsfly/Hentai-Park) 重构。** 原项目版权归 HentaiPark 贡献者及相应权利人所有。Eroko 为独立维护的衍生项目。原有版权、许可与免责声明均予以保留。
 
-- 修改者为 [RickyUKI](https://github.com/RickyUKI) 和 Eroko 贡献者，修改日期为 2026 年 12 月 16 日至 17 日。
+- 修改者为 [RickyUKI](https://github.com/RickyUKI) 和 Eroko 贡献者，修改日期为 2026 年 12 月 16 日至 21 日。
 - 基于标识为 0.17.2（构建 93）的本地源码快照。该快照含有本地修改，与上游同名标签存在差异。保留[原始项目说明](README.upstream.md)、[核心文件摘要](tools/eroko-upstream.json)和[第三方许可声明](docs/licenses/README.md)。
 - 本项目整体根据 [GNU Affero General Public License 第 3 版](LICENSE)（SPDX 标识 `AGPL-3.0-only`）发布。可依照该许可证使用、研究、修改及再分发。在适用法律允许的范围内，本软件不提供任何担保。具体权利、义务和责任限制以许可证原文为准。
 
 ## 本次修改
 
+- 2026 年 12 月 21 日更新 15 个内置站点插件，修复 yande.re 的列表排序和默认分级，改进发现页预览、站内筛选和内置站点更新流程。
 - 将应用改名为 Eroko，提供独立的 Apple 工程、应用标识、图标和版本配置。
 - 重构 SwiftUI 导航、发现、搜索、详情、播放、阅读、资料库和设置等界面，调整缓存、并发调度、录制、下载与站点登录。
 - 修改 Rust 核心及 Apple 桥接层，新增独立引擎和上游核心合并工具。保留协议与存储兼容性。更新站点适配和回归测试。

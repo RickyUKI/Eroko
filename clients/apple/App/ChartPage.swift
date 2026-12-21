@@ -468,6 +468,7 @@ private struct RankingFeed {
   let definitions: [PluginOption]
   @State var values: [String: PluginOptionValue]
   let tr: (String) -> String
+  var resetValues: [String: PluginOptionValue]? = nil
   var query: ((PluginOption, [String: PluginOptionValue]) -> SiteFilterQuery?)? = nil
   var load: ((SiteFilterQuery) async throws -> [PluginOption.Choice])? = nil
   var commonRules: [String: SiteCommonRule] = [:]
@@ -616,7 +617,7 @@ private struct RankingFeed {
       HStack(spacing: 12) {
         Button {
           active = nil
-          values = SiteBrowseOptions.defaults(definitions)
+          values = resetValues ?? SiteBrowseOptions.defaults(definitions)
           dates = nil
           limits = [:]
           if remember != nil { remember = false }

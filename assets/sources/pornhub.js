@@ -9,7 +9,7 @@ Park.register({
     "ru": {"成人视频播放数据解析失败": "Не удалось разобрать данные воспроизведения видео для взрослых", "综合成人视频，支持推荐、搜索和多清晰度播放": "Видео для взрослых с рекомендациями, поиском и выбором качества"},
     "ar": {"成人视频播放数据解析失败": "تعذر تحليل بيانات تشغيل الفيديو للبالغين", "综合成人视频，支持推荐、搜索和多清晰度播放": "فيديوهات للبالغين مع توصيات وبحث وخيارات جودة متعددة"},
   },
-  key: 'pornhub', name: 'Pornhub', version: '0.0.14', minAppVersion: '0.13.6', type: 'video', category: 'adult',
+  key: 'pornhub', name: 'Pornhub', version: '0.0.15', minAppVersion: '0.13.6', type: 'video', category: 'adult',
   color: '#FF9900', description: '综合成人视频，支持推荐、搜索和多清晰度播放',
   homepage: 'https://www.pornhub.com', domains: ['pornhub.com'], language: 'en',
   network: {mode: 'auto', origin: 'https://www.pornhub.com', vpnHint: true},
@@ -19,6 +19,7 @@ Park.register({
   idPattern: '^[a-z0-9]{5,64}$', idExample: '6aa2dcb8c56d1',
   defaultFeed: 'recommend', feeds: [
     {key: 'recommend', label: '推荐'},
+    {key: 'latest', label: '最新'},
     {key: 'categories', label: '分类', options: [{key: 'category', label: '分类', type: 'select', default: '', dynamic: true, values: []}]},
   ], searchHint: '搜索作品名或标签',
   settings: [{key: 'quality', type: 'select', label: '默认清晰度', default: '1080', options: [
@@ -70,6 +71,15 @@ Park.register({
     return {items: this.cards(doc), page, hasNext: !!cursor, cursor};
   },
   async feed(key, req) {
+    if (key === 'latest') {
+      const url = new URL('/video?o=mr', this.BASE);
+      if (req.cursor) {
+        const next = Park.url.site(this, req.cursor);
+        if (!next || next.pathname !== url.pathname || next.searchParams.get('o') !== 'mr' ||
+            Number(next.searchParams.get('page')) !== Number(req.page)) throw Park.error('CONFIG', '分页链接无效');
+      }
+      return this.listing(url.href, req, 'feed');
+    }
     if (key === 'categories') {
       const category = String(req.options?.category || '');
       if (!category) return this.listing(this.BASE + '/recommended', req, 'feed');

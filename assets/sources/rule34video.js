@@ -9,13 +9,14 @@ Park.register({
     "ru": {"同人动画与游戏角色短片，支持评分榜、搜索和多清晰度 MP4": "Фанатская анимация и ролики с игровыми персонажами: рейтинг, поиск и MP4 разного качества"},
     "ar": {"同人动画与游戏角色短片，支持评分榜、搜索和多清晰度 MP4": "رسوم المعجبين ومقاطع شخصيات الألعاب مع التقييم والبحث وجودات MP4 متعددة"},
   },
-  key: 'rule34video', name: 'Rule34Video', version: '0.0.12', minAppVersion: '0.13.6', type: 'video', category: 'anime',
+  key: 'rule34video', name: 'Rule34Video', version: '0.0.13', minAppVersion: '0.13.6', type: 'video', category: 'anime',
   language: 'en', color: '#88AA44', homepage: 'https://rule34video.com',
   description: '同人动画与游戏角色短片，支持评分榜、搜索和多清晰度 MP4',
   domains: ['rule34video.com'], network: {mode: 'native', vpnHint: true},
   media: {mode: 'native', scope: 'session', origin: 'https://rule34video.com'},
   imageHeaders: {Referer: 'https://rule34video.com/'},
-  defaultFeed: 'rating', feeds: [{key: 'rating', label: '排行'}, {key: 'categories', label: '分类', options: [
+  defaultFeed: 'rating', feeds: [{key: 'rating', label: '排行'}, {key: 'latest', label: '最新'},
+    {key: 'categories', label: '分类', options: [
     {key: 'group', label: '分类', default: 'categories', dynamic: true, values: []},
     {key: 'range', label: '索引', default: '0', dynamic: true, dependsOn: ['group'], values: []},
     {key: 'category', label: '标签', default: '', dynamic: true, dependsOn: ['group', 'range'], values: []},
@@ -104,6 +105,19 @@ Park.register({
     return {items, page, hasNext: !!cursor, cursor};
   },
   async feed(key, req) {
+    if (key === 'latest') {
+      // The public date archive has numbered pages. Its async block can
+      // overlap the previous page and the block ID changes after page one.
+      const page = Number(req.page ?? 1);
+      if (!Number.isSafeInteger(page) || page < 1) throw Park.error('CONFIG', '分页链接无效');
+      const {doc} = await this.page(this.BASE + (page === 1 ? '/' : '/' + page + '/'));
+      const items = this.cards(doc);
+      const pager = [...doc.querySelectorAll('.pagination a[data-parameters]')].map(a => a.getAttribute('data-parameters'));
+      const byDate = pager.filter(params => /(?:^|;)sort_by:post_date(?:;|$)/.test(params));
+      if (!items.length || (pager.length && !byDate.length)) throw Park.error('PARSE', '站点返回了无效结果');
+      const hasNext = byDate.some(params => Number(/(?:^|;)from:(\d+)(?:;|$)/.exec(params)?.[1]) === page + 1);
+      return {items, page, hasNext};
+    }
     if (key === 'categories') {
       const category = String(req.options?.category || '');
       if (!category) return this.listing(req);

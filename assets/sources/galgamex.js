@@ -203,7 +203,7 @@
   const item = g => ({ id: String(g.uniqueId), title: g.name || '', subtitle: (g.altNames || []).join(' / '),
     cover: g.coverImage || g.headerImage || '', coverAspect: g.coverImage ? 0.67 : 16 / 9,
     rating: g.ratingStats?.averageRating, views: g.viewCount, likes: g._count?.favorites,
-    uploaded: String(g.resourceUpdatedAt || '').replace(/^\$D/, ''),
+    uploaded: String(g.listingDate ?? g.resourceUpdatedAt ?? '').replace(/^\$D/, ''),
     tags: (g.tags || []).map(t => t.name), mediaKind: 'game', contentDomain: 'game',
     // Site visibility flag is separate from game content tags.
     contentRating: (g.tags || []).some(t => /^r-?18$/i.test(t.name)) ? 'r18' : 'unknown', isNsfw: !!g.isNsfw });
@@ -233,7 +233,7 @@
       "ru": {"GalgameX 账号": "Аккаунт GalgameX", "无法获取游戏资源，请在原站检查权限": "Недействительный ресурс или ответ загрузки. Проверьте доступ на сайте и повторите.", "游戏目录、版本资源与直链和网盘渠道": "Каталог игр, версии, прямые и облачные загрузки", "该游戏需要登录，请在应用内登录 GalgameX 后重试": "Для этой игры нужен вход. Войдите в GalgameX через приложение и повторите попытку", "部分游戏需要登录；打开网页后点击右上角账号按钮登录，完成后返回重试。Cookie 仅保存在本机。": "Некоторые игры требуют входа. Нажмите кнопку аккаунта справа вверху страницы, войдите и повторите попытку. Cookie хранятся только на устройстве."},
       "ar": {"GalgameX 账号": "حساب GalgameX", "无法获取游戏资源，请在原站检查权限": "مورد أو استجابة تنزيل غير صالحة. تحقق من صلاحيات الموقع وأعد المحاولة.", "游戏目录、版本资源与直链和网盘渠道": "دليل ألعاب وإصدارات وتنزيلات مباشرة وسحابية", "该游戏需要登录，请在应用内登录 GalgameX 后重试": "تتطلب هذه اللعبة تسجيل الدخول. سجّل الدخول إلى GalgameX داخل التطبيق ثم أعد المحاولة", "部分游戏需要登录；打开网页后点击右上角账号按钮登录，完成后返回重试。Cookie 仅保存在本机。": "تتطلب بعض الألعاب تسجيل الدخول. افتح الصفحة واستخدم زر الحساب أعلى اليمين ثم عد وأعد المحاولة. تُحفظ ملفات تعريف الارتباط على هذا الجهاز فقط."},
     },
-    key: 'galgamex', name: 'GalgameX', version: '0.0.17', minAppVersion: '0.13.6', type: 'game', category: 'game', color: '#E984AE',
+    key: 'galgamex', name: 'GalgameX', version: '0.0.18', minAppVersion: '0.13.6', type: 'game', category: 'game', color: '#E984AE',
     description: '游戏目录、版本资源与直链和网盘渠道', homepage: BASE, language: 'chinese',
     domains: ['galgamex.net'],
     imageHeaders: {Referer: BASE + '/'},
@@ -390,7 +390,9 @@
           const cover = image && Park.url.parse(image, BASE, ['galgamex.net', 'img.galgamex.win']);
           return item({uniqueId: row.id, name: row.title, [portrait ? 'coverImage' : 'headerImage']: cover?.href,
             ratingStats: {averageRating: row.averageRating}, viewCount: row.viewCount, _count: {favorites: row.favoriteCount},
-            resourceUpdatedAt: row.resourceUpdatedAt, isNsfw: row.isNsfw});
+            // Newest follows release date. A later resource edit does not
+            // change a game's position in the release-date listing.
+            listingDate: values.sort === 'newest' ? row.releaseDate : row.resourceUpdatedAt, isNsfw: row.isNsfw});
         });
         return {items: items.filter(game => this.config.nsfw || !game.isNsfw), page, total: data.total, hasNext: offset + items.length < data.total};
       }

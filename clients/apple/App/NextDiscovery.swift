@@ -220,6 +220,9 @@ private enum DiscoveryRow: Identifiable {
                 LazyVStack(alignment: .leading, spacing: 0) {
                     shortcuts()
                     filters.padding(.horizontal, ParkGap.page).padding(.vertical, 10)
+                    if !incognito && catalog != nil {
+                        DiscoverySourceUpdates(session: session, library: library, revision: reload, tr: tr)
+                    }
                     if !savingMode.showsHomeFeeds {
                         Text(tr(savingMode.searchOnlySources ?
                             "主页和域页仅显示站点入口；站点页不自动加载作品，只响应搜索" :
@@ -256,6 +259,7 @@ private enum DiscoveryRow: Identifiable {
         .onReceive(NotificationCenter.default.publisher(for: .parkSiteOrderChanged)) { _ in reload &+= 1 }
         .onReceive(NotificationCenter.default.publisher(for: .parkHomeSiteVisibilityChanged)) { event in
             if let site = event.object as? String { HomePreviewCache.clear(site: site) }
+            else if let keys = event.object as? [String] { keys.forEach { HomePreviewCache.clear(site: $0) } }
             else { HomePreviewCache.clearAll() }
             visibility &+= 1
             refresh()
@@ -450,6 +454,88 @@ private enum DiscoveryRow: Identifiable {
     }
 }
 
+/// Existing installations keep their scripts until the user reviews an update.
+/// Do not check remote repositories or load individual scripts on first paint.
+@MainActor private struct DiscoverySourceUpdates: View {
+    let session: ProgressSession
+    let library: SourceLibrary
+    let revision: Int
+    let tr: (String) -> String
+    @State private var keys: [String] = []
+    @State private var reviews: [ProgressSession.SiteReview] = []
+    @State private var reviewing = false
+    @State private var busy = false
+    @State private var failed = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if !keys.isEmpty {
+                Button {
+                    busy = true
+                    failed = false
+                    Task { await prepare() }
+                } label: {
+                    HStack {
+                        Label(tr("内置站点") + " · " + tr("更新") + " (\(keys.count))",
+                              systemImage: "arrow.down.circle")
+                        Spacer()
+                        if busy { ProgressView() }
+                        else { Image(systemName: "chevron.right").font(.caption) }
+                    }.frame(minHeight: 44).contentShape(Rectangle())
+                }
+                .parkSecondary().disabled(busy)
+                .accessibilityIdentifier("discovery-bundled-updates")
+                if failed { Text(tr("部分站点更新失败")).font(.footnote).foregroundStyle(.secondary) }
+            }
+        }
+        .padding(.horizontal, ParkGap.page)
+        .task(id: revision) {
+            guard !busy, let available = try? await session.bundledUpdateKeys(library),
+                  !Task.isCancelled else { return }
+            keys = available
+        }
+        .alert(tr("内置站点"), isPresented: $reviewing) {
+            Button(tr("取消"), role: .cancel) { reviews = [] }
+            Button(tr("更新全部")) {
+                busy = true
+                Task { await install() }
+            }.accessibilityIdentifier("discovery-confirm-updates")
+        } message: {
+            Text(reviews.map { $0.name + " " + $0.version + " · " + $0.domains.joined(separator: ", ") }
+                .joined(separator: "\n"))
+        }
+    }
+
+    private func prepare() async {
+        defer { busy = false }
+        var available = [ProgressSession.SiteReview]()
+        for key in keys {
+            do {
+                if let review = try await session.bundledSiteUpdate(library, key: key, builtinOnly: true) {
+                    available.append(review)
+                }
+            } catch { failed = true }
+        }
+        reviews = available
+        if !available.isEmpty { reviewing = true }
+        else if !failed { keys = [] }
+    }
+
+    private func install() async {
+        var changed = [String]()
+        for review in reviews {
+            do {
+                try await session.installSite(library, review: review)
+                keys.removeAll { $0 == review.id }
+                changed.append(review.id)
+            } catch { failed = true }
+        }
+        reviews = []
+        busy = false
+        if !changed.isEmpty { NotificationCenter.default.post(name: .parkHomeSiteVisibilityChanged, object: changed) }
+    }
+}
+
 /// Automatic previews leave network and runtime capacity available for explicit
 /// navigation. A cancelled row releases its slot only when its request returns.
 private actor PreviewReads {
@@ -542,7 +628,7 @@ private actor PreviewReads {
     }
 
     private var key: Request {
-        Request(source: ["latest-v1", site.key, site.entryFeed?.key ?? "", locale].joined(separator: "|"),
+        Request(source: ["latest-v2", site.key, site.entryFeed?.previewIdentity ?? "", locale].joined(separator: "|"),
                 revision: revision, visibility: visibility, request: request, incognito: incognito)
     }
 
