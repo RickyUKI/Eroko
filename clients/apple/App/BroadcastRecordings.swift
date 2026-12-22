@@ -136,7 +136,13 @@ private struct RecordingCatalog {
   let session: ProgressSession
   let tr: (String) -> String
   let back: () -> Void
-  var openLive: (() -> Void)? = nil
+  var liveLocale: String?
+  var incognito = false
+  @State private var liveSites = false
+  private var openLive: (() -> Void)? {
+    guard liveLocale != nil else { return nil }
+    return { liveSites = true }
+  }
   @EnvironmentObject private var recorder: BroadcastRecorder
   @Environment(\.sizeCategory) private var textSize: ContentSizeCategory
   @State private var catalog: RecordingCatalog?
@@ -162,13 +168,10 @@ private struct RecordingCatalog {
 
   private var busy: Bool { saving != nil || deleting != nil || staged != nil }
 
+  private func closeRecording() { selection = nil; liveSites = false }
+
   var body: some View {
-    if let selection {
-      let row = selection.recording
-      MovieReader(key: ChapterKey(source: row.source, workId: row.work, chapterId: "_"),
-        title: row.title, incognito: true, showBack: true, tr: tr, back: { self.selection = nil },
-        recording: selection)
-    } else {
+    ParkPush(isPresented: selection != nil || liveSites, back: closeRecording) {
       VStack(spacing: 0) {
         ParkTitleBar(backTitle: tr("返回"), title: tr("录制分卷"), back: back)
         if let notice {
@@ -209,8 +212,8 @@ private struct RecordingCatalog {
       }
       .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
       .nextCanvas()
-      .task(id: [retry, recorder.revision, phase == .active ? 1 : 0]) {
-        if phase == .active { await reload() }
+      .task(id: [retry, recorder.revision, phase == .active && selection == nil && !liveSites ? 1 : 0]) {
+        if phase == .active && selection == nil && !liveSites { await reload() }
       }
       .task(id: saving.map { [$0.recording.id, String($0.number)] }) {
         if let saving { await prepare(saving) }
@@ -237,6 +240,16 @@ private struct RecordingCatalog {
           }.padding()
           #endif
         }
+      }
+    } destination: {
+      if let selection {
+        let row = selection.recording
+        MovieReader(key: ChapterKey(source: row.source, workId: row.work, chapterId: "_"),
+          title: row.title, incognito: true, showBack: true, tr: tr, back: closeRecording,
+          recording: selection)
+      } else if liveSites, let liveLocale {
+        SourceDirectory(session: session, locale: liveLocale, incognito: incognito,
+                        tr: tr, liveOnly: true, close: closeRecording)
       }
     }
   }

@@ -8,7 +8,6 @@ import SwiftUI
     @ScaledMetric(relativeTo: .body) private var columnWidth: CGFloat = 152
     @Environment(\.sizeCategory) private var textSize
     @Environment(\.colorScheme) private var scheme
-    private var step: Int { confirmingAge ? 1 : (choosingInterests ? 3 : 2) }
     private var allSelected: Bool { categories.count == appleCategoryOptions.count }
 
     init(access: LibraryAccess, confirmingAge: Bool = false) {
@@ -88,14 +87,15 @@ import SwiftUI
         }
     }
 
-    private var stepHeader: some View {
+    private func stepHeader(_ choosingInterests: Bool) -> some View {
+        let step = confirmingAge ? 1 : (choosingInterests ? 3 : 2)
         let progress = access.tr("第 {value0} 步，共 {value1} 步")
             .replacingOccurrences(of: "{value0}", with: String(step))
             .replacingOccurrences(of: "{value1}", with: "3")
         return VStack(spacing: 12) {
             HStack(spacing: 12) {
                 if choosingInterests {
-                    ParkBack(access.tr("返回")) { choosingInterests = false }
+                    ParkBack(access.tr("返回")) { self.choosingInterests = false }
                 } else {
                     Text(progress).font(.subheadline.weight(.medium)).foregroundStyle(NextTheme.muted(scheme))
                 }
@@ -150,7 +150,7 @@ import SwiftUI
         }.frame(minHeight: 190).clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
     }
 
-    private func content(width: CGFloat) -> some View {
+    private func content(width: CGFloat, choosingInterests: Bool) -> some View {
         VStack(alignment: .leading, spacing: 22) {
             if choosingInterests {
                 Text(access.tr("感兴趣的分类")).font(.largeTitle.bold())
@@ -179,11 +179,11 @@ import SwiftUI
     }
 
     @ViewBuilder
-    private var primary: some View {
+    private func primary(_ choosingInterests: Bool) -> some View {
         let button = Button {
             if confirmingAge { Task { await access.load(confirmAge: true) } }
             else if choosingInterests { complete(allSelected ? [] : categories) }
-            else { choosingInterests = true }
+            else { self.choosingInterests = true }
         } label: {
             Text(access.tr(confirmingAge ? "我已成年，继续" : (choosingInterests ? "完成设置" : "下一步")))
                 .multilineTextAlignment(.center)
@@ -204,15 +204,15 @@ import SwiftUI
         #endif
     }
 
-    private var footer: some View {
+    private func footer(_ choosingInterests: Bool) -> some View {
         VStack(spacing: 8) {
             if access.failed { Text(access.tr("保存失败，请重试")).foregroundColor(.red) }
-            primary
+            primary(choosingInterests)
         }
         .frame(maxWidth: 620).padding(.horizontal, 20).padding(.vertical, 12)
     }
 
-    var body: some View {
+    private func page(choosingInterests: Bool) -> some View {
         GeometryReader { geometry in
             let compact = geometry.size.height < 460 || textSize.isAccessibilityCategory
             if geometry.size.width >= 720 && geometry.size.height >= 640 {
@@ -220,9 +220,9 @@ import SwiftUI
                 // can still scroll the whole surface at large text sizes.
                 ScrollView {
                     VStack(spacing: 0) {
-                        stepHeader
-                        content(width: min(660, geometry.size.width - 72))
-                        footer
+                        stepHeader(choosingInterests)
+                        content(width: min(660, geometry.size.width - 72), choosingInterests: choosingInterests)
+                        footer(choosingInterests)
                     }
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.vertical, 22)
@@ -233,25 +233,33 @@ import SwiftUI
                     .frame(maxWidth: .infinity, minHeight: geometry.size.height)
                 }
                 .scrollBounceBehavior(.basedOnSize)
-                .id(step).accessibilityIdentifier("onboarding-content")
+                .id(choosingInterests).accessibilityIdentifier("onboarding-content")
                 .background(LinearGradient(colors: [NextTheme.tint(scheme).opacity(0.10),
                     NextTheme.surface(scheme), ParkTone.rose.opacity(0.055)], startPoint: .topLeading,
                     endPoint: .bottomTrailing).ignoresSafeArea()).nextCanvas()
             } else {
                 VStack(spacing: 0) {
-                    if !compact { stepHeader }
+                    if !compact { stepHeader(choosingInterests) }
                     ScrollView {
                         VStack(spacing: 0) {
-                            if compact { stepHeader }
-                            content(width: geometry.size.width)
-                            if compact { footer }
+                            if compact { stepHeader(choosingInterests) }
+                            content(width: geometry.size.width, choosingInterests: choosingInterests)
+                            if compact { footer(choosingInterests) }
                         }.frame(maxWidth: .infinity)
-                    }.id(step).accessibilityIdentifier("onboarding-content")
-                    if !compact { footer }
+                    }.id(choosingInterests).accessibilityIdentifier("onboarding-content")
+                    if !compact { footer(choosingInterests) }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .nextCanvas()
             }
+        }
+    }
+
+    var body: some View {
+        ParkPush(isPresented: choosingInterests, back: { choosingInterests = false }) {
+            page(choosingInterests: false)
+        } destination: {
+            page(choosingInterests: true)
         }
         .disabled(access.busy)
         .environment(\.layoutDirection, access.locale == "ar" ? .rightToLeft : .leftToRight)

@@ -59,6 +59,10 @@ public struct PluginOption: Decodable, Sendable, Identifiable {
 }
 
 
+public enum WebLoginIssue: Error {
+  case pageChanged, incompleteSession
+}
+
 public struct SiteLoginForm: Decodable, Sendable {
   public struct Field: Decodable, Identifiable, Sendable {
     public let key: String
@@ -128,6 +132,27 @@ public struct SiteLoginForm: Decodable, Sendable {
     let values = Dictionary(candidates.map { ($0.name, $0.value) }, uniquingKeysWith: { first, _ in first })
     guard accepts(values) else { throw SourceFailure.LoginRequired }
     return (scoped, values)
+  }
+
+  /// A single-page login can finish rendering before WebKit commits all of
+  /// its response cookies. Retry the local snapshot only, never the login.
+  @MainActor func readWebSubmission(at target: URL, validPage: () -> Bool,
+                                   read: () async throws -> [HTTPCookie]) async throws
+    -> (cookies: [HTTPCookie], fields: [String: String]?) {
+    for delay in [0, 120, 260, 500] {
+      if delay > 0 { try await Task.sleep(for: .milliseconds(delay)) }
+      try Task.checkCancellation()
+      guard validPage() else { throw WebLoginIssue.pageChanged }
+      let cookies = try await read()
+      try Task.checkCancellation()
+      guard validPage() else { throw WebLoginIssue.pageChanged }
+      do {
+        return try webSubmission(cookies, at: target)
+      } catch SourceFailure.LoginRequired {
+        guard let requiredCookies, !requiredCookies.isEmpty else { break }
+      }
+    }
+    throw WebLoginIssue.incompleteSession
   }
 
   public func accepts(_ values: [String: String]) -> Bool {
@@ -240,7 +265,7 @@ public struct SiteLoginWindow: Sendable {
 
   func permits(_ address: URL, subframe: Bool) -> Bool {
     guard grant.active() else { return false }
-    if subframe && address.absoluteString == "about:blank" { return true }
+    if subframe && SitePagePolicy.isInlineFrame(address) { return true }
     guard let host = SiteLoginForm.webHost(address) else { return false }
     if grant.allows(address: address.absoluteString) { return true }
     if subframe && ["challenges.cloudflare.com", "www.google.com", "www.recaptcha.net",
@@ -280,24 +305,29 @@ public struct SiteLoginWindow: Sendable {
     guard !view.isLoading, let page = view.url, canFinish(at: page),
           let host = target.host?.lowercased(), canFinish(at: target),
           !view.configuration.websiteDataStore.isPersistent else {
-      throw SourceFailure.LoginRequired
+      throw WebLoginIssue.pageChanged
     }
-    switch try await SiteWindowCookies.verificationState(in: view) {
-    case .ready: break
-    case .login where checksAccount: break
-    default: throw SourceFailure.LoginRequired
+    func validPage() -> Bool {
+      view.url == page && !view.isLoading && canFinish(at: page)
+    }
+    let store = view.configuration.websiteDataStore.httpCookieStore
+    let submission = try await form.readWebSubmission(at: target, validPage: validPage) {
+      switch try await SiteWindowCookies.verificationState(in: view) {
+      case .ready: break
+      case .login where checksAccount: break
+      case .pending: throw SourceFailure.ConfirmationRequired
+      case .unavailable: throw WebLoginIssue.pageChanged
+      case .login: throw SourceFailure.LoginRequired
+      }
+      guard validPage() else { throw WebLoginIssue.pageChanged }
+      return await withCheckedContinuation { done in
+        store.getAllCookies { done.resume(returning: $0) }
+      }
     }
     let agent = try await SiteWindowCookies.userAgent(in: view)
-    let store = view.configuration.websiteDataStore.httpCookieStore
-    let cookies: [HTTPCookie] = await withCheckedContinuation { done in
-      store.getAllCookies { done.resume(returning: $0) }
-    }
-    let submission = try form.webSubmission(cookies, at: target)
     let rows = SiteWindowCookies.headers(submission.cookies, host: host, url: target)
     try Task.checkCancellation()
-    guard view.url == page, !view.isLoading, canFinish(at: page), !rows.isEmpty else {
-      throw SourceFailure.LoginRequired
-    }
+    guard validPage(), !rows.isEmpty else { throw WebLoginIssue.pageChanged }
     // Account adapters can make authenticated requests during login. Install the
     // matching browser session before those requests, while this grant is active.
     try await session.run { _, _ in

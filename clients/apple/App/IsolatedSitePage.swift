@@ -78,6 +78,9 @@ import WebKit
     private var active = true
     private var suspended = false
     private var mainNavigation: WKNavigation?
+    #if os(iOS)
+      private var videoDocument: URL?
+    #endif
     func setSuspended(_ value: Bool, _ view: WKWebView) {
       guard active, value != suspended else { return }
       suspended = value
@@ -190,7 +193,7 @@ import WebKit
       decisionHandler: @escaping @MainActor @Sendable (WKNavigationResponsePolicy) -> Void
     ) {
       guard active else { decisionHandler(.cancel); return }
-      if !response.isForMainFrame, response.response.url?.absoluteString == "about:blank",
+      if !response.isForMainFrame, SitePagePolicy.isInlineFrame(response.response.url),
         policy.permits(response.response.url, subframe: true)
       {
         decisionHandler(.allow)
@@ -209,6 +212,12 @@ import WebKit
         && ((200..<400).contains(status) || interstitial) && response.canShowMIMEType
       if response.isForMainFrame && permit {
         verification?.response(view, status: status, challenge: challenge)
+        #if os(iOS)
+          if case .video = policy, verification == nil, !challenge,
+             response.response.mimeType?.lowercased() == "text/html" {
+            videoDocument = response.response.url
+          }
+        #endif
         if case .login = policy {
           originalNavigation?.loginDocumentReady = (200..<300).contains(status) && !challenge
         }
@@ -219,6 +228,9 @@ import WebKit
     func webView(_ view: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
       guard active else { return }
       mainNavigation = navigation
+      #if os(iOS)
+        videoDocument = nil
+      #endif
       verification?.navigating(view)
       controls?.detach(view)
       if case .login = policy {
@@ -235,6 +247,11 @@ import WebKit
       if policy.permits(view.url) {
         controls?.attach(view)
         originalNavigation?.update(view)
+        #if os(iOS)
+          if case .video = policy, let videoDocument, view.url == videoDocument {
+            WebVideoGestures.attach(to: view)
+          }
+        #endif
       }
       state(policy.permits(view.url), !policy.permits(view.url))
     }
@@ -257,3 +274,94 @@ import WebKit
     }
   }
 }
+
+#if os(iOS)
+/// Handle direct touches on an inline HTML video. No page-world scripts,
+/// subframes, message handlers, media addresses or site controls are involved.
+@MainActor private enum WebVideoGestures {
+  static func attach(to view: WKWebView) {
+    view.evaluateJavaScript(script, in: nil, in: .world(name: "app.eroko.videoGestures"), completionHandler: nil)
+  }
+
+  private static let script = #"""
+    (() => {
+      const restricted = () => document.hidden ||
+        /\/(?:cdn-cgi|login|signin|verify|challenge|captcha|auth)(?:\/|$)/i.test(location.pathname) ||
+        document.querySelector('input[type=password],#challenge-form,#challenge-stage,.cf-turnstile,iframe[src*="challenges.cloudflare.com"]');
+      if (window !== window.top || restricted() || globalThis.videoGesturesActive) return;
+      globalThis.videoGesturesActive = true;
+      let last, touch;
+      const reset = () => {
+        const t = touch;
+        touch = last = null;
+        if (!t) return;
+        t.events.abort();
+        clearTimeout(t.timer);
+        if (t.holding) {
+          if (t.video.playbackRate === 2) t.video.playbackRate = t.rate;
+          if (t.paused) t.video.pause();
+        }
+      };
+      const seek = (video, seconds) => {
+        const now = video.currentTime;
+        for (let i = 0; i < video.seekable.length; i++) {
+          const lo = video.seekable.start(i), hi = video.seekable.end(i);
+          if (lo <= now && now <= hi) {
+            video.currentTime = Math.max(lo, Math.min(now + seconds, hi));
+            break;
+          }
+        }
+      };
+      document.addEventListener('touchstart', e => {
+        if (!e.isTrusted) return;
+        if (touch) reset();
+        const video = e.target;
+        if (!(video instanceof HTMLVideoElement) || e.touches.length !== 1 ||
+            e.defaultPrevented || !video.readyState || restricted()) { last = null; return; }
+        const box = video.getBoundingClientRect();
+        const {clientX: x, clientY: y} = e.touches[0];
+        // Leave progress, volume, fullscreen controls and small thumbnails alone.
+        if (box.width < 150 || box.height < 90 || y < box.top + 32 || y > box.bottom - 44) {
+          last = null; return;
+        }
+        const time = performance.now(), third = Math.floor(3 * (x - box.left) / box.width);
+        const near = p => Math.hypot(p.clientX - x, p.clientY - y) <= 14;
+        const t = touch = { video, x, y, third, time, paused: video.paused,
+                            events: new AbortController() };
+        const options = {signal: t.events.signal};
+        t.timer = setTimeout(() => {
+          if (touch !== t || !video.isConnected || video.ended || restricted() ||
+              !Number.isFinite(video.duration)) return;
+          t.holding = true;
+          t.rate = video.playbackRate;
+          video.playbackRate = 2;
+          if (video.paused) video.play().catch(() => { if (touch === t) reset(); });
+        }, 400);
+        video.addEventListener('touchmove', ev => {
+          if (ev.touches.length !== 1 || !near(ev.touches[0])) reset();
+        }, {...options, passive:true});
+        video.addEventListener('touchcancel', reset, options);
+        video.addEventListener('emptied', reset, options);
+        video.addEventListener('touchend', ev => {
+          const previous = last;
+          reset();
+          if (!ev.isTrusted || ev.defaultPrevented || !video.isConnected || restricted()) return;
+          if (t.holding) { if (ev.cancelable) ev.preventDefault(); return; }
+          if (!near(ev.changedTouches[0]) || performance.now() - time > 300) return;
+          if (!previous || previous.video !== video || previous.third !== third ||
+              time - previous.time > 350 || Math.hypot(x - previous.x, y - previous.y) > 35) {
+            last = t; return;
+          }
+          if (ev.cancelable) ev.preventDefault();
+          if (third !== 1) seek(video, third === 0 ? -10 : 10);
+          else if (previous.paused) video.play().catch(() => {});
+          else video.pause();
+        }, {...options, passive:false});
+      }, {passive:true});
+      document.addEventListener('visibilitychange', reset);
+      window.addEventListener('pagehide', reset);
+      window.addEventListener('blur', reset);
+    })();
+    """#
+}
+#endif

@@ -44,6 +44,7 @@ import SwiftUI
     }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
     .nextCanvas()
     .task(id: attempt) {
+      guard active == nil || error != nil else { return }
       do {
         guard let library = InstalledSources.library else { throw SiteReadError.malformed }
         let sites = try await session.installedSites(library)
@@ -85,13 +86,11 @@ import SwiftUI
           }
         }.contentShape(Rectangle())
       }.buttonStyle(.plain).disabled(boards.count < 2).accessibilityIdentifier("chart-board")
-      ScrollView(.horizontal, showsIndicators: false) {
-        HStack(spacing: 8) {
-          choice(active.category, charts.map(\.category), categoryName) { select(settings.board(in: charts, category: $0)) }
-          choice(active.section, rows.map(\.section), sectionName) { select(settings.board(in: charts, category: active.category, section: $0)) }
-          choice(active.kind, group.map(\.kind), kindName) { select(settings.board(in: charts, category: active.category, section: active.section, kind: $0)) }
-        }.fixedSize()
-      }.fixedSize(horizontal: false, vertical: true)
+      ParkFlowLayout(spacing: 8, lineSpacing: 4) {
+        choice(active.category, charts.map(\.category), categoryName) { select(settings.board(in: charts, category: $0)) }
+        choice(active.section, rows.map(\.section), sectionName) { select(settings.board(in: charts, category: active.category, section: $0)) }
+        choice(active.kind, group.map(\.kind), kindName) { select(settings.board(in: charts, category: active.category, section: active.section, kind: $0)) }
+      }
       if !active.metric.isEmpty {
         Label(active.metric, systemImage: "chart.bar.fill").font(.footnote).foregroundStyle(.secondary)
           .fixedSize(horizontal: false, vertical: true)
@@ -200,14 +199,13 @@ private struct RankingFeed {
   @State private var error: String?
   @State private var revision = 0
   @State private var replacing=false
-  @State private var expanded=Set<String>()
   @State private var revealBlocked=false
   @State private var confirmReveal=false
   @State private var original: URL?
   @State private var failedExternal:URL?
   @State private var search: String?
   @State private var work: (id: String, preview: SiteWork?)?
-  @State private var info: SiteWork?
+  @State private var info: RankingFeed.Entry?
   @State private var filters = false
   @State private var configuring = false
   @State private var committing = false
@@ -217,62 +215,21 @@ private struct RankingFeed {
       !filters && !configuring && !confirmReveal
   }
 
+  private func closeResult() {
+    search = nil
+    work = nil
+  }
+
   var body: some View {
-    Group {
+    ParkPush(isPresented: search != nil || work != nil, back: closeResult) {
+      board
+    } destination: {
       if let search {
-        AggregateSearchPage(session: session, locale: locale, incognito: incognito, tr: tr, back: { self.search = nil },
+        AggregateSearchPage(session: session, locale: locale, incognito: incognito, tr: tr, back: closeResult,
                             initialKeyword: search, category: chart.category, preferred: settings.searchSources?[chart.category])
       } else if let work {
         SiteDetails(session: session, library: library, site: chart.site, workId: work.id, preview: work.preview,
-                    locale: locale, incognito: incognito, tr: tr) { self.work = nil }
-      } else {
-        VStack(spacing: 0) {
-          HStack(spacing: 8) {
-            ParkBack(tr("返回"), action: back)
-            Text(tr("排行榜")).font(.headline).accessibilityAddTraits(.isHeader)
-            Spacer(minLength: 0)
-            if let definitions, !definitions.isEmpty {
-              Button { filters = true } label: { ParkControlIcon(symbol: "line.3.horizontal.decrease") }
-                .parkRoundButton().accessibilityLabel(tr("筛选"))
-            }
-            Button { replacing = true; revision += 1 } label: { ParkControlIcon(symbol: "arrow.clockwise") }
-              .parkRoundButton().disabled(loading || committing).accessibilityLabel(tr("刷新"))
-              .accessibilityIdentifier("chart-refresh-current")
-            Menu {
-              Button { configuring = true } label: { Label(tr("排行榜配置"), systemImage: "gearshape") }
-                .accessibilityIdentifier("chart-settings")
-              Button {
-                if revealBlocked { setReveal(false) } else { confirmReveal = true }
-              } label: {
-                Label(tr(revealBlocked ? "隐藏已屏蔽内容" : "显示已屏蔽内容"), systemImage: revealBlocked ? "eye.slash" : "eye")
-              }.disabled(committing).accessibilityIdentifier("chart-reveal-this-board")
-            } label: { ParkControlIcon(symbol: "ellipsis") }
-              .parkRoundButton().accessibilityLabel(tr("更多")).accessibilityIdentifier("chart-more")
-          }.parkHeader()
-          ScrollView {
-            LazyVStack(spacing: 12) {
-              selectors()
-              BundledSiteUpdateButton(session: session, library: library, key: chart.site.key, tr: tr) {
-                reloadCatalog()
-              }
-              if !feed.entries.isEmpty {
-                ErokoHeading(title: kindName, icon: "chart.bar", count: feed.entries.count)
-              }
-              ForEach(feed.entries) { item in
-                entry(item.item, position: item.position)
-              }
-              if let error {
-                ParkEmptyState(icon: "exclamationmark.triangle", title: tr(error), actionTitle: tr("重试"), action: { revision += 1 })
-              } else if loading {
-                ProgressView(tr("加载中…")).frame(maxWidth: .infinity, minHeight: 120)
-              } else if feed.more {
-                Button { revision += 1 } label: {
-                  Label(tr("加载更多"), systemImage: "plus.circle").frame(maxWidth: .infinity)
-                }.parkSecondary().controlSize(.large)
-              } else if feed.entries.isEmpty { ParkEmptyState(icon: "chart.bar.fill", title: tr("暂无内容")) }
-            }.erokoColumn()
-          }.parkScroll()
-        }
+                    locale: locale, incognito: incognito, tr: tr, close: closeResult)
       }
     }.task(id: showsBoard ? revision : nil) {
       guard showsBoard, completedRevision != revision else { return }
@@ -305,7 +262,6 @@ private struct RankingFeed {
         try Task.checkCancellation()
         guard ticket == revision else { return }
         feed.receive(result, replacing: reset)
-        expanded.formIntersection(feed.entries.map(\.id))
         replacing = false
       } catch { if !Task.isCancelled, ticket == revision { self.error = siteMessage(error) } }
     }.siteConfirmation(prompt, tr: tr)
@@ -313,9 +269,10 @@ private struct RankingFeed {
       Button(tr("取消"),role:.cancel){};Button(tr("继续")){setReveal(true)}
     }
     .sheet(item: $info) { item in
-      ChartInformation(session: session, library: library, chart: chart, row: item, sites: candidates,
+      ChartInformation(session: session, library: library, chart: chart, row: item.item, rank: item.item.rankingPosition ?? item.position + 1, sites: candidates,
                        preferred: settings.detailSources?[chart.category], locale: locale,
                        incognito: incognito, tr: tr) { info = nil }
+        .parkModalRoot()
     }
     .sheet(isPresented: Binding(get: { original != nil }, set: { if !$0 { original = nil } })) {
       if let original {
@@ -361,6 +318,56 @@ private struct RankingFeed {
     }
   }
 
+  private var board: some View {
+    VStack(spacing: 0) {
+      HStack(spacing: 8) {
+        ParkBack(tr("返回"), action: back)
+        Text(tr("排行榜")).font(.headline).accessibilityAddTraits(.isHeader)
+        Spacer(minLength: 0)
+        if let definitions, !definitions.isEmpty {
+          Button { filters = true } label: { ParkControlIcon(symbol: "line.3.horizontal.decrease") }
+            .parkRoundButton().accessibilityLabel(tr("筛选"))
+        }
+        Button { replacing = true; revision += 1 } label: { ParkControlIcon(symbol: "arrow.clockwise") }
+          .parkRoundButton().disabled(loading || committing).accessibilityLabel(tr("刷新"))
+          .accessibilityIdentifier("chart-refresh-current")
+        Menu {
+          Button { configuring = true } label: { Label(tr("排行榜配置"), systemImage: "gearshape") }
+            .accessibilityIdentifier("chart-settings")
+          Button {
+            if revealBlocked { setReveal(false) } else { confirmReveal = true }
+          } label: {
+            Label(tr(revealBlocked ? "隐藏已屏蔽内容" : "显示已屏蔽内容"), systemImage: revealBlocked ? "eye.slash" : "eye")
+          }.disabled(committing).accessibilityIdentifier("chart-reveal-this-board")
+        } label: { ParkControlIcon(symbol: "ellipsis") }
+          .parkRoundButton().accessibilityLabel(tr("更多")).accessibilityIdentifier("chart-more")
+      }.parkHeader()
+      ScrollView {
+        LazyVStack(spacing: 12) {
+          selectors()
+          BundledSiteUpdateButton(session: session, library: library, key: chart.site.key, tr: tr) {
+            reloadCatalog()
+          }
+          if !feed.entries.isEmpty {
+            ErokoHeading(title: kindName, icon: "chart.bar", count: feed.entries.count)
+          }
+          ForEach(feed.entries) { item in
+            entry(item)
+          }
+          if let error {
+            ParkEmptyState(icon: "exclamationmark.triangle", title: tr(error), actionTitle: tr("重试"), action: { revision += 1 })
+          } else if loading {
+            ProgressView(tr("加载中…")).frame(maxWidth: .infinity, minHeight: 120)
+          } else if feed.more {
+            Button { revision += 1 } label: {
+              Label(tr("加载更多"), systemImage: "plus.circle").frame(maxWidth: .infinity)
+            }.parkSecondary().controlSize(.large)
+          } else if feed.entries.isEmpty { ParkEmptyState(icon: "chart.bar.fill", title: tr("暂无内容")) }
+        }.erokoColumn()
+      }.parkScroll()
+    }
+  }
+
   private func settingLabel(_ text: String, icon: String) -> some View {
     HStack(spacing: 12) {
       ParkGlyph(name: icon, tint: icon == "magnifyingglass" ? ParkTone.ocean : ParkTone.tangerine)
@@ -370,82 +377,78 @@ private struct RankingFeed {
     }.frame(minHeight: 48)
   }
 
-  private func entry(_ row: SiteWork, position: Int) -> some View {
-    let rank = row.rankingPosition ?? position + 1
-    let tint: Color = rank == 1 ? Color(parkRGB: 0xB56500) : rank == 2 ? ParkTone.slate : rank == 3 ? Color(parkRGB: 0xB24920) : .secondary
-    let open = expanded.contains(row.id)
-    return VStack(alignment: .leading, spacing: 10) {
-      Button {
-        if open { expanded.remove(row.id) } else { expanded.insert(row.id) }
-      } label: {
-        HStack(alignment: .top, spacing: 12) {
-          VStack(spacing: 2) {
-            if (1...3).contains(rank) { Image(systemName: "trophy.fill").font(.caption) }
-            Text(String(rank)).font(.system(.headline, design: .rounded).bold().monospacedDigit())
-              .lineLimit(1).minimumScaleFactor(0.6)
-          }.frame(width: 42).padding(.vertical, 6)
-            .foregroundStyle((1...3).contains(rank) ? Color.white : Color.secondary)
-            .background((1...3).contains(rank) ? tint : Color.secondary.opacity(0.1), in: RoundedRectangle(cornerRadius: 13))
-            .accessibilityLabel(tr("第 {rank} 名").replacingOccurrences(of: "{rank}", with: String(rank)))
-          VStack(alignment: .leading, spacing: 5) {
-            Text(row.title).font(.headline).lineLimit(open ? nil : 2)
-            if let s = row.subtitle, !s.isEmpty { Text(s).font(.subheadline).foregroundStyle(.secondary).lineLimit(open ? nil : 2) }
-            if let n = row.rankingWorkCount {
-              Text(tr("作品数：{count}").replacingOccurrences(of: "{count}", with: String(n))).font(.footnote).foregroundStyle(.secondary)
-            }
-          }.frame(maxWidth: .infinity, alignment: .leading)
-          Image(systemName: open ? "chevron.up" : "chevron.down").font(.caption.bold()).foregroundStyle(.secondary).padding(.top, 6)
-        }.frame(minHeight: 44).multilineTextAlignment(.leading).contentShape(Rectangle())
-      }.buttonStyle(.plain).accessibilityValue(tr(open ? "收起" : "展开"))
-        .accessibilityIdentifier("chart-entry-" + String(position))
-      if open, let text = row.description, !text.isEmpty {
-        Text(verbatim: text).font(.callout).lineSpacing(4).textSelection(.enabled).foregroundStyle(.secondary)
+  /// The cover and title share the primary action. Secondary actions have
+  /// independent hit targets and never change the height of the card.
+  private struct RowAction: Identifiable {
+    let id: String
+    let title: String
+    let symbol: String
+    let run: () -> Void
+  }
+
+  private func actions(for item: RankingFeed.Entry) -> [RowAction] {
+    let row = item.item
+    var actions: [RowAction] = []
+    if chart.kind == "work", !candidates.isEmpty {
+      actions.append(RowAction(id: "chart-detail", title: tr("详情"), symbol: "doc.text") { info = item })
+    }
+    if let own = chart.workID(for: row) {
+      // Keep the direct original work available if another detail provider is selected.
+      if actions.isEmpty || settings.detailSources?[chart.category].map({ $0 != chart.site.key }) == true {
+        actions.append(RowAction(id: "chart-open", title: tr("打开"), symbol: "arrow.right.circle") {
+          work = (own, row.isListingPost && own == row.id ? row : nil)
+        })
       }
-      if open || chart.kind == "work" {
-        Divider()
-        ParkFlowLayout(spacing: 9, lineSpacing: 10) {
-          if let own = chart.workID(for: row) {
-            action("打开", symbol: "arrow.right.circle.fill", primary: true) { work = (own, row.isListingPost && own == row.id ? row : nil) }
-          } else if chart.kind != "seller" {
-            action("搜索", symbol: "magnifyingglass", primary: true) { search = row.rankingKeyword }
-          }
-          if chart.kind == "work" && !candidates.isEmpty {
-            action("详情", symbol: "doc.text") { info = row }.accessibilityIdentifier("chart-detail")
-          }
-          if let url = row.rankingLink {
-            if chart.owns(url) {
-              action("打开原站", symbol: "globe") { original = url }.accessibilityIdentifier("chart-original")
-            } else {
-              action("在浏览器中打开", symbol: "safari") {
-                failedExternal = nil
-                openURL(url) { ok in if !ok { failedExternal = url } }
-              }
+    } else if chart.kind != "seller" {
+      actions.append(RowAction(id: "chart-search", title: tr("搜索"), symbol: "magnifyingglass") {
+        search = row.rankingKeyword
+      })
+    }
+    if let url = row.rankingLink {
+      let embedded = chart.owns(url)
+      actions.append(RowAction(id: "chart-original", title: tr(embedded ? "打开原站" : "在浏览器中打开"),
+                               symbol: embedded ? "globe" : "safari") {
+        if embedded { original = url }
+        else {
+          failedExternal = nil
+          openURL(url) { ok in if !ok { failedExternal = url } }
+        }
+      })
+    }
+    return actions
+  }
+
+  private func entry(_ item: RankingFeed.Entry) -> some View {
+    let actions = actions(for: item)
+    let summary = ChartRowSummary(session: session, chart: chart, row: item.item,
+                                  rank: item.item.rankingPosition ?? item.position + 1, tr: tr)
+    return VStack(alignment: .leading, spacing: 8) {
+      HStack(spacing: 4) {
+        if let primary = actions.first {
+          Button(action: primary.run) { summary }
+            .buttonStyle(.plain).accessibilityHint(primary.title)
+            .accessibilityIdentifier("chart-entry-" + String(item.position))
+        } else { summary }
+        if actions.count > 1 {
+          VStack(spacing: 2) {
+            ForEach(actions.dropFirst()) { action in
+              Button(action: action.run) {
+                Image(systemName: action.symbol).font(.body.weight(.medium))
+                  .frame(width: 44, height: 44).contentShape(Rectangle())
+              }.buttonStyle(.plain).foregroundStyle(NextTheme.tint(scheme))
+                .accessibilityLabel(action.title).accessibilityIdentifier(action.id)
             }
           }
         }
-        if let failedExternal, failedExternal == row.rankingLink { Text(tr("无法打开原站，请稍后重试")).foregroundStyle(.secondary) }
       }
-    }.erokoPanel()
-      .overlay {
-        if open { RoundedRectangle(cornerRadius: 20).strokeBorder(NextTheme.tint(scheme).opacity(0.32), lineWidth: 1) }
+      if let failedExternal, failedExternal == item.item.rankingLink {
+        Text(tr("无法打开原站，请稍后重试")).font(.callout).foregroundStyle(.secondary)
       }
-  }
-
-  private func action(_ title: String, symbol: String, primary: Bool = false, run: @escaping () -> Void) -> some View {
-    Group {
-      if primary {
-        Button(action: run) { Label(tr(title), systemImage: symbol) }
-          .parkPrimary().tint(NextTheme.accent)
-      } else {
-        Button(action: run) { ErokoCommand(title: tr(title), icon: symbol).padding(.horizontal, 4) }
-          .buttonStyle(.plain)
-      }
-    }
+    }.erokoPanel(12)
   }
 
   private func resetFeed() {
     feed = RankingFeed()
-    expanded.removeAll()
     replacing = true
     revision += 1
   }
@@ -469,6 +472,84 @@ private struct RankingFeed {
         configuring = false
       } catch { self.error = "保存失败，请重试" }
     }
+  }
+}
+
+@MainActor private struct ChartRowSummary: View {
+  let session: ProgressSession
+  let chart: SiteChart
+  let row: SiteWork
+  let rank: Int
+  let tr: (String) -> String
+  @Environment(\.dynamicTypeSize) private var typeSize
+  @Environment(\.colorScheme) private var scheme
+
+  private var aspect: CGFloat {
+    if chart.kind == "actress" || chart.kind == "seller" { return 1 }
+    if let ratio = row.coverAspect { return ParkAspect.clamped(ratio) }
+    if chart.category == "jav" { return 1.12 }
+    return ParkAspect.itemAspect(for: row, mediaType: chart.site.mediaType, category: chart.category)
+  }
+
+  private var tint: Color {
+    switch rank {
+    case 1: Color(parkRGB: 0xAC5D05)
+    case 2: ParkTone.slate
+    case 3: Color(parkRGB: 0xA54A26)
+    default: NextTheme.tint(scheme)
+    }
+  }
+
+  var body: some View {
+    let stacked = typeSize.isAccessibilitySize
+    let layout = stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 10))
+                         : AnyLayout(HStackLayout(alignment: .center, spacing: 12))
+    layout {
+      if let cover = row.cover?.trimmingCharacters(in: .whitespacesAndNewlines), !cover.isEmpty {
+        ParkCoverImage(session: session, source: chart.site.key, address: cover, aspect: aspect,
+                       placeholder: "photo", coverBlurred: row.coverBlurred == true, maxDecodeSize: 540,
+                       cornerRadius: 13)
+          .containerRelativeFrame(.horizontal) { width, _ in
+            if stacked { return min(240, width * 0.55) }
+            return min(136, max(72, 104 * aspect), width * 0.30)
+          }
+      }
+      VStack(alignment: .leading, spacing: 6) {
+        HStack(spacing: 7) {
+          HStack(spacing: 4) {
+            if (1...3).contains(rank) { Image(systemName: "trophy.fill").font(.caption2) }
+            Text(String(rank)).font(.system(.subheadline, design: .rounded, weight: .bold)).monospacedDigit()
+          }.padding(.horizontal, 8).padding(.vertical, 4)
+            .foregroundStyle(rank <= 3 ? Color.white : tint)
+            .background(rank <= 3 ? tint : tint.opacity(0.12), in: Capsule())
+            .accessibilityLabel(tr("第 {rank} 名").replacingOccurrences(of: "{rank}", with: String(rank)))
+            .fixedSize()
+          if chart.kind == "work", row.rankingKeyword != row.title, row.rankingKeyword != row.subtitle,
+             row.rankingKeyword.count <= 20, !stacked {
+            ViewThatFits(in: .horizontal) {
+              Text(verbatim: row.rankingKeyword).font(.caption.monospaced().weight(.medium))
+                .foregroundStyle(.secondary).fixedSize()
+              Color.clear.frame(width: 0, height: 0)
+            }
+          }
+        }
+        Text(verbatim: row.title).font(.headline).lineLimit(stacked ? nil : 3)
+          .fixedSize(horizontal: false, vertical: true)
+        if let subtitle = row.subtitle, !subtitle.isEmpty, subtitle != row.title {
+          Text(verbatim: subtitle).font(.subheadline).foregroundStyle(.secondary).lineLimit(stacked ? nil : 2)
+        }
+        if let count = row.rankingWorkCount {
+          Text(tr("作品数：{count}").replacingOccurrences(of: "{count}", with: String(count)))
+            .font(.footnote).foregroundStyle(.secondary)
+        }
+        if let text = row.description, !text.isEmpty, text != row.subtitle, text != row.title {
+          Text(verbatim: text).font(.footnote).foregroundStyle(.secondary).lineLimit(stacked ? nil : 2)
+        }
+      }.frame(maxWidth: .infinity, alignment: .leading)
+    }
+    .frame(maxWidth: .infinity, minHeight: 56, alignment: .leading)
+    .multilineTextAlignment(.leading).contentShape(Rectangle())
+    .accessibilityElement(children: .combine)
   }
 }
 
@@ -554,6 +635,7 @@ private struct RankingFeed {
         Spacer()
         Button { dismiss() } label: { ParkControlIcon(symbol: "xmark") }
           .parkRoundButton().accessibilityLabel(tr("取消")).accessibilityIdentifier("filter-close")
+          .parkEdgeBack { dismiss() }
       }.parkHeader()
       List {
         if allowsDates {
@@ -691,6 +773,7 @@ private struct RankingFeed {
   let library: SourceLibrary
   let chart: SiteChart
   let row: SiteWork
+  let rank: Int
   let sites: [InstalledSite]
   let preferred: String?
   let locale: String
@@ -752,10 +835,18 @@ private struct RankingFeed {
             LazyVStack(alignment: .leading, spacing: 14) {
               if let detail, let site {
                 ReferenceContent(session: session, library: library, site: site, item: detail, domain: chart.category,
-                                 locale: locale, incognito: incognito, tr: tr, board: chart.label, rank: row.rankingPosition)
+                                 locale: locale, incognito: incognito, tr: tr, board: chart.label, rank: rank,
+                                 listing: site.key == chart.site.key && detail.id == row.id ? row : nil)
                   .id([site.key, detail.id])
               } else {
-                ReferenceHeading(title: row.title, subtitle: row.subtitle, board: chart.label, rank: row.rankingPosition, tr: tr)
+                HStack(spacing: 12) {
+                  if let cover = row.cover, !cover.isEmpty {
+                    ParkCoverImage(session: session, source: chart.site.key, address: cover, aspect: 1.4,
+                                   placeholder: "photo", coverBlurred: row.coverBlurred == true, maxDecodeSize: 360)
+                      .frame(width: 104)
+                  }
+                  ReferenceHeading(title: row.title, subtitle: row.subtitle, board: chart.label, rank: rank, tr: tr)
+                }.erokoPanel()
                 if let error {
                   ParkEmptyState(icon: "wifi.exclamationmark", title: tr(error), actionTitle: tr("重试"), action: { attempt += 1 })
                 } else if loading {
@@ -765,7 +856,7 @@ private struct RankingFeed {
                 } else {
                   ErokoHeading(title: tr("选择作品"), icon: "text.magnifyingglass", count: works.count + references.count)
                   ForEach(references) { item in
-                    match(item.title, subtitle: item.code, cover: nil) {
+                    match(item.title, subtitle: item.code, cover: item.cover?.absoluteString ?? item.previews.first?.thumbnail.absoluteString) {
                       automatic = false
                       selectedID = item.id
                       attempt += 1
@@ -871,6 +962,9 @@ private struct RankingFeed {
         }.frame(maxWidth: .infinity, alignment: .leading)
         Button(action: back) { ParkControlIcon(symbol: "xmark") }
           .parkRoundButton().accessibilityLabel(tr("关闭")).accessibilityIdentifier("original-close")
+          .parkEdgeBack {
+            if navigation.back { navigation.page?.goBack() } else { back() }
+          }
       }.parkHeader()
       if !ready && !failed { ProgressView().progressViewStyle(.linear).tint(NextTheme.accent) }
       ZStack {

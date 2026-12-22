@@ -50,7 +50,6 @@ private struct ArchiveIndex {
   let back: () -> Void
   @State private var bundle: LibraryBundle?
   @State private var index: ArchiveIndex?
-  @State private var query = ""
   @State private var parents: [String] = []
   @StateObject private var voiceTimeline=VoiceSequenceState()
   @State private var playOnOpen = true
@@ -59,7 +58,9 @@ private struct ArchiveIndex {
   @State private var failed = false
 
   var body: some View {
-    Group {
+    BundleLevel(depth: 0, path: parents, hasFile: selected != nil, pop: pop) { depth, query in
+      directory(depth: depth, query: query)
+    } file: {
       if let bundle, let index, let selected {
         VStack {
           asset(selected, bundle: bundle).id(selected.id)
@@ -70,46 +71,6 @@ private struct ArchiveIndex {
             }
           }
         }
-      } else {
-        VStack(alignment: .leading) {
-          ParkTitleBar(backTitle: tr("返回"), title: tr("目录"), back: {
-            if parents.isEmpty { back() } else { parents.removeLast(); query = "" }
-          })
-          if let bundle, let index {
-            let children = index.visible(in: parents.last, query: query)
-            ScrollView {
-              LazyVStack(alignment: .leading, spacing: 12) {
-                ErokoHeading(title: parents.last.flatMap { index.nodes[$0]?.name } ?? work.title,
-                             icon: parents.isEmpty ? "archivebox" : "folder", count: children.count)
-                if !bundle.contents.complete { Label(tr("未完成"), systemImage: "clock") }
-                if bundle.contents.previewOnly { Label(tr("受限内容，仅展示原站公开预览"), systemImage: "lock") }
-                if (index.children[parents.last]?.count ?? 0) > 4 || !query.isEmpty {
-                  ParkSearchField(title: tr("搜索"), text: $query, clearTitle: tr("清空"), submit: {})
-                }
-                if parents.isEmpty {
-                  ForEach(bundle.contents.blocks.indices, id: \.self) { position in
-                    let block = bundle.contents.blocks[position]
-                    if block.kind == "text", let text = block.text {
-                      Text(verbatim: text).lineSpacing(5).textSelection(.enabled)
-                    } else if let id = block.asset, let node = index.nodes[id] {
-                      if node.kind == "image" {
-                        BundlePicture(session: session, key: bundle.key, node: node, maximum: 1200, tr: tr,
-                                      open: { selected = node })
-                      } else { button(node) }
-                    }
-                  }
-                }
-                ForEach(children, id: \.id) { node in button(node) }
-                if children.isEmpty && (!parents.isEmpty || bundle.contents.blocks.isEmpty || !query.isEmpty) {
-                  ParkEmptyState(icon: "folder", title: tr(query.isEmpty ? "暂无内容" : "没有匹配的记录"))
-                }
-              }.erokoColumn()
-            }.parkScroll().id(parents.last)
-          } else if failed {
-            ParkEmptyState(icon: "externaldrive.badge.exclamationmark", title: tr("离线文件不可用，请检查存储位置后重试"),
-              actionTitle: tr("重试"), action: { attempt += 1 })
-          } else { ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity) }
-        }.nextCanvas()
       }
     }.task(id: attempt) {
       guard bundle == nil else { return }
@@ -128,9 +89,62 @@ private struct ArchiveIndex {
     }
   }
 
+  private func closeFile() {
+    selected = nil
+    voiceTimeline.clear()
+    playOnOpen = true
+  }
+
+  private func pop(_ depth: Int) {
+    if depth == 0 { back() }
+    else if depth == parents.count + 1 { closeFile() }
+    else if depth == parents.count { parents.removeLast() }
+  }
+
+  private func directory(depth: Int, query: Binding<String>) -> some View {
+    let parent = parents.indices.contains(depth - 1) ? parents[depth - 1] : nil
+    return VStack(alignment: .leading) {
+      ParkTitleBar(backTitle: tr("返回"), title: tr("目录"), back: { pop(depth) })
+      if let bundle, let index {
+        let children = index.visible(in: parent, query: query.wrappedValue)
+        ScrollView {
+          LazyVStack(alignment: .leading, spacing: 12) {
+            ErokoHeading(title: parent.flatMap { index.nodes[$0]?.name } ?? work.title,
+                         icon: (parent == nil) ? "archivebox" : "folder", count: children.count)
+            if !bundle.contents.complete { Label(tr("未完成"), systemImage: "clock") }
+            if bundle.contents.previewOnly { Label(tr("受限内容，仅展示原站公开预览"), systemImage: "lock") }
+            if (index.children[parent]?.count ?? 0) > 4 || !query.wrappedValue.isEmpty {
+              ParkSearchField(title: tr("搜索"), text: query, clearTitle: tr("清空"), submit: {})
+            }
+            if parent == nil {
+              ForEach(bundle.contents.blocks.indices, id: \.self) { position in
+                let block = bundle.contents.blocks[position]
+                if block.kind == "text", let text = block.text {
+                  Text(verbatim: text).lineSpacing(5).textSelection(.enabled)
+                } else if let id = block.asset, let node = index.nodes[id] {
+                  if node.kind == "image" {
+                    BundlePicture(session: session, key: bundle.key, node: node, maximum: 1200, tr: tr,
+                                  open: { selected = node })
+                  } else { button(node) }
+                }
+              }
+            }
+            ForEach(children, id: \.id) { node in button(node) }
+            if children.isEmpty && (parent != nil || bundle.contents.blocks.isEmpty || !query.wrappedValue.isEmpty) {
+              ParkEmptyState(icon: "folder", title: tr(query.wrappedValue.isEmpty ? "暂无内容" : "没有匹配的记录"))
+            }
+          }.erokoColumn()
+        }.parkScroll()
+      } else if failed {
+        ParkEmptyState(icon: "externaldrive.badge.exclamationmark", title: tr("离线文件不可用，请检查存储位置后重试"),
+          actionTitle: tr("重试"), action: { attempt += 1 })
+      } else { ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity) }
+    }.nextCanvas()
+  }
+
   private func button(_ node: BundleEntry) -> some View {
     Button {
-      if node.kind == "directory" { guard !parents.contains(node.id) else { return }; parents.append(node.id); query = "" }
+      if node.kind == "directory" { guard !parents.contains(node.id) else { return }; parents.append(node.id) }
       else { selected = node }
     } label: { MediaFileLabel(name: node.name, kind: node.kind, tr: tr).erokoPanel(12).contentShape(Rectangle()) }
       .buttonStyle(.plain)
@@ -142,7 +156,7 @@ private struct ArchiveIndex {
       let siblings = bundle.siblings(of: node)
       let captions = siblings.entries.first(where: { $0.id == node.id }).map { siblings.subtitles(for: $0) } ?? []
       MovieReader(key: key, title: node.name, incognito: incognito || bundle.contents.kind != "voice",
-        showBack: true, tr: tr, back: { selected = nil; voiceTimeline.clear(); playOnOpen = true }, bundle: bundle.key, captions: captions,
+        showBack: true, tr: tr, back: closeFile, bundle: bundle.key, captions: captions,
         tracks: bundle.contents.kind == "voice" ? siblings.entries.filter(\.playable) : [],
         playOnOpen: playOnOpen, voiceInfo:bundle.contents.kind=="voice" ? VoiceWorkInformation(title:work.title):nil,
         voiceTimeline:voiceTimeline,voiceCaptions:{siblings.subtitles(for:$0)},selectTrack: { track, resume in
@@ -150,11 +164,11 @@ private struct ArchiveIndex {
           selected = index?.nodes[track.id]
         }).id(key)
     } else if node.kind == "subtitle", let caption = bundle.siblings(of: node).entries.first(where: { $0.id == node.id }) {
-      VoiceCaptionPage(session: session, library: nil, key: bundle.key, node: caption, tr: tr, dismiss: { selected = nil }, seek: nil)
+      VoiceCaptionPage(session: session, library: nil, key: bundle.key, node: caption, tr: tr, dismiss: closeFile, seek: nil)
     } else {
       VStack(alignment: .leading) {
         HStack(spacing: 12) {
-          ParkBack(tr("返回")) { selected = nil }
+          ParkBack(tr("返回"), action: closeFile)
           Text(node.name).font(.headline).lineLimit(2).truncationMode(.middle)
           Spacer()
         }.parkHeader()
@@ -166,6 +180,28 @@ private struct ArchiveIndex {
           BundleExport(session: session, key: bundle.key, node: node, tr: tr)
         }
       }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).nextCanvas()
+    }
+  }
+}
+
+/// Each directory keeps its own filter and scroll position during a push.
+@MainActor private struct BundleLevel<Directory: View, File: View>: View {
+  let depth: Int
+  let path: [String]
+  let hasFile: Bool
+  let pop: (Int) -> Void
+  @ViewBuilder let directory: (Int, Binding<String>) -> Directory
+  @ViewBuilder let file: () -> File
+  @State private var query = ""
+
+  var body: some View {
+    ParkPush(isPresented: depth < path.count || hasFile, back: { pop(depth + 1) }) {
+      directory(depth, $query)
+    } destination: {
+      if depth < path.count {
+        BundleLevel(depth: depth + 1, path: path, hasFile: hasFile, pop: pop,
+                    directory: directory, file: file).id(path[depth])
+      } else if hasFile { file() }
     }
   }
 }

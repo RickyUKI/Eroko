@@ -179,18 +179,44 @@ extension SiteWork {
 public struct ChartReference: Decodable, Sendable, Identifiable {
   public let id, title: String
   public let code, description: String?
+  public let formattedDescription: ChartDescription
   public fileprivate(set) var originalURL:URL?
-  public let imageURLs:[URL]
+  public struct Preview: Sendable, Equatable {
+    public let url: URL
+    public let thumbnail: URL
+  }
+  public let cover: URL?
+  public let previews: [Preview]
+  public var imageURLs: [URL] { previews.map(\.url) }
   fileprivate let requestedURL:URL?
-  private enum Keys:String,CodingKey{case id,title,code,description,url,images}
+  private enum Keys:String,CodingKey{case id,title,code,description,url,images,cover}
   private struct Image:Decodable{
     let value:String
-    private enum Keys:String,CodingKey{case url}
+    let thumbnail: String?
+    private enum Keys:String,CodingKey{case url,thumbnail}
     init(from decoder:Decoder)throws{
-      if let single=try? decoder.singleValueContainer().decode(String.self){value=single}
-      else{value=try decoder.container(keyedBy:Keys.self).decode(String.self,forKey:.url)}
+      if let single = try? decoder.singleValueContainer().decode(String.self) {
+        value = single
+        thumbnail = nil
+      } else {
+        let fields = try decoder.container(keyedBy: Keys.self)
+        value = try fields.decode(String.self, forKey: .url)
+        thumbnail = try? fields.decode(String.self, forKey: .thumbnail)
+      }
     }
   }
+  private static func image(_ address: String?) -> URL? {
+    guard let address, let url = try? web(address), url.fragment == nil else { return nil }
+    return url
+  }
+
+  // Fall back to the same work's cover only when the source offers no samples.
+  public func gallery(fallbackCover: String? = nil) -> [Preview] {
+    if !previews.isEmpty { return previews }
+    guard let url = cover ?? Self.image(fallbackCover) else { return [] }
+    return [Preview(url: url, thumbnail: url)]
+  }
+
   fileprivate static func web(_ raw:String)throws->URL{
     guard raw.utf8.count<=16384,!raw.contains("\\"),!raw.unicodeScalars.contains(where:{CharacterSet.whitespacesAndNewlines.contains($0) || CharacterSet.controlCharacters.contains($0)}),
           let c=URLComponents(string:raw),c.scheme=="https",c.user==nil,c.password==nil,c.port==nil,let host=c.host?.lowercased(),
@@ -202,11 +228,18 @@ public struct ChartReference: Decodable, Sendable, Identifiable {
     let c=try decoder.container(keyedBy:Keys.self)
     id=try c.decode(String.self,forKey:.id);title=try c.decode(String.self,forKey:.title)
     code=try c.decodeIfPresent(String.self,forKey:.code);description=try c.decodeIfPresent(String.self,forKey:.description)
+    formattedDescription = ChartDescription(description ?? "")
+    cover = Self.image(try? c.decode(String.self, forKey: .cover))
     let origin=try c.decodeIfPresent(String.self,forKey:.url) ?? ""
     requestedURL=origin.isEmpty ? nil : try Self.web(origin);originalURL=nil
     let rows=try c.decodeIfPresent([Image].self,forKey:.images) ?? []
     guard rows.count<=100 else{throw SiteReadError.malformed}
-    var seen=Set<URL>();imageURLs=try rows.map{try Self.web($0.value)}.filter{seen.insert($0).inserted}
+    var seen = Set<URL>()
+    previews = try rows.compactMap { row in
+      let url = try Self.web(row.value)
+      guard url.fragment == nil, seen.insert(url).inserted else { return nil }
+      return Preview(url: url, thumbnail: Self.image(row.thumbnail) ?? url)
+    }
   }
   public func matches(_ row: SiteWork) -> Bool {
     let name = normalizedChartIdentity(title), keyword = normalizedChartIdentity(row.rankingKeyword)
@@ -313,5 +346,88 @@ public struct ChartReferenceMagnet:Identifiable,Sendable{
       if seen.insert(id).inserted {result.append(Self(id:id,name:name,url:url,info:info,tags:tags))}
     }
     return result
+  }
+}
+
+/// Layout for a catalog's text. Keep the source order, spelling and line breaks.
+public struct ChartDescription: Equatable, Sendable {
+  public enum Block: Equatable, Sendable {
+    case heading(String), tags([String]), paragraph(String), quote(String), note(String)
+  }
+  public let blocks: [Block]
+
+  public init(_ text: String) {
+    var result = [Block]()
+    var paragraph = [String]()
+    var tags = [String]()
+
+    func finishParagraph() {
+      guard !paragraph.isEmpty else { return }
+      result.append(.paragraph(paragraph.joined(separator: "\n")))
+      paragraph.removeAll(keepingCapacity: true)
+    }
+    func finishTags() {
+      guard !tags.isEmpty else { return }
+      result.append(.tags(tags))
+      tags = []
+    }
+
+    for raw in Self.plainText(text).split(omittingEmptySubsequences: false, whereSeparator: \.isNewline) {
+      let line = raw.trimmingCharacters(in: .whitespaces)
+      // Only treat a whole row of hashtags as metadata. Keep URL fragments and
+      // mentions in prose intact, including prose beginning with a hashtag.
+      if (line.first == "#" || line.first == "＃"), !line.contains("://"),
+         line.wholeMatch(of: #/(?:[#＃][^#＃\s]+\s*)+/#) != nil {
+        finishParagraph()
+        tags.append(contentsOf: line.matches(of: #/[#＃][^#＃\s]+/#).map { String($0.output) })
+        continue
+      }
+      finishTags()
+      if line.isEmpty {
+        finishParagraph()
+      } else if line.hasPrefix("【") && line.hasSuffix("】") {
+        finishParagraph()
+        result.append(.heading(line))
+      } else if line.hasPrefix("※") {
+        finishParagraph()
+        result.append(.note(line))
+      } else if Self.isDialogue(line) {
+        finishParagraph()
+        result.append(.quote(line))
+      } else {
+        paragraph.append(String(raw))
+      }
+    }
+    finishParagraph()
+    finishTags()
+    blocks = result
+  }
+
+  private static func isDialogue(_ line: String) -> Bool {
+    switch (line.first, line.last) {
+    case ("「", "」"), ("『", "』"), ("“", "”"): true
+    case ("\"", "\""): line.utf8.count > 1
+    default: false
+    }
+  }
+
+  // The runtime extracts text from HTML. Handle residual breaks and entities
+  // as text only. Decode once, after breaks, so escaped examples stay literal.
+  private static func plainText(_ text: String) -> String {
+    var result = text
+    if text.contains("<") {
+      result = text.replacing(#/(?i)<br\s*\/?>/#, with: "\n")
+        .replacing(#/(?i)<\/?(?:p|div|li|section|article)\s*>/#, with: "\n\n")
+    }
+    guard result.contains("&") else { return result }
+    let names = ["amp": "&", "quot": "\"", "apos": "'", "lt": "<", "gt": ">", "nbsp": "\u{a0}"]
+    return result.replacing(#/&(amp|quot|apos|lt|gt|nbsp|#[0-9]{1,7}|#[xX][0-9A-Fa-f]{1,6});/#) { match in
+      if let value = names[String(match.1)] { return value }
+      let hex = match.1.hasPrefix("#x") || match.1.hasPrefix("#X")
+      guard let code = UInt32(match.1.dropFirst(hex ? 2 : 1), radix: hex ? 16 : 10),
+            code >= 32 || code == 9 || code == 10 || code == 13,
+            let scalar = Unicode.Scalar(code) else { return String(match.0) }
+      return String(scalar)
+    }
   }
 }

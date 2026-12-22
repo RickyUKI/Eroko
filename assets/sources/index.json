@@ -346,7 +346,7 @@
     {
       "key": "supjav",
       "name": "SupJav",
-      "version": "0.0.14",
+      "version": "0.0.15",
       "type": "video",
       "category": "jav",
       "file": "supjav.js",
@@ -686,7 +686,7 @@
     {
       "key": "x",
       "name": "推特（X）",
-      "version": "0.0.29",
+      "version": "0.0.30",
       "type": "video",
       "category": "other",
       "file": "x.js",
@@ -977,7 +977,7 @@
     {
       "key": "catalog-mgs",
       "name": "MGStage",
-      "version": "0.0.10",
+      "version": "0.0.11",
       "type": "video",
       "category": "jav",
       "file": "catalog-mgs.js",

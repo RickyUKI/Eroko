@@ -65,10 +65,10 @@ private struct LibrarySnapshot: Sendable {
 }
 
 enum LibraryDestination {
-    case authorPlaylists, reverseImage, liveSites
+    case authorPlaylists, reverseImage
     case tavernHistory(String)
     case sites, manageSites, localTavern, search, subscriptions, updates(Int64?), rankings, recordings, settings, categories
-    case site(InstalledSite)
+    case site(InstalledSite), preview(InstalledSite, SiteWork)
     case domainSearch(String)
     case references(String, [InstalledSite])
     case work(LibraryWork), chapter(ChapterKey)
@@ -125,22 +125,9 @@ enum LibraryDestination {
             }.nextCanvas()
         }
         .environmentObject(siteDisplayOrder)
-        .sheet(item: $presentedHistory, onDismiss: {
-            historyReader = nil
-            historyNovelAnchor = nil
-        }) { scope in
-            if let session = model.session {
-                HistoryShelf(session: session, locale: access.locale, incognito: access.privacy?.incognito == true, tr: access.tr, scope: scope, resume: { work,chapter in
-                    historyNovelAnchor=nil
-                    historyReader = work.source=="tavern-session" ? .tavernHistory(work.workId) : .chapter(ChapterKey(source:work.source,workId:work.workId,chapterId:chapter))
-                })
-                #if os(iOS)
-                .fullScreenCover(isPresented:historyReaderPresented){detail(showBack:true,history:true)}
-                #else
-                .sheet(isPresented:historyReaderPresented){detail(showBack:true,history:true)}
-                #endif
-            }
-        }
+        #if os(macOS)
+        .sheet(item: $presentedHistory, onDismiss: clearHistoryReader) { history($0) }
+        #endif
         .sheet(isPresented: $showingComicExports) {
             if let session = model.session {
                 ComicExportShelf(jobs: downloads.exports, session: session, tr: access.tr)
@@ -235,6 +222,29 @@ enum LibraryDestination {
         }.background(NextTheme.paper(scheme).ignoresSafeArea())
     }
 
+    private func clearHistoryReader() {
+        historyReader = nil
+        historyNovelAnchor = nil
+    }
+
+    @ViewBuilder private func history(_ scope: HistoryShelf.Scope) -> some View {
+        if let session = model.session {
+            HistoryShelf(session: session, locale: access.locale, incognito: access.privacy?.incognito == true,
+                         tr: access.tr, scope: scope) { work, chapter in
+                historyNovelAnchor = nil
+                historyReader = work.source == "tavern-session" ? .tavernHistory(work.workId) :
+                    .chapter(ChapterKey(source: work.source, workId: work.workId, chapterId: chapter))
+            }
+            #if os(iOS)
+            .navigationDestination(isPresented: historyReaderPresented) {
+                detail(showBack: true, history: true).parkStackPage()
+            }
+            #else
+            .sheet(isPresented: historyReaderPresented) { detail(showBack: true, history: true) }
+            #endif
+        }
+    }
+
     @ViewBuilder private func navigation(wide: Bool) -> some View {
         #if os(iOS)
         NavigationStack {
@@ -249,8 +259,11 @@ enum LibraryDestination {
                 }
             }
             .navigationBarHidden(true)
+            .navigationDestination(item: $presentedHistory) { scope in
+                history(scope).parkStackPage()
+            }
             .navigationDestination(isPresented: showingDetail) {
-                detail(showBack: true).navigationBarHidden(true)
+                detail(showBack: true).parkStackPage()
             }
         }
         #else
@@ -327,7 +340,7 @@ enum LibraryDestination {
                         locale: access.locale, incognito: access.privacy?.incognito == true, revision: siteRevision, tr: access.tr,
                         search: { destination = .domainSearch($0) },
                         references: { destination = .references($0, $1) },
-                        open: { destination = .site($0) }) {
+                        open: { destination = .site($0) }, preview: { destination = .preview($0, $1) }) {
                             shortcuts
                         }
                 } else {
@@ -374,10 +387,8 @@ enum LibraryDestination {
         } else if case .authorPlaylists? = route.wrappedValue, let session = model.session, let library = InstalledSources.library {
             SavedAuthorVideoLists(session: session, library: library, incognito: access.privacy?.incognito == true, tr: access.tr, back: back)
         } else if case .recordings? = route.wrappedValue, let session = model.session {
-            BroadcastRecordings(session: session, tr: access.tr, back: back, openLive: { route.wrappedValue = .liveSites })
-        } else if case .liveSites? = route.wrappedValue, let session = model.session {
-            SourceDirectory(session: session, locale: access.locale, incognito: access.privacy?.incognito == true,
-                            tr: access.tr, liveOnly: true, close: { route.wrappedValue = .recordings })
+            BroadcastRecordings(session: session, tr: access.tr, back: back, liveLocale: access.locale,
+                                incognito: access.privacy?.incognito == true)
         } else if case .localTavern? = route.wrappedValue, let session = model.session {
             TavernLibraryPage(session: session, incognito: access.privacy?.incognito == true, tr: access.tr, back: back)
         } else if case .settings? = route.wrappedValue {
@@ -390,6 +401,11 @@ enum LibraryDestination {
             SourceDirectory(session:session, locale:access.locale, incognito:access.privacy?.incognito==true, tr:access.tr, close:back)
         } else if case .manageSites? = route.wrappedValue, let session = model.session, let library = InstalledSources.library {
             SiteOrderView(session: session, library: library, locale: access.locale, tr: access.tr, back: back)
+        } else if case .preview(let site, let work)? = route.wrappedValue, let session = model.session,
+                  let library = InstalledSources.library {
+            SiteDetails(session: session, library: library, site: site, workId: work.id,
+                        preview: work.hasListingSeed ? work : nil, locale: access.locale,
+                        incognito: access.privacy?.incognito == true, tr: access.tr, close: back)
         } else if case .site(let site)? = route.wrappedValue, let session = model.session, let library = InstalledSources.library {
             SourceResults(session: session, library: library, site: site, locale: access.locale,
                 incognito: access.privacy?.incognito == true, tr: access.tr, close: back).id(site.id)
@@ -408,6 +424,7 @@ enum LibraryDestination {
             } else if !offline && online==nil {
                 ParkEmptyState(icon: "exclamationmark.triangle", title: access.tr("站点加载失败，请重试"),
                                actionTitle: access.tr("返回"), action: back)
+                    .parkEdgeBack(back)
             } else if work.media == "novel" {
                 NovelReader(session: session, key: key, work: work, incognito: access.privacy?.incognito == true,
                              locale: access.locale, showBack: showBack, tr: access.tr, back: back, library:online,
@@ -424,15 +441,16 @@ enum LibraryDestination {
                 PageReader(incognito:access.privacy?.incognito==true,tr:access.tr,session:session,key:key,work:work,showBack:showBack,back:back,library:online,changeChapter: { route.wrappedValue = .chapter($0) }).id(key)
             }
         } else if model.session == nil && !model.failed {
-            ProgressView()
+            ProgressView().parkEdgeBack(back)
         } else {
             ParkEmptyState(icon: "books.vertical", title: access.tr("选择作品"),
                            actionTitle: access.tr("返回"), action: back)
+                .parkEdgeBack(back)
         }
     }
 
     private var historyReaderPresented:Binding<Bool> {
-        Binding(get:{historyReader != nil},set:{shown in if !shown{historyReader=nil;historyNovelAnchor=nil}})
+        Binding(get: { historyReader != nil }, set: { if !$0 { clearHistoryReader() } })
     }
     private func leaveChapter() {
         guard let previous = destination else { return }

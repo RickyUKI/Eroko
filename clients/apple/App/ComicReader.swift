@@ -122,6 +122,106 @@ private extension UIWindow {
     }
 }
 
+/// Transform the viewport rather than re-laying out the entire strip on every
+/// pinch. Page offsets, progress tracking and decode sizes stay in reader points.
+struct ReaderCanvasGestures: ViewModifier {
+    @Binding var zoomed: Bool
+    let vertical: Bool
+    let tap: (UnitPoint) -> Void
+    var swipe: ((CGFloat) -> Void)? = nil
+    var aspect: CGFloat? = nil
+
+    private struct Pose {
+        var scale: CGFloat = 1
+        var offset: CGSize = .zero
+
+        func adjusted(to proposed: CGFloat, around anchor: UnitPoint = .center, pan: CGSize = .zero,
+                      viewport: CGSize, aspect: CGFloat?) -> Pose {
+            let next = min(6, max(1, proposed))
+            guard next > 1 else { return Pose() }
+            var fitted = viewport
+            if let aspect, aspect > 0 {
+                fitted.width = min(viewport.width, viewport.height * aspect)
+                fitted.height = min(viewport.height, viewport.width / aspect)
+            }
+            // Keep the pixel under the centre of the pinch stationary, even
+            // when a second pinch starts on an already panned page.
+            let ratio = next / scale
+            func shift(_ original: CGFloat, _ center: CGFloat, _ drag: CGFloat,
+                       _ length: CGFloat, _ content: CGFloat) -> CGFloat {
+                let limit = max(0, (content * next - length) / 2)
+                let value = original * ratio + (center - 0.5) * length * (1 - ratio) + drag
+                return min(limit, max(-limit, value))
+            }
+            return Pose(scale: next, offset: CGSize(
+                width: shift(offset.width, anchor.x, pan.width, viewport.width, fitted.width),
+                height: shift(offset.height, anchor.y, pan.height, viewport.height, fitted.height)))
+        }
+    }
+
+    @Environment(\.layoutDirection) private var direction
+    @State private var settled = Pose()
+    @GestureState private var live: Pose?
+
+    private func commit(_ pose: Pose) {
+        let scale = settledImageScale(pose.scale, maximum: 6)
+        settled = scale == 1 ? Pose() : pose
+        zoomed = scale > 1
+    }
+
+    private func interaction(_ size: CGSize, from base: Pose) -> some Gesture {
+        // Treat both recognizers as one operation. A two-finger motion can
+        // report translation too, but must never advance a page on release.
+        let gesture = MagnifyGesture().simultaneously(with: DragGesture(minimumDistance: 8))
+        func pose(_ value: SimultaneousGesture<MagnifyGesture, DragGesture>.Value) -> Pose? {
+            if let pinch = value.first {
+                return base.adjusted(to: base.scale * pinch.magnification, around: pinch.startAnchor,
+                                     viewport: size, aspect: aspect)
+            }
+            if base.scale > 1, let drag = value.second {
+                return base.adjusted(to: base.scale, pan: drag.translation, viewport: size, aspect: aspect)
+            }
+            return nil
+        }
+        return gesture.updating($live) { value, state, _ in
+            state = pose(value)
+        }.onEnded { value in
+            if let result = pose(value) {
+                commit(result)
+            } else if !vertical, let drag = value.second {
+                let delta = drag.translation
+                guard abs(delta.width) >= 35, abs(delta.width) > abs(delta.height) else { return }
+                #if os(iOS)
+                let rtl = direction == .rightToLeft
+                let distanceToEdge = rtl ? size.width - drag.startLocation.x : drag.startLocation.x
+                if distanceToEdge < 24, rtl ? delta.width < 0 : delta.width > 0 { return }
+                #endif
+                swipe?(delta.width)
+            }
+        }
+    }
+
+    func body(content: Content) -> some View {
+        GeometryReader { area in
+            let base = zoomed ? settled : Pose()
+            let display = live ?? base
+            content
+                .scrollDisabled(vertical && (zoomed || live != nil))
+                .scaleEffect(display.scale)
+                .offset(display.offset)
+                .frame(width: area.size.width, height: area.size.height)
+                .clipped().contentShape(Rectangle())
+                .modifier(ReaderTaps(tap: { point in
+                    if !zoomed && live == nil { tap(point) }
+                }, doubleTap: { point in
+                    commit(base.adjusted(to: zoomed ? 1 : 2, around: point, viewport: area.size, aspect: aspect))
+                }))
+                .simultaneousGesture(interaction(area.size, from: base))
+                .onChange(of: area.size) { commit(Pose()) }
+        }
+    }
+}
+
 @MainActor struct PageReader: View {
     let incognito:Bool
     let tr:(String)->String
@@ -167,7 +267,7 @@ private extension UIWindow {
     @State private var pageAspects = [Double]()
     @State private var landscape = false
     @State private var trailingHalf = false
-    @State private var zoomAnchor: UnitPoint?
+    @State private var zoomed = false
     private struct OriginalSelection: Identifiable { let id: Int32 }
     @State private var originalSelection: OriginalSelection?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -255,8 +355,7 @@ private extension UIWindow {
                     if !busy, current != index { turn(index, scroll: false) }
                 }.background(readerBackground)
                 .task(id:visibleRead?.token){await saveVisiblePage()}
-                .modifier(ReaderTaps(tap: tapped, doubleTap: magnify))
-                .scaleEffect(zoomAnchor == nil ? 1 : 2, anchor: zoomAnchor ?? .center).clipped()
+                .modifier(ReaderCanvasGestures(zoomed: $zoomed, vertical: true, tap: tapped))
             } else if let image {
                 GeometryReader { area in
                     let pages = spreads
@@ -290,14 +389,15 @@ private extension UIWindow {
                     }.environment(\.layoutDirection, .leftToRight)
                     .accessibilityElement(children: .contain)
                     .accessibilityIdentifier("reading-canvas")
-                    .scaleEffect(zoomAnchor == nil ? 1 : 2, anchor: zoomAnchor ?? .center).clipped()
-                    .background(readerBackground).contentShape(Rectangle())
-                    .modifier(ReaderTaps(tap: tapped, doubleTap: magnify))
-                    .simultaneousGesture(DragGesture(minimumDistance: 35).onEnded { drag in
-                        guard !busy, zoomAnchor == nil, abs(drag.translation.width) > abs(drag.translation.height) else { return }
-                        let next = (drag.translation.width < 0) != (readingSettings?.effective == .rightToLeft)
-                        advance(next ? 1 : -1)
-                    })
+                    .modifier(ReaderCanvasGestures(zoomed: $zoomed, vertical: false, tap: tapped,
+                        swipe: { delta in
+                            guard !busy else { return }
+                            let next = (delta < 0) != (readingSettings?.effective == .rightToLeft)
+                            advance(next ? 1 : -1)
+                        }, aspect: spread?.second == nil
+                            ? CGFloat(image.width) / CGFloat(image.height) * (spread?.half == nil ? 1 : 0.5)
+                            : nil))
+                    .background(readerBackground)
                 }
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("reader-viewport")
@@ -305,6 +405,7 @@ private extension UIWindow {
             } else { ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity) }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .parkEdgeBack(enabled: showBack && !controlsVisible && !failed, back)
         .overlay(alignment: .top) {
             if controlsVisible || failed {
                 ParkGlassGroup {
@@ -367,7 +468,7 @@ private extension UIWindow {
         #if os(iOS)
         .statusBar(hidden: !controlsVisible)
         .background {
-            if phase == .active, !obscured, originalSelection == nil, !showAppearance, zoomAnchor == nil {
+            if phase == .active, !obscured, originalSelection == nil, !showAppearance, !zoomed {
                 ReaderHardwareKeys(rtl: readingSettings?.effective == .rightToLeft,
                                    vertical: readingSettings?.effective == .vertical,
                                    showsPageButtons: controlsVisible,
@@ -382,7 +483,7 @@ private extension UIWindow {
         }
         #else
         .background(ReaderKeyboard { keyCode in
-            guard !busy, !obscured, originalSelection == nil, !showAppearance, zoomAnchor == nil else { return false }
+            guard !busy, !obscured, originalSelection == nil, !showAppearance, !zoomed else { return false }
             let delta: Int32
             switch keyCode {
             case 123: delta = readingSettings?.effective == .rightToLeft ? 1 : -1
@@ -415,6 +516,7 @@ private extension UIWindow {
                 appearance = view
                 readingSettings = settings
                 if settingsLoaded && (cropChanged || layoutChanged) {
+                    zoomed = false
                     renderedPages.removeAll()
                     scrollTarget = nil
                     requested = current
@@ -500,15 +602,13 @@ private extension UIWindow {
     }
 
     private func tapped(_ point: UnitPoint) {
-        guard zoomAnchor == nil else { return }
+        guard !zoomed else { return }
         switch appearance?.tap(x: Double(point.x), y: Double(point.y), mode: readingSettings?.effective ?? .leftToRight) {
         case .next: if !busy { advance(1) }
         case .previous: if !busy { advance(-1) }
         default: controlsVisible.toggle()
         }
     }
-
-    private func magnify(_ point: UnitPoint) { zoomAnchor = zoomAnchor == nil ? point : nil }
 
     private func halfImage(_ image: CGImage, _ half: ComicSpread.Half?) -> CGImage {
         guard let half, image.width >= 2 else { return image }
@@ -525,7 +625,7 @@ private extension UIWindow {
                 guard pages.indices.contains(target) else { openAdjacent(Int(delta)); return }
                 let next = pages[target]
                 let lastHalf = next.half != nil && target > 0 && pages[target - 1].first == next.first
-                if next.first == current { trailingHalf = lastHalf }
+                if next.first == current { zoomed = false; trailingHalf = lastHalf }
                 else { turn(next.first, trailing: lastHalf) }
                 return
             }
@@ -539,7 +639,7 @@ private extension UIWindow {
         guard (0..<count).contains(index) else { return }
         stopPrefetch();visibleRead=nil
         trailingHalf = trailing
-        zoomAnchor = nil
+        zoomed = false
         scrollTarget = scroll ? index : nil
         // The strip already owns its image. Scrolling must never start a second
         // full-resolution read or replace the entire strip on a single failed page.
@@ -600,6 +700,7 @@ private extension UIWindow {
             if (requested != nil || count == 0 && (initialPage != nil || work.historyChapter != key.chapterId)) && !incognito {
                 enqueueRead(index, total: total)
             }
+            zoomed = false
             if pageAspects.count != total { pageAspects = chapter.aspects() }
             if let pixels, pageAspects.indices.contains(Int(index)), pageAspects[Int(index)] == 0 {
                 pageAspects[Int(index)] = Double(pixels.width) / Double(pixels.height)

@@ -170,6 +170,7 @@ extension View {
   private let playback: PlaybackConfirmation?
   private var session: SiteDocumentSession?
   private weak var view: WKWebView?
+  private var initialRequest: URLRequest?
   private var progress = SiteVerificationProgress()
   private var initialClearance = Set<String>()
   private var generation = 0
@@ -182,7 +183,9 @@ extension View {
   var canResume: Bool { read?.canReadAgain() ?? playback?.session.active() ?? false }
 
   func prepare(_ view: WKWebView, url: URL) async throws -> URLRequest {
+    guard !finished else { throw CancellationError() }
     self.view = view
+    initialRequest = nil
     session = nil
     progress = SiteVerificationProgress()
     initialClearance.removeAll()
@@ -201,12 +204,25 @@ extension View {
       }
     }
     guard self.view === view, canResume, grant.active() else { throw CancellationError() }
-    var request = URLRequest(url: url)
+    var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
     for (name, value) in try grant.requestHeaders() {
       request.setValue(value, forHTTPHeaderField: name)
     }
     session = grant
+    initialRequest = request
     return request
+  }
+
+  // Start at the approved GET, never a challenge callback or a submitted form.
+  // Reuse this window's temporary store so a manual refresh keeps its session.
+  func reloadStartPage() -> Bool {
+    guard !finished, canResume, let view, let session, session.active(),
+          let request = initialRequest, let url = request.url,
+          request.httpMethod == "GET", session.allows(address: url.absoluteString),
+          !view.configuration.websiteDataStore.isPersistent else { return false }
+    navigating(view)
+    view.stopLoading()
+    return view.load(request) != nil
   }
 
   func navigating(_ view: WKWebView) {
@@ -232,6 +248,7 @@ extension View {
     navigating(view)
     self.view = nil
     session = nil
+    initialRequest = nil
     initialClearance.removeAll()
   }
 
@@ -291,6 +308,9 @@ extension View {
   @State private var ready = false
   @State private var failed = false
   @State private var attempt = 0
+  @State private var slow = false
+  @State private var canConfirm = false
+  @State private var reloadID = 0
 
   init(visit: SitePrompt.Visit, tr: @escaping (String) -> String, finish: @escaping (Bool, Bool) -> Void) {
     self.tr = tr
@@ -303,52 +323,97 @@ extension View {
     _window = StateObject(wrappedValue: VerificationWindow(playback: playback))
   }
 
-  private var visible: Bool { ready && !failed && !obscured && phase == .active }
+  private var foreground: Bool { !obscured && phase == .active }
+  private var visible: Bool { foreground && ready && !failed }
+
+  private func reload() {
+    guard foreground, !committing else { return }
+    ready = false
+    slow = false
+    message = nil
+    canConfirm = false
+    reloadID += 1
+    if failed || !window.reloadStartPage() { attempt += 1 }
+    failed = false
+  }
 
   var body: some View {
     ErokoSheet(title: URL(string: window.address)?.host ?? tr("打开原站"),
                closeTitle: tr("取消"), close: { window.cancel(); finish(false, false) }) {
-      if committing { ProgressView() }
-      else if window.canResume {
-        Button(tr("重新读取原内容")) { committing = true }.disabled(!visible)
+      if window.canResume {
+        Button(action: reload) { Label(tr("重新加载验证页"), systemImage: "arrow.clockwise") }
+          .labelStyle(.iconOnly).disabled(!foreground || committing)
+          .accessibilityIdentifier("verification-reload")
       }
     } content: {
       if let url = URL(string: window.address), window.canResume {
         VStack(spacing: 0) {
           IsolatedSitePage(policy: .verification(url), verification: window, ready: $ready, failed: $failed)
             .id(attempt)
-            .overlay { if !ready && !failed { ProgressView().allowsHitTesting(false) } }
+            .overlay(alignment: .top) {
+              if !ready && !failed && !slow { ProgressView().progressViewStyle(.linear).allowsHitTesting(false) }
+            }
           if failed {
-            Text(tr("站点加载失败，请重试")).font(.callout)
-            Button {
-              ready = false; failed = false; message = nil; attempt += 1
-            } label: { Label(tr("重试"), systemImage: "arrow.clockwise") }.parkSecondary().padding()
-          } else if let message { Text(tr(message)).font(.callout).padding() }
+            Text(tr(message ?? "站点加载失败，请重试")).font(.callout).padding(.top, 8)
+            Button(action: reload) { Label(tr("重新加载验证页"), systemImage: "arrow.clockwise") }
+              .parkSecondary().padding()
+          } else if committing {
+            ProgressView().padding()
+          } else if canConfirm && visible {
+            Button { committing = true } label: {
+              Label(tr("重新读取原内容"), systemImage: "arrow.turn.up.left")
+            }.parkSecondary().padding(.vertical, 10).accessibilityIdentifier("verification-resume")
+          } else {
+            Text(tr(message ?? (slow ? "验证用时较长。若页面没有变化，请点右上角刷新或检查网络。" : "请在网页中完成验证，通过后将自动返回。")))
+              .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
+              .padding(.horizontal, 16).padding(.vertical, 10)
+          }
         }
       } else {
         ContentUnavailableView(tr("请核对原站操作结果"), systemImage: "lock.shield")
       }
     }
-    .interactiveDismissDisabled(committing)
+    .interactiveDismissDisabled(committing).disabled(committing)
     .onDisappear { window.cancel() }
-    .onChange(of: ready) { _, loaded in if !loaded { message = nil; committing = false } }
+    .onChange(of: ready) { _, loaded in
+      if !loaded { message = nil; committing = false; canConfirm = false }
+    }
+    // Keep a separate timer across redirects and documents that never finish
+    // loading. Waiting for didFinish to start it would miss the stuck case.
+    .task(id: foreground ? reloadID : nil) {
+      guard foreground else { return }
+      do { try await Task.sleep(for: .seconds(15)) } catch { return }
+      slow = true
+    }
     .task(id: [visible, committing]) {
       guard visible else { committing = false; return }
       let manual = committing
-      // Stop polling when hidden or after a long idle period. Manual retry remains available.
-      for step in 0..<150 {
+      var step = 0
+      while !Task.isCancelled {
         do {
-          if !manual { try await Task.sleep(for: .milliseconds(step < 10 ? 450 : 1200)) }
+          if !manual {
+            try await Task.sleep(for: .milliseconds(step < 10 ? 450 : step < 50 ? 1200 : 3000))
+            step += 1
+          }
           guard visible, !Task.isCancelled, manual == committing else { return }
           if try await window.commitIfReady(automatic: !manual) {
             finish(true, true)
             return
           }
+          // A normal page without a new challenge or clearance needs explicit consent.
+          canConfirm = true
         } catch is CancellationError { return }
         catch VerificationState.pending {
+          guard !Task.isCancelled else { return }
+          canConfirm = false
           if manual { message = "站点验证暂未完成" }
+        } catch is WKError {
+          // Navigation can destroy a JavaScript context between two reads.
+          guard !Task.isCancelled else { return }
+          canConfirm = false
+          slow = true
         } catch {
-          if !Task.isCancelled { message = "站点加载失败，请重试"; committing = false }
+          if !Task.isCancelled { message = siteMessage(error); committing = false; failed = true }
           return
         }
         if manual { committing = false; return }

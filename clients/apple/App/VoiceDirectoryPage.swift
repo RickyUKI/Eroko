@@ -260,20 +260,20 @@ struct VoiceWorkInformation {
   @State private var failedNodes=Set<String>()
   @StateObject private var prompt = SitePrompt()
 
-  var body: some View {
-    if let child {
-      VoiceDirectoryPage(session: session, library: library, site: site, work: work, folder: child,
-        incognito: incognito, tr: tr, back: { self.child = nil }, artwork: artwork, masked: masked).id(child.id)
-    } else if let active, let listing, let track = listing.entries.first(where: { $0.id == active.chapterId }) {
-      MovieReader(key: active, title: track.name, incognito: incognito, showBack: true, tr: tr,
-        back: { self.active = nil; sequence=[];voiceTimeline.clear();playOnOpen = true }, library: library, captions: listing.subtitles(for: track),
-        tracks: sequence, playOnOpen: playOnOpen, voiceInfo:VoiceWorkInformation(title:work.title,
-          authors:work.authors ?? [],tags:work.tags ?? [],description:work.description,uploaded:work.uploaded,
-          artwork: artwork, masked: masked), voiceTimeline:voiceTimeline, voiceCaptions:{listing.subtitles(for:$0)}, selectTrack: { node, resume in
-          playOnOpen = resume
-          self.active = ChapterKey(source: active.source, workId: active.workId, chapterId: node.id)
-        }).id(active)
+  private func closeChild() {
+    if child != nil {
+      child = nil
     } else {
+      active = nil
+      sequence = []
+      voiceTimeline.clear()
+      playOnOpen = true
+    }
+  }
+
+  var body: some View {
+    let track = active.flatMap { key in listing?.entries.first(where: { $0.id == key.chapterId }) }
+    ParkPush(isPresented: child != nil || track != nil, back: closeChild) {
       directory
       .task(id: attempt) {
         guard loadedAttempt != attempt else { return }
@@ -306,6 +306,21 @@ struct VoiceWorkInformation {
         } else {
           VoiceAttachmentPage(session:session,library:library,key:key,node:node,tr:tr,close:{attachment=nil}).id(node.id)
         }
+      }
+    } destination: {
+      if let child {
+        VoiceDirectoryPage(session: session, library: library, site: site, work: work, folder: child,
+          incognito: incognito, tr: tr, back: closeChild, artwork: artwork, masked: masked).id(child.id)
+      } else if let active, let listing, let track {
+        MovieReader(key: active, title: track.name, incognito: incognito, showBack: true, tr: tr,
+          back: closeChild, library: library, captions: listing.subtitles(for: track),
+          tracks: sequence, playOnOpen: playOnOpen, voiceInfo: VoiceWorkInformation(title: work.title,
+            authors: work.authors ?? [], tags: work.tags ?? [], description: work.description, uploaded: work.uploaded,
+            artwork: artwork, masked: masked), voiceTimeline: voiceTimeline, voiceCaptions: { listing.subtitles(for: $0) },
+          selectTrack: { node, resume in
+            playOnOpen = resume
+            self.active = ChapterKey(source: active.source, workId: active.workId, chapterId: node.id)
+          }).id(active)
       }
     }
   }
@@ -549,29 +564,11 @@ enum VoiceScriptPage {
   @State private var offsets=[0]
   @State private var retry=0
   @State private var failed=false
-  @State private var zoom:CGFloat=1
-  @GestureState private var pinching:CGFloat=1
   var body:some View {
     VStack(alignment:.leading,spacing:12){
       HStack{ParkBack(tr("返回"),action:close);Text(node.name).font(.headline).lineLimit(2);Spacer()}
       if let image{
-        GeometryReader{g in
-          let size=g.size
-          let fit=min(size.width/CGFloat(max(1,image.width)),size.height/CGFloat(max(1,image.height)))
-          let scale=min(6,max(1,zoom*pinching))
-          ScrollView([.horizontal,.vertical]){
-            Image(decorative:image,scale:1).resizable()
-              .frame(width:CGFloat(image.width)*fit*scale,height:CGFloat(image.height)*fit*scale)
-              .frame(minWidth:size.width,minHeight:size.height)
-              .accessibilityLabel(Text(node.name))
-              .accessibilityAdjustableAction{direction in
-                switch direction{case .increment:zoom=min(6,zoom+1);case .decrement:zoom=max(1,zoom-1);@unknown default:break}
-              }
-              .simultaneousGesture(MagnificationGesture().updating($pinching){value,state,_ in state=value}
-                .onEnded{zoom=max(1,min(6,zoom*$0))})
-              .onTapGesture(count:2){zoom=zoom>1 ? 1:2}
-          }
-        }
+        ErokoPicture(pixels: image, title: node.name, open: nil, maximumZoom: 6).id(node.id)
       } else if let text{
         let original=text as NSString
         let range=VoiceScriptPage.range(original,at:offsets.last ?? 0)
@@ -582,7 +579,7 @@ enum VoiceScriptPage {
         ParkEmptyState(icon: "doc", title: tr("加载失败"), actionTitle: tr("重试"), action: { retry += 1 })
       } else { ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity) }
     }.padding().frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).nextCanvas().task(id:retry){
-      failed=false;image=nil;text=nil;zoom=1;offsets=[0]
+      failed=false;image=nil;text=nil;offsets=[0]
       do{
         let bytes=try await session.voiceAttachment(library,key:key,node:node.id)
         try Task.checkCancellation()

@@ -92,19 +92,28 @@ enum InstalledSources {
   @State private var problem: String?
   @State private var retry = 0
 
-  var body: some View {
-    if managing, let library = InstalledSources.library {
-      SiteOrderView(session: session, library: library, locale: locale, tr: tr) {
-        managing = false
-        retry += 1
-      }
-    } else if let chosen, let library = InstalledSources.library {
-      SourceResults(
-        session: session, library: library, site: chosen, locale: locale, incognito: incognito,
-        tr: tr, startInSearch: searchOnly
-      ) { self.chosen = nil; searchOnly = false }.id(chosen.id)
+  private var showingSite: Bool { (managing || chosen != nil) && InstalledSources.library != nil }
+
+  private func closeSite() {
+    if managing {
+      managing = false
+      retry += 1
     } else {
+      chosen = nil
+      searchOnly = false
+    }
+  }
+
+  var body: some View {
+    ParkPush(isPresented: showingSite, back: closeSite) {
       directory
+    } destination: {
+      if managing, let library = InstalledSources.library {
+        SiteOrderView(session: session, library: library, locale: locale, tr: tr, back: closeSite)
+      } else if let chosen, let library = InstalledSources.library {
+        SourceResults(session: session, library: library, site: chosen, locale: locale, incognito: incognito,
+                      tr: tr, startInSearch: searchOnly, close: closeSite).id(chosen.id)
+      }
     }
   }
 
@@ -131,7 +140,8 @@ enum InstalledSources {
     }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top).nextCanvas()
       .onReceive(NotificationCenter.default.publisher(for: .parkHomeSiteVisibilityChanged)) { _ in retry += 1 }
       .onReceive(NotificationCenter.default.publisher(for: .parkSiteOrderChanged)) { _ in retry += 1 }
-      .task(id: retry) { [retry] in
+      .task(id: showingSite ? nil : retry) { [retry] in
+        guard !showingSite else { return }
         do {
           guard let library = InstalledSources.library else { throw CocoaError(.fileNoSuchFile) }
           let all = try await session.sites(library)
@@ -251,14 +261,13 @@ struct DiscoveryTab: View {
   @State private var keyword: String?
   @State private var source: InstalledSite?
 
+  private func closeResults() {
+    keyword = nil
+    source = nil
+  }
+
   var body: some View {
-    if let keyword {
-      AggregateSearchPage(session: session, locale: locale, incognito: incognito, tr: tr,
-          back: { self.keyword = nil }, initialKeyword: keyword, category: domain, metadataOnly: true)
-    } else if let source {
-      SourceResults(session: session, library: library, site: source, locale: locale, incognito: incognito,
-                    tr: tr, referenceDomain: domain) { self.source = nil }
-    } else {
+    ParkPush(isPresented: keyword != nil || source != nil, back: closeResults) {
       VStack(alignment: .leading) {
         ParkTitleBar(backTitle: tr("返回"), title: tr("搜索作品资料"), back: back)
         HStack {
@@ -269,6 +278,14 @@ struct DiscoveryTab: View {
         }.padding(.horizontal, ParkGap.page)
         List(sites) { site in Button(site.name ?? site.key) { source = site } }.parkInsetList()
       }.parkCanvas()
+    } destination: {
+      if let keyword {
+        AggregateSearchPage(session: session, locale: locale, incognito: incognito, tr: tr,
+            back: closeResults, initialKeyword: keyword, category: domain, metadataOnly: true)
+      } else if let source {
+        SourceResults(session: session, library: library, site: source, locale: locale, incognito: incognito,
+                      tr: tr, referenceDomain: domain, close: closeResults)
+      }
     }
   }
 
@@ -332,25 +349,25 @@ struct DiscoveryTab: View {
   let tr: (String) -> String
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 12) {
+    VStack(alignment: .leading, spacing: 8) {
       if let board {
         HStack(spacing: 8) {
-          Image(systemName: "trophy.fill").foregroundStyle(ParkTone.tangerine)
-          Text(board).lineLimit(2)
+          Image(systemName: "trophy.fill").foregroundStyle(ParkTone.tangerine).accessibilityHidden(true)
+          Text(verbatim: board).foregroundStyle(.secondary)
           Spacer(minLength: 0)
           if let rank {
             Text(tr("第 {rank} 名").replacingOccurrences(of: "{rank}", with: String(rank)))
-              .monospacedDigit().padding(.horizontal, 10).padding(.vertical, 6)
+              .monospacedDigit().padding(.horizontal, 10).padding(.vertical, 5)
               .background(ParkTone.tangerine.opacity(0.14), in: Capsule())
           }
-        }.font(.subheadline.bold())
+        }.font(.subheadline.weight(.semibold))
       }
-      Text(title).font(.system(.title2, design: .rounded).bold()).textSelection(.enabled)
+      Text(verbatim: title).font(.system(.title2, design: .rounded).bold())
+        .fixedSize(horizontal: false, vertical: true).textSelection(.enabled).accessibilityAddTraits(.isHeader)
       if let subtitle, !subtitle.isEmpty, subtitle != title {
-        Text(subtitle).font(.subheadline).foregroundStyle(.secondary)
+        Text(verbatim: subtitle).font(.subheadline).foregroundStyle(.secondary)
       }
-    }.frame(maxWidth: .infinity, alignment: .leading).padding(18)
-     .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 23))
+    }.frame(maxWidth: .infinity, alignment: .leading)
   }
 }
 
@@ -365,69 +382,186 @@ struct DiscoveryTab: View {
   let tr: (String) -> String
   var board: String? = nil
   var rank: Int? = nil
-  @State private var original = false
+  var listing: SiteWork? = nil
 
   var body: some View {
+    let images = item.gallery(fallbackCover: listing?.cover)
     VStack(alignment: .leading, spacing: 14) {
-      ReferenceHeading(title: item.title, subtitle: nil, board: board, rank: rank, tr: tr)
-      ReferenceCodeActions(session: session, code: item.code, domain: domain, locale: locale, incognito: incognito, tr: tr)
-      if let url = item.originalURL {
-        Button { original = true } label: {
-          HStack(spacing: 12) {
-            ParkSiteAvatar(key: site.key, name: site.name ?? site.key, brandColor: site.brandColor, size: 40)
-            VStack(alignment: .leading, spacing: 4) {
-              Text(tr("打开原站")).font(.headline)
-              Text(url.host ?? site.key).font(.subheadline).lineLimit(1).truncationMode(.middle).foregroundStyle(.secondary)
-            }.frame(maxWidth: .infinity, alignment: .leading)
-            Image(systemName: "arrow.up.forward.square").font(.title3).foregroundStyle(Color.accentColor)
-          }.padding(15).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 19)).contentShape(Rectangle())
-        }.buttonStyle(.plain).accessibilityIdentifier("reference-open-original")
-         .sheet(isPresented: $original) {
-           RankedOriginalPage(url: url, site: site, incognito: incognito, tr: tr) { original = false }
-         }
+      VStack(alignment: .leading, spacing: 14) {
+        ReferenceHeading(title: item.title, subtitle: listing?.subtitle, board: board, rank: rank, tr: tr)
+        if !images.isEmpty {
+          ReferenceGallery(session: session, library: library, source: site.key, images: images,
+                           masked: listing?.coverBlurred == true, tr: tr)
+        }
+        ReferenceActions(session: session, site: site, code: item.code, url: item.originalURL,
+                         domain: domain, locale: locale, incognito: incognito, tr: tr)
+      }.erokoPanel()
+      if !item.formattedDescription.blocks.isEmpty {
+        ReferenceDescription(content: item.formattedDescription).erokoPanel()
+      } else if let text = listing?.description, !text.isEmpty {
+        ReferenceDescription(content: ChartDescription(text)).erokoPanel()
       }
-      if let description = item.description, !description.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-        Text(description).lineSpacing(5).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
-          .padding(16).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 20))
+      if site.metadataMagnets {
+        ReferenceResources(session: session, library: library, site: site, item: item, tr: tr)
       }
-      ReferenceResources(session: session, library: library, site: site, item: item, tr: tr)
     }
   }
 }
 
-@MainActor struct ReferenceCodeActions:View {
-  let session:ProgressSession
-  let code:String?
-  let domain:String?
-  let locale:String
-  let incognito:Bool
-  let tr:(String)->String
-  @State private var searching=false
-  @State private var copied=false
-  var body:some View {
-    if let code=code?.trimmingCharacters(in:.whitespacesAndNewlines),!code.isEmpty {
-      VStack(alignment: .leading, spacing: 12) {
-        HStack(spacing: 10) {
-          Text(code).font(.system(.headline, design: .monospaced)).textSelection(.enabled)
-          Spacer(minLength: 0)
+@MainActor private struct ReferenceGallery: View {
+  let session: ProgressSession
+  let library: SourceLibrary
+  let source: String
+  let images: [ChartReference.Preview]
+  let masked: Bool
+  let tr: (String) -> String
+  @Environment(\.dataSavingMode) private var savingMode
+  @State private var selection: Selection?
+  private struct Selection: Identifiable { let id: Int }
+
+  var body: some View {
+    Group {
+      if images.count == 1 {
+        preview(0).frame(maxWidth: 440)
+      } else {
+        ScrollView(.horizontal, showsIndicators: false) {
+          LazyHStack(spacing: 10) {
+            ForEach(images.indices, id: \.self) { index in
+              preview(index).frame(width: 204)
+            }
+          }.scrollTargetLayout()
+        }.frame(height: 136).scrollTargetBehavior(.viewAligned)
+      }
+    }
+    .sheet(item: $selection) { chosen in
+      ReferencePhoto(session: session, library: library, site: source, urls: images.map(\.url),
+                     start: chosen.id, tr: tr, close: { selection = nil })
+    }
+  }
+
+  private func preview(_ index: Int) -> some View {
+    let image = images[index]
+    let small = savingMode != .off
+    return Button { selection = Selection(id: index) } label: {
+      ParkCoverImage(session: session, source: source, address: (small ? image.thumbnail : image.url).absoluteString,
+                     aspect: 1.5, placeholder: "photo", coverBlurred: masked,
+                     maxDecodeSize: images.count == 1 ? 1024 : 640, cornerRadius: 13,
+                     fallbackAddress: small ? nil : image.thumbnail.absoluteString)
+        .overlay(alignment: .bottomTrailing) {
+          if index == 0 && images.count > 1 {
+            Label(String(images.count), systemImage: "photo.on.rectangle")
+              .font(.caption.weight(.semibold)).foregroundStyle(.white)
+              .padding(.horizontal, 7).padding(.vertical, 4).background(.black.opacity(0.62), in: Capsule())
+              .padding(7).allowsHitTesting(false)
+          }
+        }.contentShape(Rectangle())
+    }.buttonStyle(.plain)
+      .accessibilityLabel(tr("预览图 {index}").replacingOccurrences(of: "{index}", with: String(index + 1)))
+      .accessibilityIdentifier("chart-preview-" + String(index))
+  }
+}
+
+@MainActor private struct ReferenceDescription: View {
+  let content: ChartDescription
+  @Environment(\.colorScheme) private var scheme
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 14) {
+      ForEach(content.blocks.indices, id: \.self) { index in
+        block(content.blocks[index])
+      }
+    }.frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
+  }
+
+  @ViewBuilder private func block(_ value: ChartDescription.Block) -> some View {
+    switch value {
+    case .heading(let text):
+      Text(verbatim: text).font(.headline).lineSpacing(3).accessibilityAddTraits(.isHeader)
+    case .tags(let tags):
+      ParkFlowLayout(spacing: 6, lineSpacing: 7) {
+        ForEach(tags.indices, id: \.self) { i in
+          Text(verbatim: tags[i]).font(.footnote.weight(.medium)).foregroundStyle(NextTheme.tint(scheme))
+            .fixedSize(horizontal: false, vertical: true).padding(.horizontal, 9).padding(.vertical, 5)
+            .background(NextTheme.tint(scheme).opacity(0.10), in: RoundedRectangle(cornerRadius: 9))
+        }
+      }
+    case .paragraph(let text):
+      Text(verbatim: text).font(.body).lineSpacing(6).fixedSize(horizontal: false, vertical: true)
+    case .quote(let text):
+      Text(verbatim: text).font(.body).lineSpacing(4).fixedSize(horizontal: false, vertical: true)
+        .padding(.leading, 11)
+        .overlay(alignment: .leading) { Capsule().fill(NextTheme.tint(scheme).opacity(0.45)).frame(width: 3) }
+    case .note(let text):
+      Text(verbatim: text).font(.footnote).foregroundStyle(.secondary).lineSpacing(3)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+  }
+}
+
+@MainActor private struct ReferenceActions: View {
+  let session: ProgressSession
+  let site: InstalledSite
+  let code: String?
+  let url: URL?
+  let domain: String?
+  let locale: String
+  let incognito: Bool
+  let tr: (String) -> String
+  @State private var searching = false
+  @State private var copied = false
+  @State private var original = false
+  @Environment(\.dynamicTypeSize) private var typeSize
+
+  var body: some View {
+    let code = code?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    if !code.isEmpty || url != nil {
+      let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+                                                : AnyLayout(HStackLayout(spacing: 14))
+      layout {
+        if !code.isEmpty {
           Button {
-        #if os(iOS)
-        UIPasteboard.general.string=code
-        #elseif os(macOS)
-        NSPasteboard.general.clearContents();NSPasteboard.general.setString(code,forType:.string)
-        #endif
-        copied=true
+            #if os(iOS)
+            UIPasteboard.general.string = code
+            #elseif os(macOS)
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(code, forType: .string)
+            #endif
+            copied = true
           } label: {
-            Label(tr(copied ? "已复制" : "复制编号"), systemImage: copied ? "checkmark" : "doc.on.doc").font(.subheadline.weight(.medium))
-          }.parkSecondary().accessibilityIdentifier("reference-copy-code")
+            HStack(spacing: 7) {
+              Text(verbatim: code).font(.system(.subheadline, design: .monospaced, weight: .semibold))
+                .foregroundStyle(.primary).multilineTextAlignment(.leading)
+              Image(systemName: copied ? "checkmark" : "doc.on.doc").font(.footnote)
+            }.frame(minHeight: 44).contentShape(Rectangle())
+          }.buttonStyle(.plain).accessibilityIdentifier("reference-copy-code")
+            .accessibilityLabel(tr(copied ? "已复制" : "复制编号") + " " + code)
         }
-        Button { searching = true } label: {
-          Label(tr("跨站查找版本"), systemImage: "magnifyingglass").frame(maxWidth: .infinity)
-        }.parkPrimary().accessibilityIdentifier("reference-find-code")
-        .sheet(isPresented:$searching){
-          AggregateSearchPage(session:session,locale:locale,incognito:incognito,tr:tr,back:{searching=false},initialKeyword:code,category:domain,metadataOnly:false)
+        if !typeSize.isAccessibilitySize { Spacer(minLength: 0) }
+        if !code.isEmpty {
+          Button { searching = true } label: {
+            ViewThatFits(in: .horizontal) {
+              Label(tr("搜索"), systemImage: "magnifyingglass").fixedSize()
+              Image(systemName: "magnifyingglass")
+            }.font(.subheadline.weight(.semibold)).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+          }.buttonStyle(.plain).accessibilityLabel(tr("跨站查找版本")).accessibilityIdentifier("reference-find-code")
+            .sheet(isPresented: $searching) {
+              AggregateSearchPage(session: session, locale: locale, incognito: incognito, tr: tr,
+                                  back: { searching = false }, initialKeyword: code, category: domain, metadataOnly: false).parkModalRoot()
+            }
         }
-      }.padding(16).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 20))
+        if let url {
+          Button { original = true } label: {
+            ViewThatFits(in: .horizontal) {
+              Label(tr("打开原站"), systemImage: "arrow.up.forward.square").fixedSize()
+              Image(systemName: "arrow.up.forward.square")
+            }.font(.subheadline.weight(.semibold)).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+          }.buttonStyle(.plain).accessibilityLabel(tr("打开原站") + " " + (url.host ?? site.key))
+            .accessibilityIdentifier("reference-open-original")
+            .sheet(isPresented: $original) {
+              RankedOriginalPage(url: url, site: site, incognito: incognito, tr: tr) { original = false }
+            }
+        }
+      }.foregroundStyle(Color.accentColor)
     }
   }
 }
@@ -445,30 +579,10 @@ struct DiscoveryTab: View {
   @State private var failure:String?
   @State private var notice:String?
   @State private var copied:String?
-  @State private var image:Selection?
   @StateObject private var prompt=SitePrompt()
-  private struct Selection:Identifiable { let id:Int }
 
   var body:some View {
     Group {
-      if !item.imageURLs.isEmpty {
-        DisclosureGroup(tr("预览图")){
-          ScrollView(.horizontal, showsIndicators: false) {
-            LazyHStack(spacing: 10) {
-              ForEach(item.imageURLs.indices,id:\.self){idx in
-                Button { image = Selection(id: idx) } label: {
-                  ParkCoverImage(session: session, source: site.key, address: item.imageURLs[idx].absoluteString,
-                                 aspect: 1.35, placeholder: "photo", maxDecodeSize: 320).frame(width: 150)
-                }.buttonStyle(.plain)
-                 .accessibilityLabel(tr("预览图 {index}").replacingOccurrences(of:"{index}",with:String(idx+1)))
-              }
-            }.padding(.top, 12)
-          }.frame(height: 130)
-        }.padding(16).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 20))
-         .sheet(item:$image){selection in
-          ReferencePhoto(session:session,library:library,site:site.key,urls:item.imageURLs,start:selection.id,tr:tr,close:{image=nil})
-        }
-      }
       if site.metadataMagnets {
         DisclosureGroup(tr("磁链资源"),isExpanded:$expanded){
           if let failure {
@@ -510,59 +624,136 @@ struct DiscoveryTab: View {
   }
 }
 
-@MainActor private struct ReferencePhoto:View {
-  let session:ProgressSession
-  let library:SourceLibrary
-  let site:String
-  let urls:[URL]
-  let tr:(String)->String
-  let close:()->Void
-  @State private var index:Int
-  @State private var image:CGImage?
-  @State private var failed=false
-  @State private var attempt=0
-  @State private var zoom:CGFloat=1
-  @GestureState private var pinch:CGFloat=1
-  init(session:ProgressSession,library:SourceLibrary,site:String,urls:[URL],start:Int,tr:@escaping(String)->String,close:@escaping()->Void){
-    self.session=session;self.library=library;self.site=site;self.urls=urls;self.tr=tr;self.close=close;_index=State(initialValue:start)
+@MainActor private struct ReferencePhoto: View {
+  let session: ProgressSession
+  let library: SourceLibrary
+  let site: String
+  let urls: [URL]
+  let tr: (String) -> String
+  let close: () -> Void
+  @State private var index: Int
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @Environment(\.dataSavingMode) private var savingMode
+
+  init(session: ProgressSession, library: SourceLibrary, site: String, urls: [URL], start: Int,
+       tr: @escaping (String) -> String, close: @escaping () -> Void) {
+    self.session = session
+    self.library = library
+    self.site = site
+    self.urls = urls
+    self.tr = tr
+    self.close = close
+    _index = State(initialValue: min(max(0, start), max(0, urls.count - 1)))
   }
-  var body:some View{
-    VStack{
-      HStack{
-        Button(tr("关闭"),action:close)
-        Spacer()
-        Button{move(-1)}label:{Image(systemName:"chevron.backward")}.accessibilityLabel(tr("上一页")).disabled(index==0)
-        Text("\(index+1) / \(urls.count)").monospacedDigit()
-        Button{move(1)}label:{Image(systemName:"chevron.forward")}.accessibilityLabel(tr("下一页")).disabled(index+1>=urls.count)
-      }.padding()
-      if let image {
-        GeometryReader { geo in
-          let fit=min(geo.size.width/CGFloat(image.width),geo.size.height/CGFloat(image.height))
-          let scale=max(1,min(6,zoom*pinch))
-          ScrollView([.horizontal,.vertical]){
-            Image(decorative:image,scale:1).resizable()
-              .frame(width:CGFloat(image.width)*fit*scale,height:CGFloat(image.height)*fit*scale)
-              .frame(minWidth:geo.size.width,minHeight:geo.size.height)
-              .simultaneousGesture(MagnificationGesture().updating($pinch){v,s,_ in s=v}.onEnded{zoom=max(1,min(6,zoom*$0))})
-              .onTapGesture(count:2){zoom=zoom>1 ? 1:2}
-          }
+
+  var body: some View {
+    VStack(spacing: 0) {
+      HStack(spacing: 12) {
+        Button(action: close) { ParkControlIcon(symbol: "xmark") }
+          .parkRoundButton().accessibilityLabel(tr("关闭")).keyboardShortcut(.cancelAction)
+          .parkEdgeBack(close)
+        Spacer(minLength: 0)
+        if urls.count > 1 {
+          HStack(spacing: 4) {
+            Button { move(-1) } label: { ParkControlIcon(symbol: "chevron.backward") }
+              .accessibilityLabel(tr("上一页")).accessibilityIdentifier("reference-previous")
+              .keyboardShortcut(.leftArrow, modifiers: []).disabled(index == 0)
+            Text("\(index + 1) / \(urls.count)").font(.subheadline.bold().monospacedDigit())
+              .lineLimit(1).minimumScaleFactor(0.7).frame(minWidth: 52)
+              .accessibilityIdentifier("reference-page-count")
+              .accessibilityLabel(tr("预览图")).accessibilityValue("\(index + 1)/\(urls.count)")
+              .accessibilityAdjustableAction { direction in
+                switch direction {
+                case .increment: move(1)
+                case .decrement: move(-1)
+                @unknown default: break
+                }
+              }
+            Button { move(1) } label: { ParkControlIcon(symbol: "chevron.forward") }
+              .accessibilityLabel(tr("下一页")).accessibilityIdentifier("reference-next")
+              .keyboardShortcut(.rightArrow, modifiers: []).disabled(index + 1 == urls.count)
+          }.buttonStyle(.plain).parkGlass(radius: 24)
         }
-      } else if failed {
-        Text(tr("图片加载失败"));Button(tr("重试")){failed=false;attempt+=1}
-      }else{ProgressView()}
-    }.task(id:[index,attempt]){
-      let requested=index
-      guard urls.indices.contains(requested) else{failed=true;return}
-      do{
-        let asset=try await session.siteImage(library,site:site,address:urls[requested].absoluteString)
-        let value=try await decodedPage(asset,maxSize:4096)
-        try Task.checkCancellation();guard index==requested else{return};image=value
-      }catch{if !Task.isCancelled && index==requested{failed=true}}
-    }
+      }.parkHeader()
+      if urls.isEmpty {
+        ParkEmptyState(icon: "photo", title: tr("暂无内容"))
+      } else {
+        #if os(iOS)
+        TabView(selection: $index) {
+          ForEach(urls.indices, id: \.self) { position in
+            page(position).tag(position)
+          }
+        }.tabViewStyle(.page(indexDisplayMode: .never))
+        #else
+        page(index).id(index)
+        #endif
+      }
+    }.nextCanvas()
   }
-  private func move(_ off:Int){
-    guard urls.indices.contains(index+off) else{return}
-    image=nil;failed=false;zoom=1;index+=off
+
+  private func page(_ position: Int) -> some View {
+    let distance = abs(position - index)
+    return ZStack {
+      Color.clear
+      if distance == 0 || (distance == 1 && savingMode == .off && !ErokoBudget.constrained) {
+        ReferencePhotoPage(session: session, library: library, site: site, url: urls[position],
+                           position: position, active: distance == 0, tr: tr)
+          .id(urls[position])
+      }
+    }.contentShape(Rectangle())
+  }
+
+  private func move(_ offset: Int) {
+    let next = index + offset
+    guard urls.indices.contains(next) else { return }
+    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.24)) { index = next }
+  }
+}
+
+@MainActor private struct ReferencePhotoPage: View {
+  let session: ProgressSession
+  let library: SourceLibrary
+  let site: String
+  let url: URL
+  let position: Int
+  let active: Bool
+  let tr: (String) -> String
+  @State private var image: CGImage?
+  @State private var decodedLimit = 0
+  @State private var failed = false
+  @State private var attempt = 0
+
+  var body: some View {
+    // Each page owns its request. Adjacent pages only retain a screen preview.
+    let size = active ? 4096 : 1024
+    ZStack {
+      if let image {
+        ErokoPicture(pixels: image, title: tr("预览图 {index}").replacingOccurrences(of: "{index}", with: String(position + 1)),
+                     open: nil, maximumZoom: 6)
+          .id(active)
+      } else if failed {
+        VStack(spacing: 12) {
+          Text(tr("图片加载失败")).foregroundStyle(.secondary)
+          Button { attempt += 1 } label: { Label(tr("重试"), systemImage: "arrow.clockwise") }.parkSecondary()
+        }
+      } else {
+        ProgressView()
+      }
+    }.frame(maxWidth: .infinity, maxHeight: .infinity)
+      .task(id: [size, attempt]) {
+        failed = false
+        // A small original has the same pixels at both decoding limits.
+        if let image, decodedLimit == size || max(image.width, image.height) < min(size, decodedLimit) { return }
+        do {
+          if !active { try await Task.sleep(for: .milliseconds(180)) }
+          let value = try await remoteImage(session, library: library, source: site, address: url.absoluteString, size: size)
+          try Task.checkCancellation()
+          image = value
+          decodedLimit = size
+        } catch {
+          if !Task.isCancelled { failed = true }
+        }
+      }
   }
 }
 
@@ -584,7 +775,11 @@ struct DiscoveryTab: View {
   @State private var selected = Set<String>()
   @State private var removing = false
   @State private var updates: [ProgressSession.SiteUpdate] = []
-  @State private var notice: String?
+  private enum UpdateStatus {
+    case checking, current, partial, unavailable(String)
+  }
+  @State private var updateStatus: UpdateStatus?
+  @State private var checkRequest = 0
   @State private var adding = false
   @State private var address = ""
   @State private var repository: [ProgressSession.RepositorySite] = []
@@ -593,13 +788,18 @@ struct DiscoveryTab: View {
   @State private var autoCheck = false
   @State private var pendingUpdate: ProgressSession.SiteUpdate?
 
+  private var checking: Bool {
+    if case .checking = updateStatus { return true }
+    return false
+  }
+
   private var chosen: [ProgressSession.ManagedSite] { rows.filter { selected.contains($0.id) } }
   private var removable: [ProgressSession.ManagedSite] { chosen.filter(\.thirdParty) }
   private var linkKeys: [String] { repository.filter { $0.linkVersion != nil }.compactMap(\.key) }
 
   @ViewBuilder private var actions: some View {
     if selecting {
-      HStack {
+      ParkFlowLayout(spacing: 8, lineSpacing: 6) {
         Button(tr("取消")) { selecting = false; selected.removeAll() }
         Button(tr(selected.count == rows.count ? "取消全选" : "全选")) {
           selected = selected.count == rows.count ? [] : Set(rows.map(\.id))
@@ -619,16 +819,40 @@ struct DiscoveryTab: View {
         }.disabled(selected.isEmpty)
       }
     } else {
-      HStack {
+      ParkFlowLayout(spacing: 8, lineSpacing: 6) {
         Button(tr("批量操作")) { selecting = true }.disabled(rows.isEmpty)
         Button(tr("添加站点")) { adding = true }
-        Button(tr("检查更新")) { Task { await checkUpdates() } }
+        Button(tr("检查更新")) { checkRequest += 1 }.accessibilityIdentifier("sites-check-updates")
       }
     }
-    if let notice { Text(tr(notice)).font(.caption) }
     if !updates.isEmpty && !selecting {
       Button(tr("更新全部") + " (\(updates.count))") { applyingUpdates = true }
     }
+  }
+
+  private func statusRow(_ status: UpdateStatus) -> some View {
+    HStack(spacing: 12) {
+      Group {
+        switch status {
+        case .checking: ProgressView().controlSize(.small)
+        case .current: Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+        case .partial, .unavailable: Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+        }
+      }.font(.title2).frame(width: 32).accessibilityHidden(true)
+      Group {
+        switch status {
+        case .checking: Text(tr("正在检查更新…"))
+        case .current: Text(tr("站点已是最新版本"))
+        case .partial: Text(tr("部分站点更新失败"))
+        case .unavailable(let message): Text(tr(message))
+        }
+      }.font(.subheadline.weight(.medium)).fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityIdentifier("sites-update-status")
+      if case .unavailable = status {
+        Button(tr("重试")) { checkRequest += 1 }.buttonStyle(.borderless)
+      }
+    }.frame(minHeight: 40).accessibilityElement(children: .contain)
   }
 
   @ViewBuilder private var updateList: some View {
@@ -655,14 +879,12 @@ struct DiscoveryTab: View {
             if displayOrder.measured { Button(tr("恢复原显示顺序")) { displayOrder.clear() } }
             Button(tr("恢复站点默认顺序")) { confirm = true }
           } label: { ParkControlIcon(symbol: "ellipsis") }
-            .parkRoundButton().accessibilityLabel(tr("更多")).disabled(measuring)
+            .parkRoundButton().accessibilityLabel(tr("更多")).disabled(measuring || checking)
         }
       }.parkHeader()
-      ScrollView(.horizontal, showsIndicators: false) {
-        VStack(alignment: .leading, spacing: 8) { actions }
-          .parkSecondary().lineLimit(1).fixedSize().disabled(measuring)
-          .padding(.horizontal, ParkGap.page).padding(.vertical, 4)
-      }.fixedSize(horizontal: false, vertical: true)
+      VStack(alignment: .leading, spacing: 8) { actions }
+        .parkSecondary().disabled(measuring || checking)
+        .padding(.horizontal, ParkGap.page).padding(.vertical, 4)
       if measuring {
         HStack(spacing: 12) {
           ProgressView()
@@ -670,16 +892,24 @@ struct DiscoveryTab: View {
         }.padding(.horizontal, ParkGap.page)
       }
       if failed { Button(tr("重试")) { Task { await update {} } }.padding(.horizontal, ParkGap.page) }
-      if busy { ProgressView().frame(maxWidth: .infinity).padding(.vertical, 4) }
+      if busy && !checking { ProgressView().frame(maxWidth: .infinity).padding(.vertical, 4) }
       List {
         if !selecting {
-          Toggle(tr("自动检查"), isOn: Binding(get: { autoCheck }, set: { value in
-            Task { await update {
-              try await session.setPrivacyPreference("autoSourceUpdates", enabled: value)
-              autoCheck = value
-            } }
-          }))
-          .disabled(measuring)
+          Section {
+            if let updateStatus { statusRow(updateStatus) }
+            Toggle(isOn: Binding(get: { autoCheck }, set: { value in
+              Task { await update {
+                try await session.setPrivacyPreference("autoSourceUpdates", enabled: value)
+                autoCheck = value
+              } }
+            })) {
+              HStack(spacing: 12) {
+                Image(systemName: "arrow.triangle.2.circlepath").font(.title3.weight(.medium))
+                  .foregroundStyle(NextTheme.accent).frame(width: 32).accessibilityHidden(true)
+                Text(tr("自动检查"))
+              }
+            }.disabled(measuring)
+          }
           if !updates.isEmpty { Section(header: Text(tr("确认前请核对插件来源和版本。"))) { updateList } }
           if !repository.isEmpty {
             Section(header: Text(tr("添加站点"))) {
@@ -691,7 +921,7 @@ struct DiscoveryTab: View {
                       try await session.linkSites(library, address: url, keys: linkKeys)
                       repository = []
                     }
-                    if !failed { await checkUpdates() }
+                    if !failed { checkRequest += 1 }
                   }
                 }
               }
@@ -742,8 +972,11 @@ struct DiscoveryTab: View {
             }.frame(minHeight: 48).disabled(measuring)
           }
         }
-      }.parkInsetList()
-    }.parkCanvas(ParkTone.iris).disabled(busy)
+      }.parkInsetList().contentMargins(.top, 8, for: .scrollContent).disabled(checking)
+    }.parkCanvas(ParkTone.iris).disabled(busy && !checking)
+    .task(id: checkRequest) {
+      if checkRequest > 0 { await checkUpdates() }
+    }
     .sheet(item: $editingSite) { site in
       SiteSettingsPage(session: session, library: library, managed: site, locale: locale, tr: tr)
         .id(site.id)
@@ -815,7 +1048,7 @@ struct DiscoveryTab: View {
     displayOrder.clear()
     NotificationCenter.default.post(name: .parkSiteOrderChanged, object: nil)
     updates.removeAll()
-    notice = nil
+    updateStatus = nil
   }
 
   private func edit(_ action: String, _ category: String? = nil) {
@@ -829,16 +1062,23 @@ struct DiscoveryTab: View {
   }
 
   private func checkUpdates() async {
-    await update {
+    guard !busy else { return }
+    busy = true
+    defer { busy = false }
+    updateStatus = .checking
+    do {
       let result = try await session.siteUpdates(library)
+      try Task.checkCancellation()
       updates = result.0
-      notice = result.1 ? "部分站点更新失败" : (updates.isEmpty ? "站点已是最新版本" : nil)
+      updateStatus = result.1 ? .partial : (updates.isEmpty ? .current : nil)
+    } catch {
+      updateStatus = Task.isCancelled ? nil : .unavailable(siteMessage(error))
     }
   }
 
   private func install(_ items: [ProgressSession.SiteUpdate]) async {
     await update {
-      notice = nil
+      updateStatus = nil
       for item in items {
         try Task.checkCancellation()
         do {
@@ -846,7 +1086,7 @@ struct DiscoveryTab: View {
           updates.removeAll { $0.id == item.id }
           displayOrder.clear()
           NotificationCenter.default.post(name: .parkSiteOrderChanged, object: nil)
-        } catch { notice = "部分站点更新失败" }
+        } catch { updateStatus = .partial }
       }
     }
   }

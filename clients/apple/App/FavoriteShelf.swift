@@ -176,7 +176,7 @@ private extension View {
                 Text(tr("加载失败"))
                 if choice == nil { Button(tr("重试")) { request += 1 } }
             }
-            Button(tr("取消"), action: cancel)
+            Button(tr("取消"), action: cancel).parkEdgeBack(enabled: site == nil, cancel)
         }
         .padding().shelfSheetSize().disabled(busy).interactiveDismissDisabled(busy)
         .siteConfirmation(prompt, tr: tr)

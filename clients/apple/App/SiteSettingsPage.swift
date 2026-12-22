@@ -351,7 +351,10 @@ private extension PluginOptionValue {
   }
 
   var body: some View {
-    ErokoSheet(title: tr("网页登录"), closeTitle: tr("取消"), close: cancel, closeID: "login-close") {
+    ErokoSheet(title: tr("网页登录"), closeTitle: tr("取消"), close: cancel, closeID: "login-close",
+               edgeBack: {
+                 if navigation.back { navigation.page?.goBack() } else { cancel() }
+               }) {
       if submitting {
         ProgressView()
       } else {
@@ -388,6 +391,9 @@ private extension PluginOptionValue {
               Label(tr("重试"), systemImage: "arrow.clockwise")
             }.parkSecondary()
           }.frame(maxWidth: .infinity).padding()
+        } else if submitting {
+          Text(tr("正在核对登录状态…"))
+            .font(.footnote).foregroundStyle(.secondary).padding(.vertical, 10)
         } else if window != nil {
           Text(tr(message ?? "请在页面中登录；已看到账号或正常资源页时，可点击完成重新检查登录状态"))
             .font(.footnote).foregroundStyle(message == nil ? Color.secondary : Color.primary)
@@ -421,14 +427,20 @@ private extension PluginOptionValue {
         }
       }
       do {
-        guard canSubmit, let window, let page = navigation.page else { return }
+        guard canSubmit, let window, let page = navigation.page else { throw WebLoginIssue.pageChanged }
         let result = try await window.finish(in: page, session: session, library: library)
         try Task.checkCancellation()
         complete(result)
-      } catch SourceFailure.LoginRequired, SourceFailure.Configuration {
-        // A public login page can set an anonymous cookie with the same name.
-        // The adapter may reject its format before checking account status.
-        message = "尚未识别到登录，请确认网页显示账号后点击完成；如有验证提示，请先完成验证"
+      } catch WebLoginIssue.pageChanged {
+        message = "请等网页加载完成后再点「完成」"
+      } catch WebLoginIssue.incompleteSession {
+        message = "未读取到完整的登录信息，请确认已登录并刷新网页"
+      } catch SourceFailure.ConfirmationRequired {
+        message = "站点验证暂未完成"
+      } catch SourceFailure.LoginRequired {
+        message = "站点未确认当前账号，请在网页中重新登录"
+      } catch SourceFailure.Parse {
+        message = "无法识别站点返回的账号信息，请检查站点更新"
       } catch {
         if !Task.isCancelled {
           message = siteMessage(error)

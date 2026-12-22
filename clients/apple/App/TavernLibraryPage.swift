@@ -301,6 +301,10 @@ struct TavernRow: View {
     }
 
     private var card: Bool { draft.target.kind == "character" }
+    private func leaveEditor() {
+        if let base = draft.previewBase { draft.content = base; draft.previewBase = nil }
+        else { action { try await draft.flush(); close() } }
+    }
     private var root: [String: Any] { draft.root }
     private var nested: Bool { root["data"] is [String: Any] && (card || root["entries"] == nil) }
     private var prefix: [String] { nested ? ["data"] : [] }
@@ -416,15 +420,13 @@ struct TavernRow: View {
             }
             .formStyle(.grouped).disabled(busy)
             .navigationTitle(tr(card ? "编辑角色卡" : "编辑世界书"))
+            .parkEdgeBack(enabled: !busy, leaveEditor)
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             #endif
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button {
-                        if let base = draft.previewBase { draft.content = base; draft.previewBase = nil }
-                        else { action { try await draft.flush(); close() } }
-                    } label: {
+                    Button(action: leaveEditor) {
                         Label(tr("返回"), systemImage: "chevron.backward").labelStyle(.iconOnly)
                     }.disabled(busy)
                 }

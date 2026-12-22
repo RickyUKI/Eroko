@@ -25,8 +25,35 @@ import SwiftUI
   @State private var term = ""
   @State private var revision = 0
   @State private var reload = 0
+  @State private var loadedScope: Int?
   @State private var search = ErokoSearchModel()
   @StateObject private var prompt = SitePrompt()
+  @StateObject private var groupPrompt = SitePrompt()
+  @State private var stream = ResultStream()
+
+  // A pushed page hides the previous list. Keep its search cursor until the
+  // query changes or the entire search leaves the navigation stack.
+  @MainActor private final class ResultStream {
+    private var listener: Task<Void, Never>?
+    private(set) var revision: Int?
+
+    func open(_ batch: AggregateSearch, in search: ErokoSearchModel, revision: Int, expected: Int) {
+      cancel()
+      self.revision = revision
+      listener = Task {
+        guard !Task.isCancelled else { await batch.close(); return }
+        await search.open(batch, expected: expected)
+      }
+    }
+
+    func cancel() {
+      listener?.cancel()
+      listener = nil
+      revision = nil
+    }
+
+    deinit { listener?.cancel() }
+  }
   @State private var batch: AggregateSearch?
   @State private var confirmation: Confirmation?
   @State private var requestedSource: String?
@@ -80,19 +107,23 @@ import SwiftUI
   @State private var confirmReveal=false
   @State private var status: String?
 
-  private var searchBar: some View {
+  private func closeGroup() {
+    requestedSource = nil
+    confirmation = nil
+    group = nil
+  }
+
+  private func searchBar(group: String?) -> some View {
     HStack {
-      ParkBack(tr("返回")) {
-        if group != nil { group = nil } else { back() }
-      }
-      if let group, let row = rows.first(where: { $0.id == group }) {
-        Text(row.site.name ?? row.id).font(.headline)
+      ParkBack(tr("返回"), action: group == nil ? back : closeGroup)
+      if let group {
+        Text(rows.first(where: { $0.id == group })?.site.name ?? group).font(.headline)
       } else {
         ParkSearchField(title: tr("搜索"), text: $query, clearTitle: tr("清空")) { submit() }.focused($queryFocused)
           .accessibilityIdentifier("aggregate-keyword")
         ParkSearchSubmit(title: tr("搜索"), action: { submit() }).accessibilityIdentifier("aggregate-submit").disabled(scope == nil)
         if metadataOnly && (!query.isEmpty || !term.isEmpty) {
-          Button(tr("清空")){query="";term="";group=nil;search.reset();initialConsumed=true;revision+=1}
+          Button(tr("清空")){query="";term="";search.reset();initialConsumed=true;revision+=1}
             .accessibilityIdentifier("reference-clear-search")
         }
         if category == nil {
@@ -104,7 +135,7 @@ import SwiftUI
     }.parkHeader()
   }
 
-  private func searchResults(for row: SiteSearchSection) -> some View {
+  private func searchResults(for row: SiteSearchSection, grouped: Bool) -> some View {
     Section {
 
       let visible = hidePreviews ? row.items.filter { !$0.onlyPreviews } : row.items
@@ -127,8 +158,8 @@ import SwiftUI
               .labelStyle(.iconOnly).parkRoundButton().accessibilityLabel(tr("重试"))
           } label: { Text(tr(siteMessage(error))).font(.callout).foregroundStyle(.secondary) }
         }
-      } else if row.hasNext && group == nil && search.total > 1 {
-        Button { group = row.id } label: {
+      } else if row.hasNext && !grouped && search.total > 1 {
+        Button { queryFocused = false; group = row.id } label: {
           Label(tr("查看全部结果"), systemImage: "arrow.right.circle").frame(minHeight: 44)
         }.accessibilityHint(row.site.name ?? row.id).accessibilityIdentifier("results:" + row.id)
       } else if row.hasNext {
@@ -189,7 +220,8 @@ import SwiftUI
     do {
       // Present the existing challenge via the same isolated flow as a single
       // site. Never issue an extra request just to rediscover the challenge.
-      let ticket: ManualRead = try await prompt.perform { ticket in
+      let presenter = group == nil ? prompt : groupPrompt
+      let ticket: ManualRead = try await presenter.perform { ticket in
         guard let ticket else { throw SiteReadError.confirmation(request.read) }
         return ticket
       }
@@ -223,127 +255,189 @@ import SwiftUI
     }
   }
 
-  var body: some View {
-    Group {
-      if let direct,let library=InstalledSources.library {
-        SiteDetails(session:session,library:library,site:direct.site,workId:direct.work,preview:nil,locale:locale,incognito:incognito,tr:tr){self.direct=nil}
-      }else if let target=suggestedRoute,let library=InstalledSources.library {
-        SourceResults(session:session,library:library,site:target.site,locale:locale,incognito:incognito,tr:tr,
-                      startingTag:DetailSearchTag(name:target.word),close:{suggestedRoute=nil})
-          .id([target.site.key,target.word])
-      }else if let selected, let library = InstalledSources.library {
-        if metadataOnly {
-          ReferenceDetailPage(session: session, library: library, site: selected.site, id: selected.item.id, locale:locale,incognito:incognito,domain:domain,tr: tr) { self.selected = nil }
-        } else { SiteDetails(session: session, library: library, site: selected.site, workId: selected.item.id,
-                    preview: selected.item, locale: locale, incognito: incognito, tr: tr) {
-          self.selected = nil
-        } }
-      } else {
-        VStack(alignment: .leading) {
-          searchBar
-          if !metadataOnly {
-            ScrollView(.horizontal, showsIndicators: false) {
-              HStack(spacing: 10) {
-                if group == nil {
-                  Group {
-                    PasteButton(payloadType: String.self) { values in
-                      guard let text = values.first?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { return }
-                      query = text
-                      submit()
-                    }.disabled(scope == nil)
+  private var showingDetail: Bool {
+    InstalledSources.library != nil && (direct != nil || suggestedRoute != nil || selected != nil)
+  }
+
+  private func closeDetail() {
+    direct = nil
+    suggestedRoute = nil
+    selected = nil
+  }
+
+  private func resultsPage(group: String?) -> some View {
+    ParkPush(isPresented: self.group == group && showingDetail, back: closeDetail) {
+      VStack(alignment: .leading) {
+        searchBar(group: group)
+        if !metadataOnly {
+          ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 10) {
+              if group == nil {
+                Group {
+                  PasteButton(payloadType: String.self) { values in
+                    guard let text = values.first?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { return }
+                    query = text
+                    submit()
+                  }.disabled(scope == nil)
+                }
+                if category == nil && !availableDomains.isEmpty {
+                  Picker(tr("内容分类"), selection: $selectedDomain) {
+                    Text(tr("全部分类")).tag("")
+                    ForEach(availableDomains,id: \.self) { value in Text(tr(appleCategoryOptions.first { $0.id == value }?.label ?? value)).tag(value) }
                   }
-                  if category == nil && !availableDomains.isEmpty {
-                    Picker(tr("内容分类"), selection: $selectedDomain) {
-                      Text(tr("全部分类")).tag("")
-                      ForEach(availableDomains,id: \.self) { value in Text(tr(appleCategoryOptions.first { $0.id == value }?.label ?? value)).tag(value) }
-                    }
-                    .pickerStyle(.menu).fixedSize()
-                    .accessibilityIdentifier("aggregate-domain")
-                    .onChange(of: selectedDomain) {
-                      scope = nil
-                      search.reset(); revealBlocked=false; hidePreviews=false
-                      translatedWords=[]; status=nil; referenceError=false
-                      term = ""
-                      query = ""
-                      history = []
-                      revision += 1
-                      reload += 1
-                    }
+                  .pickerStyle(.menu).fixedSize()
+                  .accessibilityIdentifier("aggregate-domain")
+                  .onChange(of: selectedDomain) {
+                    scope = nil
+                    search.reset(); revealBlocked=false; hidePreviews=false
+                    translatedWords=[]; status=nil; referenceError=false
+                    term = ""
+                    query = ""
+                    history = []
+                    revision += 1
+                    reload += 1
                   }
                 }
-                if scope != nil {
-                  Menu(tr("筛选")){
-                    Button(tr(revealBlocked ? "隐藏被过滤内容":"显示被过滤内容")){
-                      if revealBlocked {setReveal(false)}else{confirmReveal=true}
-                    }
-                    Button(tr(hidePreviews ? "显示预览内容":"隐藏预览内容")){hidePreviews.toggle()}
-                  }.accessibilityIdentifier("aggregate-result-visibility")
-                  if group==nil {
-                    Button(tr("多语言搜索")){queryFocused=false;translatePrompt=true}
-                      .disabled(query.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
-                  }
-                }
-              }.parkSecondary().lineLimit(1).fixedSize().frame(minHeight: 52).padding(.horizontal, 16).padding(.vertical, 4)
-            }.fixedSize(horizontal: false, vertical: true)
-          }
-          if historyError && !incognito {
-            HStack {Text(tr("保存失败，请重试"));Button(tr("重试")){editHistory(.read)}}.padding(.horizontal)
-          }
-          if let status {
-            VStack(spacing: 10) {
-              Text(tr(status)).multilineTextAlignment(.center)
-              if scope == nil { Button(tr("重试")) { reload += 1 }.parkSecondary() }
-              else if referenceError { Button(tr("重试")) { statusReset(); revision += 1 }.parkSecondary() }
-            }.frame(maxWidth: .infinity).padding(.horizontal, ParkGap.page)
-          } else if scope == nil { ProgressView().frame(maxWidth: .infinity, minHeight: 44) }
-          searchProgress
-          List {
-            if !referenceKey.isEmpty,choicesFor==referenceKey,!choices.isEmpty {
-              Section(header:Text(tr("选择作品"))){
-                ForEach(choices){hit in Button((hit.site.name ?? hit.site.key)+"  "+hit.work){queryFocused=false;direct=hit}}
               }
+              if scope != nil {
+                Menu(tr("筛选")){
+                  Button(tr(revealBlocked ? "隐藏被过滤内容":"显示被过滤内容")){
+                    if revealBlocked {setReveal(false)}else{confirmReveal=true}
+                  }
+                  Button(tr(hidePreviews ? "显示预览内容":"隐藏预览内容")){hidePreviews.toggle()}
+                }.accessibilityIdentifier("aggregate-result-visibility")
+                if group==nil {
+                  Button(tr("多语言搜索")){queryFocused=false;translatePrompt=true}
+                    .disabled(query.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
+                }
+              }
+            }.parkSecondary().lineLimit(1).fixedSize().frame(minHeight: 52).padding(.horizontal, 16).padding(.vertical, 4)
+          }.fixedSize(horizontal: false, vertical: true)
+        }
+        if historyError && !incognito {
+          HStack {Text(tr("保存失败，请重试"));Button(tr("重试")){editHistory(.read)}}.padding(.horizontal)
+        }
+        if let status {
+          VStack(spacing: 10) {
+            Text(tr(status)).multilineTextAlignment(.center)
+            if scope == nil { Button(tr("重试")) { reload += 1 }.parkSecondary() }
+            else if referenceError { Button(tr("重试")) { statusReset(); revision += 1 }.parkSecondary() }
+          }.frame(maxWidth: .infinity).padding(.horizontal, ParkGap.page)
+        } else if scope == nil { ProgressView().frame(maxWidth: .infinity, minHeight: 44) }
+        searchProgress
+        List {
+          if !referenceKey.isEmpty,choicesFor==referenceKey,!choices.isEmpty {
+            Section(header:Text(tr("选择作品"))){
+              ForEach(choices){hit in Button((hit.site.name ?? hit.site.key)+"  "+hit.work){queryFocused=false;direct=hit}}
             }
-            if !suggestionKey.isEmpty && suggestionsFor==suggestionKey {
-              ForEach(suggestionSites){source in
-                if let words=suggestions[source.key],!words.isEmpty{
-                  Section(header:Text(source.name ?? source.key)){
-                    ForEach(words,id:\.keyword){suggestion in
-                      Button {
-                        queryFocused=false;suggestions=[:];suggestedRoute=(source,suggestion.keyword)
-                      } label: {
-                        VStack(alignment:.leading){Text(suggestion.label);if !suggestion.subtitle.isEmpty {Text(suggestion.subtitle).font(.caption).foregroundStyle(.secondary)}}
-                      }
+          }
+          if !suggestionKey.isEmpty && suggestionsFor==suggestionKey {
+            ForEach(suggestionSites){source in
+              if let words=suggestions[source.key],!words.isEmpty{
+                Section(header:Text(source.name ?? source.key)){
+                  ForEach(words,id:\.keyword){suggestion in
+                    Button {
+                      queryFocused=false;suggestions=[:];suggestedRoute=(source,suggestion.keyword)
+                    } label: {
+                      VStack(alignment:.leading){Text(suggestion.label);if !suggestion.subtitle.isEmpty {Text(suggestion.subtitle).font(.caption).foregroundStyle(.secondary)}}
                     }
                   }
                 }
               }
             }
-            if group == nil && !incognito && !metadataOnly && query.isEmpty && !history.isEmpty {
-              Section(header: Text(tr("搜索历史"))) {
-                ForEach(history,id: \.self) { word in
-                  HStack {
-                    Button(word) { query = word; submit() }
-                    Spacer()
-                    Button(role: .destructive) { editHistory(.remove(term: word)) } label: {
-                      Image(systemName: "trash").accessibilityLabel(tr("删除") + " " + word)
-                    }
-                  }.buttonStyle(.borderless)
-                }
-                Button(tr("清空"),role: .destructive) { editHistory(.clear) }
+          }
+          if group == nil && !incognito && !metadataOnly && query.isEmpty && !history.isEmpty {
+            Section(header: Text(tr("搜索历史"))) {
+              ForEach(history,id: \.self) { word in
+                HStack {
+                  Button(word) { query = word; submit() }
+                  Spacer()
+                  Button(role: .destructive) { editHistory(.remove(term: word)) } label: {
+                    Image(systemName: "trash").accessibilityLabel(tr("删除") + " " + word)
+                  }
+                }.buttonStyle(.borderless)
               }
-            }
-            ForEach(rows.filter { group == nil || $0.id == group }) { row in
-              searchResults(for: row)
-            }
-            if scope != nil && !term.isEmpty && rows.isEmpty && !search.running && !search.cancelled && status == nil && search.total == 0 { Text(tr("暂无内容")) }
-          }.parkInsetList().parkScroll().scrollDismissesKeyboard(.interactively).overlay {
-            if scope != nil && status == nil && term.isEmpty && query.isEmpty && rows.isEmpty && (history.isEmpty || incognito || metadataOnly) {
-              ParkEmptyState(icon: "magnifyingglass", title: tr("搜索"),
-                             detail: tr("搜索作品、标签，或粘贴链接 / 车号")).allowsHitTesting(false)
+              Button(tr("清空"),role: .destructive) { editHistory(.clear) }
             }
           }
-        }.nextCanvas()
+          ForEach(rows.filter { group == nil || $0.id == group }) { row in
+            searchResults(for: row, grouped: group != nil)
+          }
+          if scope != nil && !term.isEmpty && rows.isEmpty && !search.running && !search.cancelled && status == nil && search.total == 0 { Text(tr("暂无内容")) }
+        }.parkInsetList().parkScroll().scrollDismissesKeyboard(.interactively).overlay {
+          if scope != nil && status == nil && term.isEmpty && query.isEmpty && rows.isEmpty && (history.isEmpty || incognito || metadataOnly) {
+            ParkEmptyState(icon: "magnifyingglass", title: tr("搜索"),
+                           detail: tr("搜索作品、标签，或粘贴链接 / 车号")).allowsHitTesting(false)
+          }
+        }
+      }.nextCanvas()
+    } destination: {
+      if let library = InstalledSources.library {
+        if let direct {
+          SiteDetails(session: session, library: library, site: direct.site, workId: direct.work, preview: nil,
+            locale: locale, incognito: incognito, tr: tr, close: closeDetail)
+        } else if let target = suggestedRoute {
+          SourceResults(session: session, library: library, site: target.site, locale: locale, incognito: incognito,
+            tr: tr, startingTag: DetailSearchTag(name: target.word), close: closeDetail).id([target.site.key, target.word])
+        } else if let selected {
+          if metadataOnly {
+            ReferenceDetailPage(session: session, library: library, site: selected.site, id: selected.item.id,
+              locale: locale, incognito: incognito, domain: domain, tr: tr, back: closeDetail)
+          } else {
+            SiteDetails(session: session, library: library, site: selected.site, workId: selected.item.id,
+              preview: selected.item, locale: locale, incognito: incognito, tr: tr, close: closeDetail)
+          }
+        }
       }
+    }
+    .task(id: revision) {
+      guard self.group == group, stream.revision != revision else { return }
+      stream.cancel()
+      batch = nil
+      guard let library = InstalledSources.library, let scope, !term.isEmpty else { return }
+      if translatedWords.isEmpty && !metadataOnly {
+        let word=term,key=referenceKey
+        // Pure manifest lookup happens before an ordinary search can transmit a recognized work URL.
+        do {
+          let matches=try await session.recognizedSearchWorks(library,keyword:word,category:domain,linksOnly:true)
+          try Task.checkCancellation();guard term==word else{return}
+          if !matches.isEmpty{
+            search.reset();term=""
+            let found=matches.map{WorkChoice(site:$0.0,work:$0.1)}
+            if found.count==1{direct=found[0]}else{choices=found;choicesFor=key}
+            return
+          }
+        }catch {if !Task.isCancelled{referenceError=true;status="站点加载失败，请重试"};return}
+      }
+      let batch = AggregateSearch(session: session, library: library, keyword: term, scope: scope,revealBlocked:revealBlocked && !metadataOnly,translatedKeywords:translatedWords)
+      guard !Task.isCancelled else { await batch.close(); return }
+      self.batch = batch
+      stream.open(batch, in: search, revision: revision, expected: scope.sites.count { !scope.excluded.contains($0.key) })
+    }
+    .task(id: confirmation?.id) { [confirmation] in
+      if self.group == group, let confirmation { await verify(confirmation) }
+    }
+    .onChange(of: requestedRead != nil) {
+      guard self.group == group, let source = requestedSource, let read = requestedRead else { return }
+      requestedSource = nil
+      guard selected == nil, direct == nil, suggestedRoute == nil, !choosing, !translatePrompt,
+            !confirmReveal, !queryFocused, group == nil || group == source else { return }
+      confirm(source, read: read)
+    }
+    .siteConfirmation(group == nil ? prompt : groupPrompt, tr: tr)
+    .alert(tr("内容已屏蔽"), isPresented: Binding(
+      get: { self.group == group && confirmReveal }, set: { confirmReveal = $0 }
+    )) {
+      Button(tr("取消"), role: .cancel) {}
+      Button(tr("继续")) { setReveal(true) }
+    }
+  }
+
+  var body: some View {
+    ParkPush(isPresented: group != nil, back: closeGroup) {
+      resultsPage(group: nil)
+    } destination: {
+      if let group { resultsPage(group: group) }
     }.task(id:referenceKey){
       let key=referenceKey;choices=[];choicesFor=[]
       guard let word=key.first,let lib=InstalledSources.library else{return}
@@ -377,6 +471,7 @@ import SwiftUI
       revealBlocked=false;hidePreviews=false
       query="";term="";search.reset();group=nil;revision+=1;reload+=1
     }.task(id: reload) {
+      guard loadedScope != reload else { return }
       do {
         guard let library = InstalledSources.library else { throw SiteReadError.malformed }
         var full: SearchScope?
@@ -406,48 +501,20 @@ import SwiftUI
             if stamp==historyEpoch && key==historyScope {historyError=true}
           }
         }
+        loadedScope = reload
         if !initialConsumed && !initialKeyword.isEmpty && term.isEmpty { initialConsumed=true;query = initialKeyword; submit() }
         status = nil
       } catch { if !Task.isCancelled { status = "站点加载失败，请重试" } }
-    }.task(id: revision) {
-      guard let library = InstalledSources.library, let scope, !term.isEmpty else { return }
-      if translatedWords.isEmpty && !metadataOnly {
-        let word=term,key=referenceKey
-        // Pure manifest lookup happens before an ordinary search can transmit a recognized work URL.
-        do {
-          let matches=try await session.recognizedSearchWorks(library,keyword:word,category:domain,linksOnly:true)
-          try Task.checkCancellation();guard term==word else{return}
-          if !matches.isEmpty{
-            search.reset();term=""
-            let found=matches.map{WorkChoice(site:$0.0,work:$0.1)}
-            if found.count==1{direct=found[0]}else{choices=found;choicesFor=key}
-            return
-          }
-        }catch {if !Task.isCancelled{referenceError=true;status="站点加载失败，请重试"};return}
-      }
-      let batch = AggregateSearch(session: session, library: library, keyword: term, scope: scope,revealBlocked:revealBlocked && !metadataOnly,translatedKeywords:translatedWords)
-      guard !Task.isCancelled else { await batch.close(); return }
-      self.batch = batch
-      await search.open(batch, expected: scope.sites.count { !scope.excluded.contains($0.key) })
-      if self.batch === batch { self.batch = nil }
-    }
-    .task(id: confirmation?.id) { [confirmation] in
-      if let confirmation { await verify(confirmation) }
-    }
-    .onChange(of: requestedRead != nil) {
-      guard let source = requestedSource, let read = requestedRead else { return }
-      requestedSource = nil
-      guard selected == nil, direct == nil, suggestedRoute == nil, !choosing, !translatePrompt,
-            !confirmReveal, !queryFocused, group == nil || group == source else { return }
-      confirm(source, read: read)
     }
     .onChange(of: group) { requestedSource = nil }
     .onChange(of: revision) { requestedSource = nil; confirmation = nil }
     .onChange(of: search.cancelled) { if search.cancelled { requestedSource = nil; confirmation = nil } }
-    .onDisappear { requestedSource = nil; confirmation = nil }
-    .siteConfirmation(prompt, tr: tr)
-    .alert(tr("内容已屏蔽"),isPresented:$confirmReveal){
-      Button(tr("取消"),role:.cancel){};Button(tr("继续")){setReveal(true)}
+    .onDisappear {
+      guard group == nil, !showingDetail else { return }
+      stream.cancel()
+      batch = nil
+      requestedSource = nil
+      confirmation = nil
     }
     .sheet(isPresented: $choosing) {
       ErokoSheet(title: tr("站点"), closeTitle: tr("取消"), close: { choosing = false }) {

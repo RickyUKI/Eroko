@@ -78,6 +78,84 @@ for (const key of ['x', 'reddit']) {
   });
 }
 
+// Model the first-party responses after the web login, including a new
+// CSRF cookie on every /home read. All requests terminate in this fixture.
+async function xWebFixture({early, viewer, homeStatus=200, body, switchUser=false, viewerStatus=200}={}) {
+  const {account} = (await loadSource('x.js')).def;
+  const {source, values, events} = loginFixture(account);
+  const shell = [
+    'https://abs.twimg.com/x-web/entry-client-logged-out-demo.js',
+    'https://abs.twimg.com/x-web/entry-client-demo.js', 'A'.repeat(72),
+    '/graphql/early_demo/earlyActiveUserRequestQuery',
+    'id:"full_demo",metadata:{},name:"viewerQuery",operationKind:"query"',
+    '{"screen_name":"not_the_viewer"}'
+  ].join(' ');
+  const requests = [];
+  let version = 0;
+  source.http.get = async (url, options) => {
+    if (url === 'https://x.com/home') {
+      requests.push('home');
+      const update = {ct0: 'rotation-' + ++version};
+      if (switchUser) update.auth_token = 'another-account';
+      await source.cookies.set(account.cookieUrl, update);
+      return {status: homeStatus, ok: homeStatus === 200, body: body ?? shell};
+    }
+    const full = url.endsWith('/viewerQuery');
+    assert.equal(url, 'https://api.x.com/graphql/' +
+      (full ? 'full_demo/viewerQuery' : 'early_demo/earlyActiveUserRequestQuery'));
+    requests.push(full ? 'full' : 'early');
+    const cookies = await source.cookies.get(account.cookieUrl);
+    assert.equal(options.headers['X-CSRF-Token'], cookies.ct0);
+    return {status: viewerStatus, ok: viewerStatus === 200, json: () => ({data: full ? viewer : early})};
+  };
+  return {account, source, requests, events, login: () => account.login.call(source, values)};
+}
+
+test('X web login and subsequent account check use the current session and the signed-in user', async () => {
+  const user = {rest_id: '1482', core: {screen_name: 'fixture_user'}};
+  for (const early of [
+    {activeUser: user}, {active_user: user}, {viewer: {user_results: {result: user}}},
+    {viewer_v2: {user_result: {result: user}}}, {viewer: {user: {result: user}}},
+    {viewer: {userResult: {result: {id_str: '1482', screen_name: 'fixture_user'}}}}
+  ]) {
+    const {login, account, source, requests} = await xWebFixture({early});
+    assert.equal((await login()).name, 'fixture_user');
+    const status = await account.status.call(source);
+    assert.equal(status.loggedIn, true);
+    assert.equal(status.name, 'fixture_user');
+    assert.deepEqual(requests, ['home', 'early', 'home', 'early']);
+  }
+});
+
+test('X incomplete viewer metadata triggers one full viewer check, never a suggested profile', async () => {
+  const early = {viewer: {suggestions: [{__typename: 'User', rest_id: '1'}]}};
+  const viewer = {viewer: {user: {rest_id: '2', screen_name: 'self'}}};
+  const good = await xWebFixture({early, viewer});
+  assert.equal((await good.login()).name, 'self');
+  assert.deepEqual(good.requests, ['home', 'early', 'full']);
+  const bad = await xWebFixture({early, viewer: early});
+  await assert.rejects(bad.login(), errorCode('PARSE'));
+  assert.deepEqual(bad.requests, ['home', 'early', 'full']);
+  assert.equal(bad.source.store.get('account'), null);
+});
+
+test('X rejects changed or denied sessions and distinguishes website errors from sign-out', async () => {
+  for (const [options, code] of [
+    [{switchUser:true}, 'LOGIN_REQUIRED'],
+    [{body:'https://abs.twimg.com/x-web/entry-client-logged-out-demo.js'}, 'LOGIN_REQUIRED'],
+    [{early:{viewer:{is_logged_in:false}}}, 'LOGIN_REQUIRED'],
+    [{viewerStatus:401}, 'LOGIN_REQUIRED'],
+    [{homeStatus:403}, 'BLOCKED'], [{homeStatus:429}, 'BLOCKED'],
+    [{homeStatus:503}, 'HTTP'], [{body:'<html>changed shell</html>'}, 'PARSE']
+  ]) {
+    const {login, requests, events, source} = await xWebFixture(options);
+    await assert.rejects(login(), errorCode(code));
+    assert.deepEqual(requests, options.viewerStatus || options.early ? ['home', 'early'] : ['home']);
+    assert.equal(source.store.get('account'), null);
+    assert.ok(!events.includes('clear'));
+  }
+});
+
 test('Fansly never creates a playable URL from an empty media location', async () => {
   for (const value of [null, '', '   ', undefined, 'https://cdn3.fansly.com/']) {
     assert.equal(fansly.cleanUrl(value), '');
@@ -354,10 +432,91 @@ test('SupJav opens weekly popular without a duplicate recent tab and keeps searc
   assert.equal((await call('feed', manifest.defaultFeed, {page: 2})).hasNext, false);
   await call('ranking', 'today-hot', {});
   await call('ranking', 'monthly-hot', {});
+  await call('feed', 'chinese', {});
+  await call('search', {keyword: 'demo', page: 1});
   await call('search', {keyword: 'demo', page: 2});
   assert.deepEqual(requests, [
-    ['/zh/popular/', {sort: 'week'}], ['/zh/popular/page/2/', {sort: 'week'}],
-    ['/zh/popular/', {sort: 'day'}], ['/zh/popular/', {sort: 'month'}],
-    ['/zh/page/2/', {s: 'demo'}]
+    ['/zh/popular', {sort: 'week'}], ['/zh/popular/page/2', {sort: 'week'}],
+    ['/zh/popular', {sort: 'day'}], ['/zh/popular', {sort: 'month'}],
+    ['/zh/category/chinese-subtitles', {}], ['/zh', {s: 'demo'}],
+    ['/zh/page/2', {s: 'demo'}]
   ]);
+});
+
+const mgsOrigin = 'https://sp.mgstage.com';
+const mgsGate = '<html><body id="entry"><a href="javascript:goSite();">Confirm</a></body></html>';
+const mgsBoard = `<div id="rank_list"><div class="ranking-content">
+  <div class="ranking-content-l"><img data-src="//image.mgstage.com/demo.jpg"></div>
+  <div class="ranking-content-r"><a href="/product/product_detail/DEMO-001/">
+    <p class="rank-num">1位</p><p class="title">Demo</p>
+  </a></div></div></div>`;
+
+test('MGStage resumes only the original mobile ranking after a 200 confirmation document', async () => {
+  const {def, call} = await loadSource('catalog-mgs.js');
+  const requests = [];
+  def.http.get = async (url, {mode}) => {
+    requests.push([mode, url]);
+    return {ok: true, url, body: mode === 'browser' ? mgsBoard : mgsGate};
+  };
+  const page = await call('ranking', 'sales', {page: 1});
+  const week = mgsOrigin + '/ranking/ranking.php?id=week';
+  assert.deepEqual(requests, [['auto', week], ['browser', week]]);
+  assert.deepEqual(page.items, [{id: 'DEMO-001', rank: 1, title: 'Demo', keyword: 'DEMO-001',
+    cover: 'https://image.mgstage.com/demo.jpg', url: mgsOrigin + '/product/product_detail/DEMO-001/', kind: 'work'}]);
+  assert.equal(page.hasNext, false);
+  assert.deepEqual((await call('ranking', 'sales', {page: 2})).items, []);
+  assert.equal(requests.length, 2);
+});
+
+test('MGStage keeps verified channel, period and legacy detail reads on the same origin', async () => {
+  const {def, call} = await loadSource('catalog-mgs.js');
+  const requests = [];
+  def.http.get = async (url, {mode}) => {
+    requests.push([mode, url]);
+    return {ok: true, url, body: url.includes('/ranking/') ? mgsBoard :
+      '<div id="content"><h1>Demo</h1><a class="sample-image-wrap" href="https://image.mgstage.com/1.jpg"></a></div>'};
+  };
+  for (const channel of ['', 'mgs_', 'shiroutotv_', 'nanpatv_', 'luxutv_']) {
+    for (const period of ['day', 'week', 'month']) {
+      await call('ranking', 'sales', {options: {channel, period}});
+      assert.deepEqual(requests.splice(0), [['auto', mgsOrigin + '/ranking/ranking.php?id=' + channel + period]]);
+    }
+  }
+  for (const path of ['/product/product_detail/DEMO-001/', '/monthly/luxutv/video/DEMO-001/']) {
+    const d = await call('metadataDetail', 'DEMO-001', {url: 'https://www.mgstage.com' + path});
+    assert.deepEqual(requests.splice(0), [['auto', mgsOrigin + path]]);
+    assert.equal(d.url, mgsOrigin + path);
+    assert.equal(d.images[0].url, 'https://image.mgstage.com/1.jpg');
+  }
+  for (const url of ['/monthly/luxutv/video/DEMO-0010/', 'https://example.org/product/product_detail/DEMO-001/']) {
+    await assert.rejects(call('metadataDetail', 'DEMO-001', {url}), errorCode('CONFIG'));
+  }
+  assert.equal(requests.length, 0);
+});
+
+test('MGStage stops on a persistent gate and distinguishes blocked or malformed boards', async () => {
+  const {def, call} = await loadSource('catalog-mgs.js');
+  for (const [body, code, expected] of [[mgsGate, 'CONFIRM_REQUIRED', 2],
+    ['<title>403 Forbidden</title>', 'BLOCKED', 1], ['<main></main>', 'PARSE', 1]]) {
+    let count = 0;
+    def.http.get = async url => { count++; return {ok: true, url, body}; };
+    await assert.rejects(call('ranking', 'sales', {}), errorCode(code));
+    assert.equal(count, expected);
+  }
+});
+
+test('catalogue descriptions retain line and paragraph breaks without loading HTML resources', async () => {
+  const {def, call} = await loadSource('catalog-fanza.js');
+  def.query = async () => ({ppvContent: {
+    id: 'demo01', title: 'Demo',
+    description: 'Title<br>Line 1<br><br>Line 2<br/><br/><br/>Line 3<p>Last</p><script>unwanted()</script>',
+    packageImage: {mediumUrl: 'https://images.example.org/demo.jpg'},
+    sampleImages: [{imageUrl: 'https://images.example.org/small.jpg', largeImageUrl: 'https://images.example.org/large.jpg'}],
+  }});
+  const item = await call('metadataDetail', 'demo01');
+  assert.equal(item.description, 'Title\nLine 1\n\nLine 2\n\nLine 3\n\nLast');
+  assert.equal(item.cover, 'https://images.example.org/demo.jpg');
+  assert.deepEqual(item.images, [{url:'https://images.example.org/large.jpg', thumbnail:'https://images.example.org/small.jpg'}]);
+  const html = globalThis.Park.html;
+  assert.deepEqual(html.paragraphs(html.parse('<body><p>A</p><p>B</p></body>').querySelector('body')), ['A', 'B']);
 });

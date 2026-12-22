@@ -322,6 +322,7 @@ private enum NovelNotePanel: String, Identifiable {
   @ViewBuilder private var readerLayout: some View {
     readerContent
     .padding(.vertical, 6)
+    .parkEdgeBack(enabled: showBack && !controls && view != nil, back)
     .background {
       if view != nil {
         Color(cgColor: readingPalette.0)
@@ -624,6 +625,9 @@ private enum NovelNotePanel: String, Identifiable {
         pageTapped(point,view:view,font:font,start:start,page:page,canAdvance:canAdvance)
       },doubleTap:{_ in controls.toggle()}))
       .simultaneousGesture(DragGesture(minimumDistance:30).onEnded{drag in
+        #if os(iOS)
+        if showBack && drag.startLocation.x < 24 && drag.translation.width > 0 { return }
+        #endif
         pageDragged(drag.translation,view:view,font:font,start:start,page:page,canAdvance:canAdvance)
       })
       .accessibilityElement(children: .ignore).accessibilityLabel(

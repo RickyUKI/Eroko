@@ -8,13 +8,15 @@ Park.register({
     ru: {"频道": "Канал"},
     ar: {"频道": "القناة"},
   },
-  key: 'catalog-mgs', name: 'MGStage', version: '0.0.10', minAppVersion: '0.11.0',
+  key: 'catalog-mgs', name: 'MGStage', version: '0.0.11', minAppVersion: '0.11.0',
   type: 'video', category: 'jav', metadataOnly: true,
-  description: '排行榜与作品资料', homepage: 'https://www.mgstage.com/',
+  // Mobile requests to www redirect across origins before confirmation. Start
+  // on the mobile origin so the original read can be resumed in its own session.
+  description: '排行榜与作品资料', homepage: 'https://sp.mgstage.com/',
   domains: ['mgstage.com'],
-  network: { mode: 'auto', origin: 'https://www.mgstage.com', vpnHint: true,
+  network: { mode: 'auto', origin: 'https://sp.mgstage.com', vpnHint: true,
     confirmation: { selector: '#entry_column:has(#AC), body#entry:has(a[href="javascript:goSite();"])',
-      readySelector: '#center_column, .detail_data, #header_nav', requiredCookies: ['adc'],
+      readySelector: '#rank_list .ranking-content, #detail .info, #center_column, .detail_data, #header_nav', requiredCookies: ['adc'],
       auto: { clickSelector: '#entry_column #AC, body#entry a[href="javascript:goSite();"]' }, message: '站点年龄确认未自动完成，请重试' },
   },
   defaultFeed: 'catalog',
@@ -29,24 +31,34 @@ Park.register({
     {key: 'maker', label: '制作商', dynamic: true, default: ''},
   ],
   async siteResponse(url) {
-    const response = await this.http.get(url);
-    if (response.status === 403) throw Park.error('BLOCKED', '访问受限', {status: 403});
-    this.http.ensureOk(response);
-    if (/^\s*</.test(response.body)) {
+    const read = async mode => {
+      const response = await this.http.get(url, {mode});
+      if (response.status === 403) throw Park.error('BLOCKED', '访问受限', {status: 403});
+      this.http.ensureOk(response);
+      if (!/^\s*</.test(response.body)) return response;
       const doc = Park.html.parse(response.body);
-      if (doc.querySelector(this.network.confirmation.selector)) {
-        throw Park.error('CONFIRM_REQUIRED', '站点验证暂未完成', {url: response.url || url});
-      }
       // Some WebViews expose the error document with a successful navigation status.
       const heading = Park.html.text(doc.querySelector('title')) + ' ' + Park.html.text(doc.querySelector('h1'));
       if (/\b403\b/i.test(heading) && /forbidden|access denied|request could not be satisfied|error/i.test(heading)) {
         throw Park.error('BLOCKED', '访问受限', {status: 403});
       }
+      return {...response, doc};
+    };
+    const gated = result => result.doc?.querySelector(this.network.confirmation.selector);
+    let result = await read('auto');
+    if (!gated(result)) return result;
+    // A 200 age page doesn't trigger HTTP fallback. Only the host can apply
+    // the user's confirmation. Request the same page once in its isolated view.
+    try {
+      result = await read('browser');
+    } catch (error) {
+      if (error.code !== 'UNSUPPORTED') throw error;
     }
-    return response;
+    if (gated(result)) throw Park.error('CONFIRM_REQUIRED', '站点验证暂未完成', {url});
+    return result;
   },
   async filterOptions(req) {
-    const base = 'https://sp.mgstage.com/api/n/search/';
+    const base = this.homepage + 'api/n/search/';
     if (req.filter === 'sort') {
       const data = (await this.siteResponse(base + 'search_parts.php?type=top')).json();
       if (!Array.isArray(data.sort_list) || !data.sort_list.length) throw Park.error('PARSE', '动态筛选选项无效');
@@ -63,7 +75,7 @@ Park.register({
     const query = new URLSearchParams({type: 'top', page: String(page), sort: options.sort || 'popular'});
     if (keyword) query.set('search_word', keyword);
     for (const key of ['genre', 'maker']) if (options[key]) query.set(key, options[key]);
-    const data = (await this.siteResponse('https://sp.mgstage.com/api/n/search/index.php?' + query)).json();
+    const data = (await this.siteResponse(this.homepage + 'api/n/search/index.php?' + query)).json();
     if (!Array.isArray(data.search_result) || !Number.isFinite(Number(data.all_pages_count))) throw Park.error('PARSE', '作品资料无效');
     const items = data.search_result.map(row => {
       const id = String(row.sku || '');
@@ -86,19 +98,26 @@ Park.register({
     ] }],
   }],
 
+  workLink(value) {
+    const link = Park.url.parse(value, this.homepage, this.domains);
+    if (!link || !['www.mgstage.com', 'sp.mgstage.com'].includes(link.hostname)) return null;
+    const match = /^\/(?:product\/product_detail|monthly\/(?:shiroutotv|nanpatv|luxutv)\/video)\/([A-Za-z0-9_-]{2,40})\/?$/.exec(link.pathname);
+    if (!match) return null;
+    // Older charts may contain www links. Keep only a validated work path.
+    return {id: match[1].toUpperCase(), url: new URL(link.pathname, this.homepage).href};
+  },
   async metadataDetail(value, context = {}) {
     const id = String(value);
     if (!/^[A-Za-z0-9_-]{2,40}$/.test(id)) throw Park.error('NOT_FOUND', '作品编号无效');
     let url = `${this.homepage}product/product_detail/${id}/`;
     if (context.url) {
-      const supplied = Park.url.parse(context.url, this.homepage, this.domains);
-      const expected = new URL(url);
-      if (!supplied || !supplied.pathname.includes(id) ||
-          (supplied.pathname !== expected.pathname && !/^\/monthly\/(?:shiroutotv|nanpatv|luxutv)\/video\//.test(supplied.pathname))) throw Park.error('CONFIG', '作品编号无效');
-      url = supplied.href;
+      const supplied = this.workLink(context.url);
+      if (!supplied || supplied.id !== id.toUpperCase()) throw Park.error('CONFIG', '作品编号无效');
+      url = supplied.url;
     }
     const response = await this.siteResponse(url);
-    const doc = Park.html.parse(response.body);
+    const doc = response.doc;
+    if (!doc) throw Park.error('PARSE', '作品资料无效');
     const meta = key => doc.querySelector(`meta[property="${key}"]`)?.getAttribute('content') || '';
     const text = selector => selector ? Park.html.text(doc.querySelector(selector)) : '';
     const title = text("h1.tag, #content h1");
@@ -139,16 +158,17 @@ Park.register({
   async ranking(_, req) {
     if (Number(req.page) > 1) return { items: [], page: Number(req.page), hasNext: false };
     const response = await this.siteResponse(`${this.homepage}ranking/ranking.php?id=${req.options?.channel || ''}${req.options?.period || 'week'}`);
-    const doc = Park.html.parse(response.body);
+    const doc = response.doc;
+    if (!doc) throw Park.error('PARSE', '排行榜解析失败');
     const items = [...doc.querySelectorAll('#center_column .rank_list_detail li, #rank_list .ranking-content')].map((row) => {
       const a = row.querySelector('h5 a[href], .ranking-content-r > a[href]'), path = a?.getAttribute('href') || '';
-      const match = /^\/(?:product\/product_detail|monthly\/(?:shiroutotv|nanpatv|luxutv)\/video)\/([A-Za-z0-9_-]{2,40})\/?$/.exec(path);
+      const link = this.workLink(path);
       const rank = Number(Park.html.text(row.querySelector('[class^="ranking_"], .rank-num')).match(/\d+/)?.[0]);
-      if (!match || !rank) return null;
-      const id = match[1].toUpperCase();
-      return { id, rank, title: Park.html.text(row.querySelector('.title') || a), keyword: id,
-        cover: row.querySelector('h6 img, .ranking-content-l img')?.getAttribute('src') || '',
-        url: new URL(path, this.homepage).href };
+      if (!link || !rank) return null;
+      const img = row.querySelector('h6 img, .ranking-content-l img');
+      const cover = Park.url.parse(img?.getAttribute('data-src') || img?.getAttribute('src'), this.homepage);
+      return { ...link, rank, title: Park.html.text(row.querySelector('.title') || a), keyword: link.id,
+        cover: cover?.href || '' };
     }).filter(Boolean);
     if (!items.length) throw Park.error('PARSE', '排行榜解析失败');
     return { items, page: 1, hasNext: false };

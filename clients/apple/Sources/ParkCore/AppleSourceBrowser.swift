@@ -67,9 +67,12 @@ public enum SiteWindowCookies {
         if (document.readyState !== 'complete' || !document.body ||
             document.querySelector('#cf-error-details, #cf-error-title')) return 'unavailable';
         const visible = node => {
-          const style = getComputedStyle(node);
-          return !node.hidden && style.display !== 'none' && style.visibility !== 'hidden' &&
-            Number(style.opacity) !== 0 && node.getClientRects().length > 0;
+          for (let el = node; el; el = el.parentElement) {
+            const style = getComputedStyle(el);
+            if (el.hidden || style.display === 'none' || style.visibility === 'hidden' ||
+                Number(style.opacity) === 0) return false;
+          }
+          return Array.from(node.getClientRects()).some(rect => rect.width > 0 && rect.height > 0);
         };
         const shown = selector => Array.from(document.querySelectorAll(selector)).some(visible);
         const title = document.title.trim();
@@ -678,7 +681,7 @@ final class AppleSourceBrowser: SourceBrowser, @unchecked Sendable {
   // response must never replace the status or terminate the main document.
   private func allowedSubframe(_ url: URL?) -> Bool {
     guard let url else { return false }
-    if url.absoluteString == "about:blank" || url.absoluteString == "about:srcdoc" { return true }
+    if SitePagePolicy.isInlineFrame(url) { return true }
     return url.scheme?.lowercased() == "https" && url.host?.lowercased() == "challenges.cloudflare.com"
       && url.user == nil && url.password == nil && (url.port ?? 443) == 443
   }

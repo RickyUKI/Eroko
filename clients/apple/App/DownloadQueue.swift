@@ -565,7 +565,7 @@ import UniformTypeIdentifiers
       } else if failed {
         Text(tr("无法读取文件，请重试")); Button(tr("重试")) { attempt += 1 }
       } else { ProgressView() }
-      Button(tr("完成")) { dismiss() }.keyboardShortcut(.cancelAction)
+      Button(tr("完成")) { dismiss() }.keyboardShortcut(.cancelAction).parkEdgeBack { dismiss() }
     }
     .padding()
     #if os(macOS)
@@ -621,7 +621,7 @@ import UniformTypeIdentifiers
         Text(tr("加载失败"))
         Button(tr("重试")) { attempt += 1 }
       } else { ProgressView() }
-      Button(tr("取消")) { dismiss() }.keyboardShortcut(.cancelAction)
+      Button(tr("取消")) { dismiss() }.keyboardShortcut(.cancelAction).parkEdgeBack { dismiss() }
     }
     .padding().disabled(saving).interactiveDismissDisabled(saving)
     #if os(macOS)
@@ -665,7 +665,7 @@ import UniformTypeIdentifiers
       }
       if failed { Text(tr("删除失败，请重试")) }
       HStack {
-        Button(tr("取消")) { dismiss() }.keyboardShortcut(.cancelAction)
+        Button(tr("取消")) { dismiss() }.keyboardShortcut(.cancelAction).parkEdgeBack { dismiss() }
         Spacer()
         Button(tr("删除下载"), role: .destructive) { confirming = true }.disabled(selected.isEmpty)
       }
@@ -739,7 +739,7 @@ import UniformTypeIdentifiers
         if groups == nil { Button(tr("重试")) { reload += 1 } }
       }
       HStack {
-        Button(tr("取消")) { dismiss() }.keyboardShortcut(.cancelAction)
+        Button(tr("取消")) { dismiss() }.keyboardShortcut(.cancelAction).parkEdgeBack { dismiss() }
         Button(tr("确定")) {
           guard let groups, !saving else { return }
           let original = Set(groups.filter(\.selected).map(\.id))
@@ -827,7 +827,7 @@ import UniformTypeIdentifiers
         Text(tr("操作失败，请重试"))
         Button(tr("重试")) { reload += 1 }
       }
-      Button(tr("完成")) { dismiss() }.disabled(saving)
+      Button(tr("完成")) { dismiss() }.parkEdgeBack { dismiss() }.disabled(saving)
     }
     .padding()
     .interactiveDismissDisabled(saving)
@@ -964,7 +964,7 @@ import UniformTypeIdentifiers
   var body: some View {
     let names = Dictionary(grouping: files, by: \.lastPathComponent)
     VStack(alignment: .leading) {
-      HStack { Text(tr("导出文件")).font(.headline); Spacer(); Button(tr("完成")) { dismiss() } }.padding()
+      HStack { Text(tr("导出文件")).font(.headline); Spacer(); Button(tr("完成")) { dismiss() }.parkEdgeBack { dismiss() } }.padding()
       List {
         if !jobs.jobs.isEmpty {
           Section(header: Text(tr("导出任务"))) {

@@ -54,6 +54,7 @@ import SwiftUI
   @State private var category: Int64?
   @State private var showFilters = false
   @State private var revision = 0
+  @State private var loadedRevision: Int?
   @State private var entry: FavoriteUpdates.Entry?
   @State private var site: InstalledSite?
 
@@ -67,61 +68,74 @@ import SwiftUI
     _category = State(initialValue: category)
   }
 
+  private var showingDetail: Bool { entry != nil && site != nil && InstalledSources.library != nil }
+
+  private func closeDetail() {
+    entry = nil
+    site = nil
+  }
+
   var body: some View {
-    Group {
+    ParkPush(isPresented: showingDetail, back: closeDetail) {
+      updates
+    } destination: {
       if let entry, let site, let library = InstalledSources.library {
         SiteDetails(session: session, library: library, site: site, workId: entry.id,
-                    preview: nil, locale: locale, incognito: incognito, tr: tr) {
-          self.entry = nil
-        }
-      } else {
-        VStack(alignment: .leading, spacing: 0) {
-          HStack {
-            ParkBack(tr("返回"), action: back)
-            Text(tr("书库更新")).font(.headline)
-            Spacer()
-            Button { showFilters = true } label: { ParkControlIcon(symbol: "slider.horizontal.3") }
-              .parkRoundButton().disabled(model.prefs == nil || model.busy).accessibilityLabel(tr("筛选"))
-          }.parkHeader()
-          List {
-            if let data = model.data {
-              Section {
-                Picker(tr("分类"), selection: $category) {
-                  Text(tr("全部")).tag(nil as Int64?)
-                  ForEach(data.categories) { group in Text(group.name).tag(Optional(group.id)) }
-                }.disabled(model.busy)
-                if model.busy {
-                  HStack {
-                    ProgressView()
-                    Spacer()
-                    Button { model.cancel() } label: { Label(tr("取消"), systemImage: "stop.fill") }.parkSecondary()
-                  }
-                } else {
-                  Button(action: check) { Label(tr("检查更新"), systemImage: "arrow.clockwise").frame(minHeight: 44) }
-                }
-                if let result = model.result { Text(status(result)).font(.callout).foregroundStyle(.secondary) }
-              }
-              if data.items.isEmpty {
-                ParkEmptyState(icon: "books.vertical", title: tr("暂无内容"))
-              } else {
-                Section(tr("书库更新")) {
-                  ForEach(data.items, id: \.self) { item in updateRow(item) }
-                }
-              }
-            } else if !model.failed { ProgressView().frame(maxWidth: .infinity, minHeight: 150) }
-            if model.failed {
-              Button { if model.failedCheck { check() } else { revision += 1 } } label: {
-                Label(tr("重试"), systemImage: "arrow.clockwise")
-              }
-            }
-          }.parkInsetList()
-        }.nextCanvas()
+                    preview: nil, locale: locale, incognito: incognito, tr: tr, close: closeDetail)
       }
     }
-    .task(id: revision) { await model.load(session: session, category: category) }
+    .task(id: revision) { [revision] in
+      guard loadedRevision != revision else { return }
+      await model.load(session: session, category: category)
+      if !Task.isCancelled { loadedRevision = revision }
+    }
     .onChange(of: category) { revision += 1 }
     .onDisappear { model.cancel() }
     .sheet(isPresented: $showFilters) { filterSheet }
+  }
+
+  private var updates: some View {
+    VStack(alignment: .leading, spacing: 0) {
+      HStack {
+        ParkBack(tr("返回"), action: back)
+        Text(tr("书库更新")).font(.headline)
+        Spacer()
+        Button { showFilters = true } label: { ParkControlIcon(symbol: "slider.horizontal.3") }
+          .parkRoundButton().disabled(model.prefs == nil || model.busy).accessibilityLabel(tr("筛选"))
+      }.parkHeader()
+      List {
+        if let data = model.data {
+          Section {
+            Picker(tr("分类"), selection: $category) {
+              Text(tr("全部")).tag(nil as Int64?)
+              ForEach(data.categories) { group in Text(group.name).tag(Optional(group.id)) }
+            }.pickerStyle(.menu).disabled(model.busy)
+            if model.busy {
+              HStack {
+                ProgressView()
+                Spacer()
+                Button { model.cancel() } label: { Label(tr("取消"), systemImage: "stop.fill") }.parkSecondary()
+              }
+            } else {
+              Button(action: check) { Label(tr("检查更新"), systemImage: "arrow.clockwise").frame(minHeight: 44) }
+            }
+            if let result = model.result { Text(status(result)).font(.callout).foregroundStyle(.secondary) }
+          }
+          if data.items.isEmpty {
+            ParkEmptyState(icon: "books.vertical", title: tr("暂无内容"))
+          } else {
+            Section(tr("书库更新")) {
+              ForEach(data.items, id: \.self) { item in updateRow(item) }
+            }
+          }
+        } else if !model.failed { ProgressView().frame(maxWidth: .infinity, minHeight: 150) }
+        if model.failed {
+          Button { if model.failedCheck { check() } else { revision += 1 } } label: {
+            Label(tr("重试"), systemImage: "arrow.clockwise")
+          }
+        }
+      }.parkInsetList()
+    }.nextCanvas()
   }
 
   private var filterSheet: some View {

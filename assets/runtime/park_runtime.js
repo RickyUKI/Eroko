@@ -529,7 +529,7 @@
 
   const html = {
     // Extract only text, preserving block and BR boundaries without running site markup.
-    paragraphs(node) {
+    paragraphs(node, preserveSpacing = false) {
       if (!node) return [];
       const root = node.cloneNode(true);
       for (const unwanted of root.querySelectorAll('script,style,nav,form,button,iframe,aside')) unwanted.remove();
@@ -539,12 +539,17 @@
         if (n.nodeType === 3) { value += n.textContent; return; }
         if (n.nodeName === 'BR') { value += '\n'; return; }
         const block = blocks.test(n.nodeName);
-        if (block) value += '\n';
+        const boundary = preserveSpacing && /^(P|BLOCKQUOTE|H[1-6])$/.test(n.nodeName) ? '\n\n' : '\n';
+        if (block) value += boundary;
         for (const child of n.childNodes || []) walk(child);
-        if (block) value += '\n';
+        if (block) value += boundary;
       }
       walk(root);
-      return value.replace(/\r/g, '').split(/\n+/).map(p => p.replace(/[\t \u00a0]+/g, ' ').trim()).filter(Boolean);
+      const lines = value.replace(/\r/g, '').split(preserveSpacing ? /\n/ : /\n+/)
+        .map(p => p.replace(/[\t \u00a0]+/g, ' ').trim());
+      if (!preserveSpacing) return lines.filter(Boolean);
+      // Keep deliberate paragraph breaks in descriptions without retaining site markup.
+      return lines.join('\n').trim().replace(/\n{3,}/g, '\n\n').split('\n');
     },
     parse(text) {
       if (typeof DOMParser === 'undefined') throw new ParkError(ErrorCode.CONFIG, 'DOMParser unavailable');
@@ -1409,8 +1414,8 @@
         const value = await target.apply(receiver, args || []);
         if (path === 'metadataDetail' && value && typeof value.description === 'string') {
           const description = html.unescape(value.description);
-          if (/<(?:br|p|div|section|article|ul|li|script|style)\b/i.test(description)) {
-            value.description = html.paragraphs(html.parse('<html><body>' + description + '</body></html>').body).join('\n');
+          if (/<(?:br|p|div|section|article|blockquote|h[1-6]|ul|li|script|style)\b/i.test(description)) {
+            value.description = html.paragraphs(html.parse('<html><body>' + description + '</body></html>').body, true).join('\n');
           }
         }
         return { ok: true, value: value === undefined ? null : JSON.parse(JSON.stringify(value)) };

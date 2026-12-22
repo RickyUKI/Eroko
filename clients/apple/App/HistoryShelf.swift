@@ -74,7 +74,7 @@ import SwiftUI
             } else if !failed { ProgressView() }
             if failed { Button(tr("操作失败，请重试")) { revision += 1 } }
             HStack {
-                Button(tr("取消")) { dismiss() }.keyboardShortcut(.cancelAction)
+                Button(tr("取消")) { dismiss() }.keyboardShortcut(.cancelAction).parkEdgeBack { dismiss() }
                 Spacer()
                 Button(tr("确定")) {
                     guard let chosen else { return }
@@ -327,7 +327,7 @@ import SwiftUI
         }
         .sheet(item: $selected) { work in
             SiteDetails(session: session, library: library, site: site, workId: work.id, preview: work,
-                        locale: locale, incognito: incognito, tr: tr, close: { selected = nil })
+                        locale: locale, incognito: incognito, tr: tr, close: { selected = nil }).parkModalRoot()
         }
         .sheet(isPresented: $login, onDismiss: {
             guard reloadAfterLogin else { return }
@@ -560,11 +560,7 @@ private struct HistoryDay: Identifiable {
     }
 
     var body: some View {
-        Group {
-            if let work = target {
-                StoredSiteDetails(session: session, source: work.source, workId: work.workId, title: work.title,
-                                  locale: locale, incognito: incognito, tr: tr, back: { target = nil })
-            } else {
+        ParkPush(isPresented: target != nil, back: { target = nil }) {
                 VStack(spacing: 0) {
                     header
                     ScrollView {
@@ -585,6 +581,10 @@ private struct HistoryDay: Identifiable {
                     if selecting { selectionBar }
                 }
                 .nextCanvas()
+        } destination: {
+            if let work = target {
+                StoredSiteDetails(session: session, source: work.source, workId: work.workId, title: work.title,
+                                  locale: locale, incognito: incognito, tr: tr, back: { target = nil })
             }
         }
         #if os(macOS)
@@ -612,7 +612,7 @@ private struct HistoryDay: Identifiable {
 
     private var header: some View {
         HStack(spacing: 8) {
-            ParkBack(tr("返回")) { if selecting { clearSelection() } else { dismiss() } }
+            ParkBack(tr("返回"), allowsSwipe: !selecting) { if selecting { clearSelection() } else { dismiss() } }
                 .keyboardShortcut(.cancelAction)
             Text(tr("浏览历史")).font(.headline).accessibilityAddTraits(.isHeader)
             Spacer(minLength: 0)

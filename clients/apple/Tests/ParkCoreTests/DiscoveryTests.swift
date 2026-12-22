@@ -311,6 +311,35 @@ final class SiteWebLoginTests: XCTestCase {
     XCTAssertNil(submission.fields)
     XCTAssertEqual(submission.cookies.map(\.name), ["session", "context"])
   }
+
+  @MainActor func testWebLoginWaitsForCompleteSnapshotWithoutMixingSessions() async throws {
+    let login = try form(["fields": [["key": "member"], ["key": "nonce"]],
+                          "requiredCookies": ["member", "nonce"]])
+    let target = try XCTUnwrap(URL(string: "https://example.invalid:443/account"))
+    let old = try [cookie("nonce", "old"), cookie("member", domain: "other.invalid")]
+    let fresh = try [cookie("member"), cookie("nonce", "new")]
+    var reads = 0
+    let result = try await login.readWebSubmission(at: target, validPage: { true }) {
+      reads += 1
+      return reads == 1 ? old : fresh
+    }
+    XCTAssertEqual(reads, 2)
+    XCTAssertEqual(result.fields, ["member": "demo", "nonce": "new"])
+  }
+
+  @MainActor func testWebLoginDiscardsCompleteSnapshotAfterNavigation() async throws {
+    let login = try form(["fields": [["key": "member"]], "requiredCookies": ["member"]])
+    let target = try XCTUnwrap(URL(string: "https://example.invalid:443/account"))
+    let complete = try [cookie("member")]
+    var active = true
+    do {
+      _ = try await login.readWebSubmission(at: target, validPage: { active }) {
+        active = false
+        return complete
+      }
+      XCTFail("Login page changed during the cookie read")
+    } catch WebLoginIssue.pageChanged {}
+  }
 }
 
 final class SiteWindowCookieTests: XCTestCase {
@@ -414,5 +443,100 @@ final class SiteVerificationTests: XCTestCase {
                 "https://challenges.cloudflare.com.other.example.org/"] {
       XCTAssertFalse(policy.permits(URL(string: raw), subframe: true))
     }
+  }
+
+  func testVerificationInlineFramesAndWorkerOrigins() throws {
+    let policy = SitePagePolicy.verification(url)
+    for value in ["about:blank", "about:srcdoc"] {
+      let frame = try XCTUnwrap(URL(string: value))
+      XCTAssertTrue(policy.permits(frame, subframe: true))
+      XCTAssertFalse(policy.permits(frame))
+      XCTAssertFalse(SitePagePolicy.confirmation(url).permits(frame, subframe: true))
+    }
+    for value in ["about:srcdoc?other", "about:config", "blob:https://www.example.org/test",
+                  "data:text/html,hello", "https://challenges.cloudflare.com:444/frame"] {
+      XCTAssertFalse(policy.permits(URL(string: value), subframe: true))
+    }
+    let rules = try JSONDecoder().decode([[String: [String: String]]].self, from: Data(policy.resourceRules().utf8))
+    let permitsResource = { (url: String) in
+      rules.last { rule in
+        guard let expression = rule["trigger"]?["url-filter"] else { return false }
+        return url.range(of: expression, options: .regularExpression) != nil
+      }?["action"]?["type"] == "ignore-previous-rules"
+    }
+    for value in ["about:blank", "about:srcdoc", "blob:https://www.example.org/test",
+                  "blob:https://challenges.cloudflare.com/test", "https://challenges.cloudflare.com/frame"] {
+      XCTAssertTrue(permitsResource(value), value)
+    }
+    for value in ["blob:https://unrelated.example.org/test", "blob:null/test", "about:srcdocs",
+                  "blob:https://challenges.cloudflare.com.evil.invalid/test", "https://192.168.1.1/"] {
+      XCTAssertFalse(permitsResource(value), value)
+    }
+  }
+}
+
+final class ChartDescriptionTests: XCTestCase {
+  func testSourceOrderAndMixedWidthTagRows() {
+    let text = """
+      【旅の記録】
+      ＃空　＃写真
+      #春#夏 ＃秋
+      一日目。
+      二日目。
+      「どこへ？」
+      『海へ。』
+      ※撮影は昨年です。
+      """
+    XCTAssertEqual(ChartDescription(text).blocks, [
+      .heading("【旅の記録】"), .tags(["＃空", "＃写真", "#春", "#夏", "＃秋"]),
+      .paragraph("一日目。\n二日目。"), .quote("「どこへ？」"), .quote("『海へ。』"), .note("※撮影は昨年です。")
+    ])
+  }
+
+  func testOnlyClassifyCompleteLinesAndRetainIndentation() {
+    let prose = "【A】后续正文\n#旅行 的记录\n　「出发」之后\nhttps://example.org/notes#photo\nC# & Swift"
+    XCTAssertEqual(ChartDescription(prose).blocks, [.paragraph(prose)])
+    XCTAssertEqual(ChartDescription(" \r\n　\r\n").blocks, [])
+    XCTAssertEqual(ChartDescription("第一行\r\n第二行\r\n\r\n下一段\r\n#朝\r\n\r\n＃夕").blocks, [
+      .paragraph("第一行\n第二行"), .paragraph("下一段"), .tags(["#朝"]), .tags(["＃夕"])
+    ])
+  }
+
+  func testBreaksAndEntitiesAreInterpretedOnlyOnce() {
+    let text = "<p>A &amp; B<BR />C &lt;br&gt;</p><p>&#x300C;海&#12301;</p>1 < 2 &amp;lt; &#xD800; &unknown;"
+    XCTAssertEqual(ChartDescription(text).blocks, [
+      .paragraph("A & B\nC <br>"), .quote("「海」"), .paragraph("1 < 2 &lt; &#xD800; &unknown;")
+    ])
+  }
+}
+
+final class ChartPreviewTests: XCTestCase {
+  private func reference(_ fields: [String: Any]) throws -> ChartReference {
+    let record = fields.merging(["id": "sample", "title": "Travel"]) { actual, _ in actual }
+    return try JSONDecoder().decode(ChartReference.self, from: JSONSerialization.data(withJSONObject: record))
+  }
+
+  func testSamplesRetainPairingOrderAndOriginals() throws {
+    let base = "https://cdn.example.org/"
+    let item = try reference(["cover": base + "cover", "images": [
+      ["url": base + "1", "thumbnail": base + "small"],
+      base + "2", base + "1", ["url": base + "3", "thumbnail": "http://unsafe.local/x"]
+    ] as [Any]])
+    XCTAssertEqual(item.cover?.absoluteString, base + "cover")
+    XCTAssertEqual(item.gallery().map(\.thumbnail.absoluteString), ["small", "2", "3"].map { base + $0 })
+    XCTAssertEqual(item.imageURLs.map(\.absoluteString), ["1", "2", "3"].map { base + $0 })
+  }
+
+  func testCoverOnlyAndMissingArt() throws {
+    let address = "https://cdn.example.org/fallback"
+    let item = try reference(["cover": address])
+    XCTAssertEqual(item.gallery().first?.url.absoluteString, address)
+    let missing = try reference(["cover": "https://user@example.org/private"])
+    XCTAssertNil(missing.cover)
+    XCTAssertEqual(missing.gallery(fallbackCover: address).first?.thumbnail.absoluteString, address)
+    XCTAssertTrue(missing.gallery(fallbackCover: "file:///private/demo").isEmpty)
+    XCTAssertTrue(missing.gallery(fallbackCover: address + "#bad").isEmpty)
+    XCTAssertThrowsError(try reference(["images": ["https://127.0.0.1/sample"]]))
+    XCTAssertThrowsError(try reference(["images": Array(repeating: address, count: 101)]))
   }
 }

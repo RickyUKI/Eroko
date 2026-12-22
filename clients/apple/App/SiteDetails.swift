@@ -210,8 +210,31 @@ private enum DetailDestination: Hashable, Identifiable {
   @State private var attempt = 0
   @State private var imageAttempt = 0
   @StateObject private var prompt = SitePrompt()
+
+  private var showingContent: Bool {
+    (detail != nil && (selectedBlock != nil || browsingVoice)) || playingGame ||
+      (work != nil && (browsingGameResources || chapter != nil))
+  }
+
+  private func closeContent() {
+    if selectedBlock != nil { selectedBlock = nil }
+    else if browsingVoice { browsingVoice = false }
+    else if browsingGameResources { browsingGameResources = false }
+    else if playingGame { playingGame = false }
+    else if chapter != nil {
+      chapter = nil
+      previewPage = nil
+      progressAttempt += 1
+    }
+  }
+
   var body: some View {
-    content.onReceive(NotificationCenter.default.publisher(for: .parkFavoritesChanged)) { event in
+    ParkPush(isPresented: showingContent, back: closeContent) {
+      details
+    } destination: {
+      content
+    }
+    .onReceive(NotificationCenter.default.publisher(for: .parkFavoritesChanged)) { event in
       guard let ids = event.object as? Set<LibraryWorkID>, !ids.isEmpty else { return }
       if work.map({ ids.contains($0.libraryID) }) ?? true { favoriteRevision += 1 }
     }
@@ -223,38 +246,34 @@ private enum DetailDestination: Hashable, Identifiable {
         blocks: article, selection: index, tr: tr, select: { selectedBlock = $0 })
     } else if browsingVoice, let detail {
       VoiceDirectoryPage(session: session, library: library, site: site.key, work: detail,
-        folder: detail.voiceRoot, incognito: incognito, tr: tr, back: { browsingVoice = false },
+        folder: detail.voiceRoot, incognito: incognito, tr: tr, back: closeContent,
         artwork: cover, masked: detail.coverBlurred == true || preview?.coverBlurred == true,
         playSingle: detail.voiceRoot?.type != "directory")
     } else if browsingGameResources, let work {
-      GameResourcePage(session: session, library: library, work: work, tr: tr) { browsingGameResources = false }
+      GameResourcePage(session: session, library: library, work: work, tr: tr, back: closeContent)
     } else if playingGame {
-      SiteGame(session: session, library: library, site: site.key, work: workId, tr: tr) {
-        playingGame = false
-      }
+      SiteGame(session: session, library: library, site: site.key, work: workId, tr: tr, back: closeContent)
     } else if let chapter, let work {
       if work.media == "novel" {
         NovelReader(
           session: session, key: chapter, work: work, incognito: incognito, locale: locale,
           showBack: true, tr: tr,
-          back: { self.chapter = nil }, library: library, changeChapter: { self.chapter = $0 }, navigationAnchor: $novelAnchor
+          back: closeContent, library: library, changeChapter: { self.chapter = $0 }, navigationAnchor: $novelAnchor
         ).id(chapter)
       } else if work.media == "video" {
         MovieReader(
           key: chapter,
           title: work.chapters.first { $0.id == chapter.chapterId }?.title ?? work.title,
           incognito: incognito,
-          showBack: true, tr: tr, back: { self.chapter = nil }, library: library
+          showBack: true, tr: tr, back: closeContent, library: library
         ).id(chapter)
       } else {
         PageReader(
           incognito: incognito, tr: tr, session: session, key: chapter, work: work, showBack: true,
-          back: { self.chapter = nil; previewPage = nil }, library: library, initialPage: previewPage,
+          back: closeContent, library: library, initialPage: previewPage,
           changeChapter: { next in previewPage = nil; self.chapter = next }
         ).id(chapter)
       }
-    } else {
-      details
     }
   }
 
@@ -341,10 +360,12 @@ private enum DetailDestination: Hashable, Identifiable {
             Spacer(minLength: 0)
           }.parkHeader()
           if let cover {
-            Image(decorative: cover, scale: 1).resizable().scaledToFit()
-              .blur(radius: masked(item) ? 32 : 0)
-              .frame(maxWidth: .infinity, maxHeight: .infinity)
-              .accessibilityLabel(Text(item.title))
+            if masked(item) {
+              Image(decorative: cover, scale: 1).resizable().scaledToFit().blur(radius: 32)
+                .frame(maxWidth: .infinity, maxHeight: .infinity).accessibilityLabel(Text(item.title))
+            } else {
+              ErokoPicture(pixels: cover, title: item.title, open: nil)
+            }
           }
         }.nextCanvas()
       }
@@ -506,7 +527,8 @@ private enum DetailDestination: Hashable, Identifiable {
         Label(tr(label), systemImage: video ? "play.fill" : "book.fill")
           .frame(maxWidth: .infinity)
       }.parkPrimary().disabled(!progressReady).accessibilityIdentifier("detail-open")
-        .task(id: progressAttempt) {
+        .task(id: showingContent ? nil : progressAttempt) {
+          guard !showingContent else { return }
           progressReady = false
           progressFailed = false
           do {
@@ -527,7 +549,7 @@ private enum DetailDestination: Hashable, Identifiable {
           else { recorder.start(library, work: work) }
         }, manage: { showRecordings = true })
         .sheet(isPresented: $showRecordings) {
-          BroadcastRecordings(session: session, tr: tr, back: { showRecordings = false })
+          BroadcastRecordings(session: session, tr: tr, back: { showRecordings = false }).parkModalRoot()
         }
     }
     specialActions(work, detail)
@@ -665,8 +687,10 @@ private enum DetailDestination: Hashable, Identifiable {
           if notification.object as? TagPackKey == TagPackKey(source: site.key, locale: locale) { dictionaryRevision += 1 }
         }
         .task(id: [site.key, workId, coverURL ?? "", String(imageAttempt)]) {
-          cover = nil
-          guard let url = coverURL else { return }
+          guard let url = coverURL else { cover = nil; return }
+          // The detail view can reappear halfway through a cancelled pop.
+          // Preserve its cover while the child is visible.
+          guard cover == nil else { return }
           imageFailed = false
           do {
             let cache = ParkArtwork.shared
@@ -711,26 +735,26 @@ private enum DetailDestination: Hashable, Identifiable {
         }.parkCanvas(ParkTone.rose).disabled(saving)
       case .existing(let source, let id, let title):
         AnyView(StoredSiteDetails(session: session, source: source, workId: id, title: title, locale: locale,
-          incognito: incognito, tr: tr, back: { destination = nil }))
+          incognito: incognito, tr: tr, back: { destination = nil })).parkModalRoot()
       case .category(let folders):
         FavoriteFolderSelection(folders: folders, saving: saving, failed: saveFailed, tr: tr,
           cancel: { destination = nil }, save: { changeFavorite(to: true, checkSimilar: false, categories: $0) })
       case .author(let link, let label):
         AnyView(ContentLinkDestination(session: session, library: library, site: site, address: link, locale: locale,
-          incognito: incognito, tr: tr, authorLabel: label, close: { destination = nil }))
+          incognito: incognito, tr: tr, authorLabel: label, close: { destination = nil })).parkModalRoot()
       case .search(let tag):
         AnyView(SourceResults(session: session, library: library, site: site, locale: locale, incognito: incognito,
-          tr: tr, startingTag: tag, close: { destination = nil }))
+          tr: tr, startingTag: tag, close: { destination = nil })).parkModalRoot()
       case .editions(let code):
         AnyView(AggregateSearchPage(session: session, locale: locale, incognito: incognito, tr: tr,
-          back: { destination = nil }, initialKeyword: code, category: site.category))
+          back: { destination = nil }, initialKeyword: code, category: site.category)).parkModalRoot()
         #if os(macOS)
         .frame(minWidth: 420, idealWidth: 560, minHeight: 320, idealHeight: 440)
         #endif
       }
     }.sheet(item: $relatedWork) { selected in
       AnyView(SiteDetails(session: session, library: library, site: site, workId: selected.id, preview: selected,
-        locale: locale, incognito: incognito, tr: tr, close: { relatedWork = nil }).id(selected.id))
+        locale: locale, incognito: incognito, tr: tr, close: { relatedWork = nil }).id(selected.id)).parkModalRoot()
     }.task(id: attempt) {
       guard detail == nil else { return }
       problem = nil
@@ -1010,6 +1034,7 @@ private enum DetailDestination: Hashable, Identifiable {
         }
       }
     }.task(id: attempt) {
+      guard target == nil else { return }
       problem = nil
       do {
         let result = try await prompt.perform {
@@ -1065,26 +1090,32 @@ private struct AuthorPlayRequest: Identifiable {
   @State private var problem = false
   @State private var opening: Task<Void, Never>?
 
+  private func closePlayback() {
+    guard play != nil else { return }
+    play = nil
+    attempt += 1
+  }
+
   var body: some View {
-    Group {
-      if let play {
-        AuthorVideoPlayback(session: session, library: library, request: play, incognito: incognito, tr: tr) {
-          self.play = nil; attempt += 1
-        }.id(play.id)
-      } else {
-        VStack(alignment: .leading) {
-          ParkTitleBar(backTitle: tr("返回"), title: tr("播放列表"), back: back)
-          if problem { Button(tr("重试")) { attempt += 1 } }
-          if let lists {
-            if lists.isEmpty { ParkEmptyState(icon: "play.square.stack", title: tr("没有播放列表")) }
-            List(Array(lists.enumerated()), id: \.offset) { _, row in
-              Button { open(row) } label: { AuthorCurrentItem(session: session, list: row) }
-                .disabled(opening != nil)
-            }
-          } else if !problem { ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity) }
-        }
+    ParkPush(isPresented: play != nil, back: closePlayback) {
+      VStack(alignment: .leading) {
+        ParkTitleBar(backTitle: tr("返回"), title: tr("播放列表"), back: back)
+        if problem { Button(tr("重试")) { attempt += 1 } }
+        if let lists {
+          if lists.isEmpty { ParkEmptyState(icon: "play.square.stack", title: tr("没有播放列表")) }
+          List(Array(lists.enumerated()), id: \.offset) { _, row in
+            Button { open(row) } label: { AuthorCurrentItem(session: session, list: row) }
+              .disabled(opening != nil)
+          }
+        } else if !problem { ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity) }
       }
-    }.task(id: attempt) {
+    } destination: {
+      if let play {
+        AuthorVideoPlayback(session: session, library: library, request: play, incognito: incognito,
+                            tr: tr, close: closePlayback).id(play.id)
+      }
+    }.task(id: play == nil ? attempt : nil) {
+      guard play == nil else { return }
       do { let rows = try await session.authorPlaylists(); try Task.checkCancellation(); lists = rows; problem = false }
       catch { if !Task.isCancelled { problem = true } }
     }.onDisappear { opening?.cancel(); opening = nil }
@@ -1123,39 +1154,45 @@ private struct AuthorPlayRequest: Identifiable {
   @State private var failure: String?
   @State private var empty = false
   @StateObject private var prompt = SitePrompt()
+  private func closePlayback() {
+    guard play != nil else { return }
+    play = nil
+    attempt += 1
+  }
+
   var body: some View {
-    Group {
-      if let play {
-        AuthorVideoPlayback(session: session, library: library, request: play, incognito: incognito, tr: tr) {
-          self.play = nil; attempt += 1
-        }.id(play.id)
-      } else {
-        VStack(alignment: .leading) {
-          Text(author).font(.headline)
-          if let previous { AuthorCurrentItem(session: session, list: previous) }
-          if task != nil {
-            HStack { ProgressView(); Text(verbatim: String(collector.count)); Button(tr("取消")) { task?.cancel() } }
-          } else if readFailed {
-            Button(tr("重试")) { attempt += 1 }
-          } else if loaded {
-            HStack {
-              if let previous {
-                Button(tr("继续播放")) { resume(previous) }
-                Button(tr("更新列表")) { collect(playWhenReady: false) }.disabled(incognito)
-              } else { Button(tr("播放全部")) { collect(playWhenReady: true) } }
-            }
+    ParkPush(isPresented: play != nil, back: closePlayback) {
+      VStack(alignment: .leading) {
+        Text(author).font(.headline)
+        if let previous { AuthorCurrentItem(session: session, list: previous) }
+        if task != nil {
+          HStack { ProgressView(); Text(verbatim: String(collector.count)); Button(tr("取消")) { task?.cancel() } }
+        } else if readFailed {
+          Button(tr("重试")) { attempt += 1 }
+        } else if loaded {
+          HStack {
+            if let previous {
+              Button(tr("继续播放")) { resume(previous) }
+              Button(tr("更新列表")) { collect(playWhenReady: false) }.disabled(incognito)
+            } else { Button(tr("播放全部")) { collect(playWhenReady: true) } }
           }
-          if let failure {
-            Text(tr(failure))
-            if task == nil { Button(tr("重试")) { collect(playWhenReady: shouldPlay, retry: true) } }
-          }
-          if empty { Text(tr("暂无内容")) }
-          SourceResults(session: session, library: library, site: site, locale: locale, incognito: incognito,
-                        tr: tr, startingLink: url, close: close)
         }
+        if let failure {
+          Text(tr(failure))
+          if task == nil { Button(tr("重试")) { collect(playWhenReady: shouldPlay, retry: true) } }
+        }
+        if empty { Text(tr("暂无内容")) }
+        SourceResults(session: session, library: library, site: site, locale: locale, incognito: incognito,
+                      tr: tr, startingLink: url, close: close)
+      }
+    } destination: {
+      if let play {
+        AuthorVideoPlayback(session: session, library: library, request: play, incognito: incognito,
+                            tr: tr, close: closePlayback).id(play.id)
       }
     }.siteConfirmation(prompt, tr: tr)
-    .task(id: attempt) {
+    .task(id: play == nil ? attempt : nil) {
+      guard play == nil else { return }
       do {
         let list = try await session.authorPlaylists().first { $0.source == site.key && $0.url == url.absoluteString }
         try Task.checkCancellation(); previous = list; loaded = true; readFailed = false
@@ -1303,7 +1340,7 @@ private struct AuthorPlayRequest: Identifiable {
     }.sheet(isPresented: Binding(get: { link != nil },set: { if !$0 { link = nil } })) {
       if let address = link {
         ContentLinkDestination(session: session, library: library, site: site, address: address, locale: locale,
-          incognito: incognito, tr: tr, close: { link = nil })
+          incognito: incognito, tr: tr, close: { link = nil }).parkModalRoot()
       }
     }
   }

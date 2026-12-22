@@ -14,6 +14,12 @@ public enum SitePagePolicy: Sendable {
     "newassets.hcaptcha.com": "/", "hcaptcha.com": "/"
   ]
 
+  // These documents inherit the parent frame's context. They are never
+  // navigation destinations for the top-level verification or login page.
+  public static func isInlineFrame(_ url: URL?) -> Bool {
+    url?.absoluteString == "about:blank" || url?.absoluteString == "about:srcdoc"
+  }
+
   public var url: URL? {
     switch self {
     case .login(let window): return window.start
@@ -29,7 +35,7 @@ public enum SitePagePolicy: Sendable {
     case .login(let window):
       return window.permits(address, subframe: subframe)
     case .verification(let origin):
-      if subframe && address.absoluteString == "about:blank" { return true }
+      if subframe && Self.isInlineFrame(address) { return true }
       if subframe, address.scheme == "https", let host = address.host?.lowercased(),
          let path = Self.widgetPaths[host], address.path.hasPrefix(path),
          (address.port ?? 443) == 443, address.user == nil, address.password == nil { return true }
@@ -50,6 +56,19 @@ public enum SitePagePolicy: Sendable {
       ["trigger": ["url-filter": pattern], "action": ["type": action]]
     }
     var rules = [rule(".*", "block")]
+    switch self {
+    case .verification, .login:
+      // Keep inline documents and origin-bound worker scripts usable. The
+      // navigation delegate still denies blob URLs as main or child frames.
+      for pattern in ["^about:blank$", "^about:srcdoc$"] {
+        rules.append(rule(pattern, "ignore-previous-rules"))
+      }
+      for domain in Set([host, "challenges.cloudflare.com"]).sorted() {
+        let prefix = "^blob:https://" + NSRegularExpression.escapedPattern(for: domain) + "(:443)?/"
+        rules.append(rule(prefix, "ignore-previous-rules"))
+      }
+    default: break
+    }
     switch self {
     case .confirmation, .verification:
       if case .verification = self {

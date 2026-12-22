@@ -102,14 +102,198 @@ struct ParkGlassGroup<Content: View>: View {
     }
 }
 
+#if os(iOS)
+import UIKit
+
+private struct ParkStackKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
+private extension EnvironmentValues {
+    var parkStack: Bool {
+        get { self[ParkStackKey.self] }
+        set { self[ParkStackKey.self] = newValue }
+    }
+}
+#endif
+
+extension View {
+    /// Every destination keeps the original view mounted beneath it.
+    @ViewBuilder func parkStackPage() -> some View {
+        #if os(iOS)
+        self.navigationBarHidden(true).environment(\.parkStack, true)
+        #else
+        self
+        #endif
+    }
+
+    /// A modal presentation has an independent navigation hierarchy.
+    @ViewBuilder func parkModalRoot() -> some View {
+        #if os(iOS)
+        self.environment(\.parkStack, false)
+        #else
+        self
+        #endif
+    }
+}
+
+struct ParkPush<Root: View, Destination: View>: View {
+    let isPresented: Bool
+    let back: () -> Void
+    @ViewBuilder let root: () -> Root
+    @ViewBuilder let destination: () -> Destination
+
+    #if os(iOS)
+    @Environment(\.parkStack) private var inStack
+
+    private var pages: some View {
+        root().parkStackPage().navigationDestination(isPresented: Binding(
+            get: { isPresented }, set: { if !$0 && isPresented { back() } }
+        )) { destination().parkStackPage() }
+    }
+    #endif
+
+    var body: some View {
+        #if os(iOS)
+        if inStack { pages }
+        else { NavigationStack { pages } }
+        #else
+        if isPresented { destination() } else { root() }
+        #endif
+    }
+}
+
+#if os(iOS)
+/// SwiftUI disables the native edge recognizer with a hidden navigation bar.
+/// Keep UIKit's original recognizer and transition driver. This controller
+/// only decides whether the visible page currently allows a pop.
+private struct ParkBackAnchor: UIViewControllerRepresentable {
+    @Environment(\.isEnabled) private var enabled
+    @Environment(\.privacyObscured) private var obscured
+    @Environment(\.layoutDirection) private var direction
+    let action: () -> Void
+
+    func makeUIViewController(context: Context) -> Anchor { Anchor() }
+
+    func updateUIViewController(_ controller: Anchor, context: Context) {
+        controller.action = action
+        controller.available = enabled && !obscured
+        let edge: UIRectEdge = direction == .rightToLeft ? .right : .left
+        if controller.pan.edges != edge { controller.pan.edges = edge }
+    }
+
+    static func dismantleUIViewController(_ controller: Anchor, coordinator: ()) { controller.detach() }
+
+    final class Anchor: UIViewController, UIGestureRecognizerDelegate {
+        var action: (() -> Void)?
+        var available = true
+        private weak var native: UIGestureRecognizer?
+        private weak var original: UIGestureRecognizerDelegate?
+        private var wasEnabled = false
+        private var sign: CGFloat { pan.edges == .right ? -1 : 1 }
+        lazy var pan: UIScreenEdgePanGestureRecognizer = {
+            let gesture = UIScreenEdgePanGestureRecognizer(target: self, action: #selector(handle))
+            gesture.maximumNumberOfTouches = 1
+            gesture.delegate = self
+            return gesture
+        }()
+
+        override func viewDidLoad() {
+            super.viewDidLoad()
+            view.backgroundColor = .clear
+            view.isUserInteractionEnabled = false
+        }
+
+        override func viewDidAppear(_ animated: Bool) {
+            super.viewDidAppear(animated)
+            guard let owner = parent else { return }
+            if let nav = navigationController, nav.viewControllers.count > 1 {
+                guard let pop = nav.interactivePopGestureRecognizer,
+                      let top = nav.topViewController, view.isDescendant(of: top.view),
+                      nav.isNavigationBarHidden, pop.delegate !== self else { return }
+                native = pop
+                original = pop.delegate
+                wasEnabled = pop.isEnabled
+                pop.delegate = self
+                pop.isEnabled = true
+            } else {
+                // Modal roots do not have a previous page in their own stack.
+                owner.view.addGestureRecognizer(pan)
+            }
+        }
+
+        override func viewDidDisappear(_ animated: Bool) {
+            super.viewDidDisappear(animated)
+            detach()
+        }
+
+        func detach() {
+            pan.view?.removeGestureRecognizer(pan)
+            if let native, native.delegate === self {
+                native.delegate = original
+                if native.state == .possible { native.isEnabled = wasEnabled }
+            }
+            native = nil
+            original = nil
+        }
+
+        private var visible: Bool {
+            guard available, let window = viewIfLoaded?.window,
+                  window.windowScene?.activationState == .foregroundActive,
+                  parent?.presentedViewController == nil, transitionCoordinator == nil else { return false }
+            if let nav = navigationController, let top = nav.topViewController {
+                guard nav.presentedViewController == nil, nav.transitionCoordinator == nil,
+                      view.isDescendant(of: top.view) else { return false }
+            }
+            return true
+        }
+
+        func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+            guard visible else { return false }
+            if gestureRecognizer === native { return (navigationController?.viewControllers.count ?? 0) > 1 }
+            let v = pan.velocity(in: pan.view)
+            return v.x * sign > abs(v.y)
+        }
+
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                               shouldBeRequiredToFailBy other: UIGestureRecognizer) -> Bool {
+            guard let host = gestureRecognizer.view, let target = other.view, target.isDescendant(of: host),
+                  !(other is UIScreenEdgePanGestureRecognizer), !(other is UIPinchGestureRecognizer) else { return false }
+            return true
+        }
+
+        @objc private func handle() {
+            guard pan.state == .ended, visible, let host = pan.view else { return }
+            let delta = pan.translation(in: host)
+            let distance = delta.x * sign
+            let speed = pan.velocity(in: host).x * sign
+            if speed > -250, distance > abs(delta.y),
+               distance >= host.bounds.width * 0.35 || (distance >= 36 && speed > 650) { action?() }
+        }
+    }
+}
+#endif
+
+extension View {
+    @ViewBuilder func parkEdgeBack(enabled: Bool = true, _ action: @escaping () -> Void) -> some View {
+        #if os(iOS)
+        background { if enabled { ParkBackAnchor(action: action) } }
+        #else
+        self
+        #endif
+    }
+}
+
 struct ParkBack: View {
     let title: String
     var symbol = "chevron.backward"
+    let allowsSwipe: Bool
     let action: () -> Void
 
-    init(_ title: String, symbol: String = "chevron.backward", action: @escaping () -> Void) {
+    init(_ title: String, symbol: String = "chevron.backward", allowsSwipe: Bool = true, action: @escaping () -> Void) {
         self.title = title
         self.symbol = symbol
+        self.allowsSwipe = allowsSwipe
         self.action = action
     }
 
@@ -121,6 +305,7 @@ struct ParkBack: View {
         }
         .parkRoundButton().frame(minWidth: 44, minHeight: 44)
         .accessibilityLabel(Text(title)).accessibilityAction(.escape, action)
+        .parkEdgeBack(enabled: allowsSwipe, action)
         #else
         Button(title, action: action)
         #endif

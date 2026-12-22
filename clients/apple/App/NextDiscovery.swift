@@ -183,6 +183,7 @@ private enum DiscoveryRow: Identifiable {
     let search: (String) -> Void
     let references: (String, [InstalledSite]) -> Void
     let open: (InstalledSite) -> Void
+    let preview: (InstalledSite, SiteWork) -> Void
     @ViewBuilder let shortcuts: () -> Shortcuts
 
     @State private var selection = DiscoverySelection()
@@ -405,7 +406,7 @@ private enum DiscoveryRow: Identifiable {
             if hasPreview {
                 HomeFeedPreview(session: session, library: library, site: site, locale: locale,
                                 incognito: incognito, tr: tr, translation: translation,
-                                revision: previews, visibility: visibility, viewport: width, open: { open(site) })
+                                revision: previews, visibility: visibility, viewport: width, open: { open(site) }, preview: { preview(site, $0) })
             }
         }.padding(.bottom, hasPreview ? 14 : 4)
     }
@@ -600,6 +601,7 @@ private actor PreviewReads {
     let visibility: Int
     let viewport: CGFloat
     let open: () -> Void
+    let preview: (SiteWork) -> Void
 
     @Environment(\.sizeCategory) private var size
     @Environment(\.colorScheme) private var scheme
@@ -717,13 +719,13 @@ private actor PreviewReads {
             SiteSettingsPage(session: session, library: library, site: site, locale: locale, tr: tr,
                              openLogin: true, signedIn: { login = false })
         }
+        #if os(macOS)
         .sheet(item: $selected) { work in
             SiteDetails(session: session, library: library, site: site, workId: work.id,
                         preview: work.hasListingSeed ? work : nil, locale: locale, incognito: incognito, tr: tr, close: { selected = nil })
-            #if os(macOS)
             .frame(minWidth: 440, minHeight: 360)
-            #endif
         }
+        #endif
     }
 
     private var placeholder: some View {
@@ -744,7 +746,13 @@ private actor PreviewReads {
 
     private func tile(_ item: SiteWork) -> some View {
         Button {
-            if site.detail || item.isListingPost { selected = item } else { open() }
+            if site.detail || item.isListingPost {
+                #if os(iOS)
+                preview(item)
+                #else
+                selected = item
+                #endif
+            } else { open() }
         } label: {
             VStack(alignment: .leading, spacing: 8) {
                 ParkCoverImage(

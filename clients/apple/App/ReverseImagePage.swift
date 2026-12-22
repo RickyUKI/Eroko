@@ -281,71 +281,21 @@ private actor PictureDecoder {
   struct DisplayedPicture:Identifiable {let id=UUID();let url:String}
   private var querying: Bool { model.running || imageJob != nil }
 
-  var body:some View {
-    Group {
+  private func closeSearch() {
+    keyword = nil
+  }
+
+  var body: some View {
+    ParkPush(isPresented: keyword != nil, back: closeSearch) {
+      reverseSearch
+    } destination: {
       if let keyword {
-        AggregateSearchPage(session:session,locale:locale,incognito:incognito,tr:tr,back:{self.keyword=nil},initialKeyword:keyword)
-      } else {
-        VStack(alignment: .leading, spacing: 0) {
-          HStack {
-            ParkBack(tr("返回"), action: back)
-            Text(tr("图片反搜")).font(.headline)
-            Spacer()
-            Button { showHistory = true } label: { ParkControlIcon(symbol: "clock.arrow.circlepath") }
-              .parkRoundButton().accessibilityLabel(tr("反搜历史")).disabled(querying)
-          }.parkHeader()
-          List {
-            Section {
-              if let input {
-                Image(decorative: input.image, scale: 1).resizable().scaledToFit()
-                  .frame(maxWidth: .infinity, maxHeight: 200).clipShape(RoundedRectangle(cornerRadius: 16))
-                  .accessibilityLabel(tr("待反搜图片"))
-              }
-              ReverseToolGrid {
-                ReverseTool(title: tr("选择图片"), icon: "photo.on.rectangle") { choosing = true }
-                  .accessibilityIdentifier("reverse-pick")
-                ReverseTool(title: tr("粘贴图片"), icon: "doc.on.clipboard", action: paste)
-                  .accessibilityIdentifier("reverse-paste")
-                if input != nil {
-                  ReverseTool(title: tr("裁剪图片"), icon: "crop") { cropping = true }
-                    .accessibilityIdentifier("reverse-crop")
-                  ReverseTool(title: tr("移除图片"), icon: "trash", destructive: true) { replace(nil) }
-                    .accessibilityIdentifier("reverse-remove")
-                }
-              }.disabled(querying).opacity(querying ? 0.55 : 1)
-                .listRowInsets(EdgeInsets(top: 12, leading: 12, bottom: 12, trailing: 12))
-            }
-            Section {
-              if initializationFailed {
-                ReverseRowAction(title: tr("重试"), icon: "arrow.clockwise") { attempt += 1 }
-              } else if engines.isEmpty { Text(tr("没有启用的反搜服务")) }
-              ForEach(engines) { engine in
-                Toggle(isOn: Binding(get: { selected.contains(engine.key) }, set: { enabled in
-                  model.reset()
-                  if enabled { selected.insert(engine.key) } else { selected.remove(engine.key) }
-                })) {
-                  Label { Text(engine.name ?? engine.key).lineLimit(nil).fixedSize(horizontal: false, vertical: true) } icon: {
-                    ParkSiteAvatar(key: engine.key, name: engine.name ?? engine.key, brandColor: engine.brandColor, size: 28)
-                  }.frame(minHeight: 44)
-                }.toggleStyle(.switch).disabled(querying)
-              }
-            } header: { Text(tr("选择服务（可多选）")) } footer: {
-              Text(tr("点击搜索后，图片会上传至所选服务；请勿上传私人或敏感图片"))
-            }
-            if model.pendingLens != nil {
-              VStack(alignment: .leading, spacing: 4) {
-                Label("Google Lens", systemImage: "safari").font(.headline)
-                Text(tr("此反搜服务需要在应用内打开浏览器")).font(.callout).foregroundStyle(.secondary)
-              }
-            }
-            if let note { Text(tr(note)).font(.callout).foregroundStyle(.secondary) }
-            if !rows.isEmpty || !failures.isEmpty { resultList }
-          }.parkInsetList()
-          reverseActions
-        }.nextCanvas()
+        AggregateSearchPage(session: session, locale: locale, incognito: incognito, tr: tr,
+                            back: closeSearch, initialKeyword: keyword)
       }
     }
     .task(id:attempt){
+      guard engines.isEmpty || initializationFailed else { return }
       do {let es=try await session.reverseEngines(library);try Task.checkCancellation();engines=es;selected.formIntersection(Set(es.map(\.key)));initializationFailed=false}
       catch{if !Task.isCancelled {initializationFailed=true}}
     }
@@ -386,7 +336,66 @@ private actor PictureDecoder {
       showHistory = false; cropping = false; choosing = false
       input = nil
     }
-    .onDisappear { cancelAll() }
+    .onDisappear { if keyword == nil { cancelAll() } }
+  }
+
+  private var reverseSearch: some View {
+    VStack(alignment: .leading, spacing: 0) {
+      HStack {
+        ParkBack(tr("返回"), action: back)
+        Text(tr("图片反搜")).font(.headline)
+        Spacer()
+        Button { showHistory = true } label: { ParkControlIcon(symbol: "clock.arrow.circlepath") }
+          .parkRoundButton().accessibilityLabel(tr("反搜历史")).disabled(querying)
+      }.parkHeader()
+      List {
+        Section {
+          if let input {
+            ErokoInlinePicture(pixels: input.image, title: tr("待反搜图片"), tr: tr)
+              .frame(maxWidth: .infinity, maxHeight: 200).accessibilityLabel(tr("待反搜图片"))
+          }
+          ReverseToolGrid {
+            ReverseTool(title: tr("选择图片"), icon: "photo.on.rectangle") { choosing = true }
+              .accessibilityIdentifier("reverse-pick")
+            ReverseTool(title: tr("粘贴图片"), icon: "doc.on.clipboard", action: paste)
+              .accessibilityIdentifier("reverse-paste")
+            if input != nil {
+              ReverseTool(title: tr("裁剪图片"), icon: "crop") { cropping = true }
+                .accessibilityIdentifier("reverse-crop")
+              ReverseTool(title: tr("移除图片"), icon: "trash", destructive: true) { replace(nil) }
+                .accessibilityIdentifier("reverse-remove")
+            }
+          }.disabled(querying).opacity(querying ? 0.55 : 1)
+            .listRowInsets(EdgeInsets(top: 12, leading: 12, bottom: 12, trailing: 12))
+        }
+        Section {
+          if initializationFailed {
+            ReverseRowAction(title: tr("重试"), icon: "arrow.clockwise") { attempt += 1 }
+          } else if engines.isEmpty { Text(tr("没有启用的反搜服务")) }
+          ForEach(engines) { engine in
+            Toggle(isOn: Binding(get: { selected.contains(engine.key) }, set: { enabled in
+              model.reset()
+              if enabled { selected.insert(engine.key) } else { selected.remove(engine.key) }
+            })) {
+              Label { Text(engine.name ?? engine.key).lineLimit(nil).fixedSize(horizontal: false, vertical: true) } icon: {
+                ParkSiteAvatar(key: engine.key, name: engine.name ?? engine.key, brandColor: engine.brandColor, size: 28)
+              }.frame(minHeight: 44)
+            }.toggleStyle(.switch).disabled(querying)
+          }
+        } header: { Text(tr("选择服务（可多选）")) } footer: {
+          Text(tr("点击搜索后，图片会上传至所选服务；请勿上传私人或敏感图片"))
+        }
+        if model.pendingLens != nil {
+          VStack(alignment: .leading, spacing: 4) {
+            Label("Google Lens", systemImage: "safari").font(.headline)
+            Text(tr("此反搜服务需要在应用内打开浏览器")).font(.callout).foregroundStyle(.secondary)
+          }
+        }
+        if let note { Text(tr(note)).font(.callout).foregroundStyle(.secondary) }
+        if !rows.isEmpty || !failures.isEmpty { resultList }
+      }.parkInsetList()
+      reverseActions
+    }.nextCanvas()
   }
 
   private func uploadNotice(_ ids: [String]) -> String {
@@ -589,27 +598,13 @@ private struct ReversePreview:View {
   let close:()->Void
   @Environment(\.openURL) private var openURL
   @State private var image: CGImage?
-  @State private var zoom: CGFloat = 1
-  @GestureState private var magnification: CGFloat = 1
   @State private var failed=false
   @State private var attempt=0
   var body:some View {
     VStack {
       ParkBack(tr("返回"),action:close)
       if let image {
-        GeometryReader { proxy in
-          let size=proxy.size
-          let fit=min(size.width/CGFloat(image.width),size.height/CGFloat(image.height))
-          let scale=max(1,min(6,zoom*magnification))
-          ScrollView([.horizontal,.vertical]) {
-            Image(decorative:image,scale:1).resizable()
-              .frame(width:CGFloat(image.width)*fit*scale,height:CGFloat(image.height)*fit*scale)
-              .frame(minWidth:size.width,minHeight:size.height)
-              .simultaneousGesture(MagnificationGesture().updating($magnification){value,state,_ in state=value}
-                .onEnded{zoom=max(1,min(6,zoom*$0))})
-              .onTapGesture(count:2){zoom=zoom>1 ? 1 : 2}
-          }
-        }
+        ErokoPicture(pixels: image, title: tr("预览图"), open: nil, maximumZoom: 6)
       }
       else if let u=URL(string:address),["https","http"].contains(u.scheme?.lowercased() ?? ""),u.host != nil,u.user==nil,u.password==nil {
         ReversePrimaryAction(title: tr("在浏览器中打开"), icon: "safari") {

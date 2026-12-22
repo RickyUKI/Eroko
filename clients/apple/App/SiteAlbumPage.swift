@@ -151,7 +151,7 @@ private struct AlbumGroup: Identifiable {
         }
         .sheet(item: $selected) { entry in
             AlbumDestination(session: session, library: library, site: site, entry: entry, locale: locale,
-                             incognito: incognito, tr: tr, close: { selected = nil })
+                             incognito: incognito, tr: tr, close: { selected = nil }).parkModalRoot()
         }
     }
     private func groupView(_ group: AlbumGroup) -> some View {
@@ -225,7 +225,7 @@ private struct AlbumGroup: Identifiable {
                 .onChange(of: start) { if end < start { end = start } }
             DatePicker(tr("结束日期"), selection: $end, in: start..., displayedComponents: .date)
             HStack {
-                Button(tr("取消")) { dismiss() }.parkSecondary().keyboardShortcut(.cancelAction)
+                Button(tr("取消")) { dismiss() }.parkSecondary().keyboardShortcut(.cancelAction).parkEdgeBack { dismiss() }
                 Spacer()
                 Button(tr("确定")) { apply(start...end) }.parkPrimary().disabled(start > end).keyboardShortcut(.defaultAction)
             }

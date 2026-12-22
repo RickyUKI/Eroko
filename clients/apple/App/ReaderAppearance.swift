@@ -317,6 +317,7 @@ private struct ReadingSample: View {
             }
             .formStyle(.grouped).scrollContentBackground(.hidden)
             .nextCanvas().navigationTitle(tr("外观"))
+            .parkEdgeBack { dismiss() }
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             #endif
@@ -468,15 +469,14 @@ private final class OriginalPageFile: @unchecked Sendable {
                 Text(tr("第 {value0} 页").replacingOccurrences(of: "{value0}", with: String(index + 1))).font(.headline)
                 Spacer()
                 Button { dismiss() } label: { ParkControlIcon(symbol: "checkmark") }.parkRoundButton()
-                    .accessibilityLabel(Text(tr("完成"))).keyboardShortcut(.cancelAction)
+                    .accessibilityLabel(Text(tr("完成"))).keyboardShortcut(.cancelAction).parkEdgeBack { dismiss() }
             }.parkHeader()
             ScrollView {
                 VStack(spacing: 12) {
                     if let file {
                         if let preview {
-                            Image(decorative: preview, scale: 1).resizable().scaledToFit()
-                                .frame(maxHeight: 260).clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-                                .padding(.bottom, 6).allowsHitTesting(false)
+                            ErokoInlinePicture(pixels: preview, title: tr("预览图"), tr: tr)
+                                .frame(maxHeight: 260).padding(.bottom, 6)
                         }
                         Button { savePhoto(file) } label: {
                             Label(tr("保存到相册"), systemImage: "photo.on.rectangle.angled")
@@ -608,7 +608,7 @@ private struct LocalPhoto: @unchecked Sendable {
                 ParkGlyph(name: "photo.stack.fill", tint: ParkTone.mint)
                 Text(tr("保存到相册")).font(.headline)
                 Spacer()
-                Button(tr("完成")) { dismiss() }.parkSecondary().disabled(saving)
+                Button(tr("完成")) { dismiss() }.parkSecondary().parkEdgeBack { dismiss() }.disabled(saving)
                     .accessibilityIdentifier("photos-done")
             }.parkHeader()
             if preparing { ProgressView(tr("加载中…")).frame(maxHeight: .infinity) }
@@ -805,7 +805,7 @@ private func offlinePages(_ session: ProgressSession, _ key: ChapterKey) async t
                 Spacer()
                 Text("\(group.selection.count) / \(group.count)").font(.headline.monospacedDigit())
                 Spacer()
-                Button(tr("完成")) { dismiss() }.parkSecondary().accessibilityIdentifier("photo-picker-done")
+                Button(tr("完成")) { dismiss() }.parkSecondary().accessibilityIdentifier("photo-picker-done").parkEdgeBack { dismiss() }
             }.parkHeader()
             if failed { ParkEmptyState(icon: "exclamationmark.triangle", title: tr("离线文件不可用，请检查存储位置后重试")) }
             else if images != nil || group.attachments != nil {

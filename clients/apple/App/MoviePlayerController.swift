@@ -1,0 +1,697 @@
+#if os(iOS)
+import AVKit
+import Combine
+import MediaPlayer
+import ParkCore
+import UIKit
+
+/// A mute should not be lost when a preloaded clip becomes the active one.
+/// This mix lasts for this app process and never changes device or voice volume.
+@MainActor enum MovieAudioMix {
+  private static var level: Float = 1
+  private static var muted = false
+  private(set) static var audible: Float = 1
+
+  static func apply(to player: AVPlayer) {
+    player.volume = level
+    player.isMuted = muted
+  }
+
+  static func set(_ value: Float, muted: Bool, on player: AVPlayer) {
+    level = min(1, max(0, value))
+    if level > 0 { audible = level }
+    self.muted = muted || level == 0
+    apply(to: player)
+  }
+}
+
+@MainActor private final class MoviePicture: UIView {
+  override class var layerClass: AnyClass { AVPlayerLayer.self }
+  var video: AVPlayerLayer { layer as! AVPlayerLayer }
+}
+
+@MainActor private final class MovieScreen: UIViewController {
+  override var prefersStatusBarHidden: Bool { true }
+  override var prefersHomeIndicatorAutoHidden: Bool { true }
+  let orientation = ReaderSceneOrientation.Monitor()
+
+  override func viewDidLoad() {
+    super.viewDidLoad()
+    view.backgroundColor = .black
+    orientation.isUserInteractionEnabled = false
+    view.addSubview(orientation)
+  }
+
+  private var initialOrientation: UIInterfaceOrientationMask?
+
+  func adapt(to size: CGSize) {
+    guard let scene = view.window?.windowScene, scene.traitCollection.userInterfaceIdiom == .phone else { return }
+    initialOrientation = scene.interfaceOrientation.isLandscape ? .landscape : .portrait
+    if size.width > size.height && scene.interfaceOrientation.isPortrait { rotate() }
+  }
+
+  func restoreOrientation() {
+    let scene = view.window?.windowScene
+    let wasChanged = orientation.requestedOrientations != nil
+    orientation.release()
+    if let scene, let initialOrientation, wasChanged {
+      scene.requestGeometryUpdate(.iOS(interfaceOrientations: initialOrientation)) { _ in }
+    }
+  }
+
+  func rotate() {
+    guard let scene = view.window?.windowScene else { return }
+    orientation.preferred = scene.interfaceOrientation.isLandscape ? "portrait" : "landscape"
+    orientation.apply()
+  }
+}
+
+/// MovieReader owns the media/session. Moving this ONE stage between parents
+/// keeps the AVPlayerLayer, video pipeline, captions, chat and controls intact.
+@MainActor final class MoviePlayerController: UIViewController, UIGestureRecognizerDelegate {
+  private let stage = UIViewController()
+  private let picture = MoviePicture()
+  private let controls = MovieControls()
+  private let spinner = UIActivityIndicatorView(style: .large)
+  private let feedback = UILabel()
+  private var screen: MovieScreen?
+  private var switching = false
+  private var fullScreenChanged: ((Bool) -> Void)?
+  private var tr: (String) -> String = { $0 }
+  private var enabled = false
+  private var short = false
+  private var player: AVPlayer? { picture.video.player }
+  private var pip: AVPictureInPictureController?
+  private var nowPlaying: MPNowPlayingSession?
+  private var subscriptions = Set<AnyCancellable>()
+  private var timeToken: Any?
+  private var hideJob: Task<Void, Never>?
+  private var feedbackJob: Task<Void, Never>?
+  private var trackJob: Task<Void, Never>?
+  private var restoreRate: Float?
+  private var scrub: MovieTimeline?
+  private var target: Double?
+  private var seekID = 0
+  private var shown = true
+  private var speed: Float = 0
+  private var playing: Bool { player.map { $0.timeControlStatus != .paused } ?? false }
+  private var full: Bool { screen != nil }
+  private let pan = UIPanGestureRecognizer()
+  private var panStart: (time: Double, volume: Double)?
+  private var horizontal = false
+  private var adjustingVolume = false
+
+  var overlay: UIViewController? {
+    didSet {
+      oldValue?.willMove(toParent: nil)
+      oldValue?.view.removeFromSuperview()
+      oldValue?.removeFromParent()
+      guard let overlay else { return }
+      stage.addChild(overlay)
+      overlay.view.backgroundColor = .clear
+      overlay.view.isUserInteractionEnabled = false
+      overlay.view.frame = picture.bounds
+      overlay.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+      picture.insertSubview(overlay.view, belowSubview: controls)
+      overlay.didMove(toParent: stage)
+    }
+  }
+
+  override func viewDidLoad() {
+    super.viewDidLoad()
+    view.backgroundColor = .black
+    picture.backgroundColor = .black
+    stage.view = picture
+    moveStage(to: self)
+    controls.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+    controls.frame = picture.bounds
+    picture.addSubview(controls)
+    feedback.textAlignment = .center
+    feedback.textColor = .white
+    feedback.font = .monospacedDigitSystemFont(ofSize: 16, weight: .semibold)
+    feedback.backgroundColor = .black.withAlphaComponent(0.76)
+    feedback.layer.cornerRadius = 22
+    feedback.clipsToBounds = true
+    feedback.isHidden = true
+    spinner.color = .white
+    for child in [spinner, feedback] {
+      child.isUserInteractionEnabled = false
+      child.translatesAutoresizingMaskIntoConstraints = false
+      picture.addSubview(child)
+      NSLayoutConstraint.activate([
+        child.centerXAnchor.constraint(equalTo: picture.centerXAnchor),
+        child.centerYAnchor.constraint(equalTo: picture.centerYAnchor)
+      ])
+    }
+    NSLayoutConstraint.activate([
+      feedback.heightAnchor.constraint(equalToConstant: 44),
+      feedback.widthAnchor.constraint(greaterThanOrEqualToConstant: 86)
+    ])
+    controls.backward.addAction(UIAction { [weak self] _ in self?.jump(-1) }, for: .touchUpInside)
+    controls.forward.addAction(UIAction { [weak self] _ in self?.jump(1) }, for: .touchUpInside)
+    controls.play.addTarget(self, action: #selector(toggle), for: .touchUpInside)
+    controls.mute.addTarget(self, action: #selector(toggleMute), for: .touchUpInside)
+    controls.fit.addTarget(self, action: #selector(toggleFit), for: .touchUpInside)
+    controls.pip.addTarget(self, action: #selector(togglePiP), for: .touchUpInside)
+    controls.rotate.addTarget(self, action: #selector(rotate), for: .touchUpInside)
+    controls.fullscreen.addTarget(self, action: #selector(toggleScreen), for: .touchUpInside)
+    controls.collapse.addTarget(self, action: #selector(toggleScreen), for: .touchUpInside)
+    controls.live.addTarget(self, action: #selector(goLive), for: .touchUpInside)
+    controls.timeline.change = { [weak self] state, fraction in self?.dragTime(state, fraction) }
+    controls.timeline.adjust = { [weak self] step in self?.jump(step) }
+    controls.volume.change = { [weak self] state, fraction in
+      guard let self else { return }
+      if state != .cancelled { self.changeVolume(fraction) }
+      self.scheduleHide()
+    }
+    controls.volume.adjust = { [weak self] step in
+      guard let self else { return }
+      self.changeVolume(self.controls.volume.value + Double(step) * 0.05)
+    }
+    let tap = UITapGestureRecognizer(target: self, action: #selector(reveal))
+    let twice = UITapGestureRecognizer(target: self, action: #selector(doubleTap))
+    twice.numberOfTapsRequired = 2
+    tap.require(toFail: twice)
+    let hold = UILongPressGestureRecognizer(target: self, action: #selector(holdSpeed))
+    hold.minimumPressDuration = 0.4
+    pan.maximumNumberOfTouches = 1
+    pan.addTarget(self, action: #selector(swipe))
+    for gesture in [tap, twice, hold, pan] {
+      gesture.delegate = self
+      picture.addGestureRecognizer(gesture)
+    }
+  }
+
+  func configure(player: AVPlayer, enabled: Bool, short: Bool, tr: @escaping (String) -> String,
+                 nowPlaying: Bool, fullScreenChanged: @escaping (Bool) -> Void) {
+    loadViewIfNeeded()
+    self.fullScreenChanged = fullScreenChanged
+    self.short = short
+    self.tr = tr
+    let changed = self.player !== player
+    let reactivated = enabled && !self.enabled
+    self.enabled = enabled
+    if changed {
+      unbind()
+      picture.video.player = player
+      picture.video.videoGravity = .resizeAspect
+      MovieAudioMix.apply(to: player)
+      observe(player)
+    }
+    if nowPlaying, self.nowPlaying == nil {
+      let session = MPNowPlayingSession(players: [player])
+      session.automaticallyPublishesNowPlayingInfo = true
+      self.nowPlaying = session
+    } else if !nowPlaying { clearSession() }
+
+    if !enabled {
+      cancelInteraction()
+      if pip?.isPictureInPictureActive == true { pip?.stopPictureInPicture() }
+    }
+    // This surface can be presented above SwiftUI's privacy cover.
+    picture.isHidden = !enabled
+    if changed || reactivated {
+      relabel()
+      refreshStatus()
+      setShown(true)
+    }
+  }
+
+  private func observe(_ player: AVPlayer) {
+    if AVPictureInPictureController.isPictureInPictureSupported() {
+      pip = AVPictureInPictureController(playerLayer: picture.video)
+      pip?.canStartPictureInPictureAutomaticallyFromInline = true
+      pip?.publisher(for: \.isPictureInPicturePossible).receive(on: DispatchQueue.main)
+        .sink { [weak self] available in
+          self?.controls.pip.isHidden = !available
+          self?.controls.setNeedsLayout()
+        }.store(in: &subscriptions)
+    }
+    player.publisher(for: \.currentItem).receive(on: DispatchQueue.main)
+      .sink { [weak self] item in
+        self?.cancelInteraction()
+        self?.loadTracks(item)
+        self?.refreshStatus()
+      }.store(in: &subscriptions)
+    player.publisher(for: \.timeControlStatus).combineLatest(player.publisher(for: \.rate))
+      .receive(on: DispatchQueue.main)
+      .sink { [weak self] _ in
+        guard let self else { return }
+        self.refreshStatus()
+        if !self.playing && self.restoreRate == nil { self.setShown(true) }
+        else { self.scheduleHide() }
+      }.store(in: &subscriptions)
+    NotificationCenter.default.publisher(for: UIAccessibility.voiceOverStatusDidChangeNotification)
+      .sink { [weak self] _ in self?.setShown(true) }.store(in: &subscriptions)
+    timeToken = player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 4), queue: .main) { [weak self] _ in
+      MainActor.assumeIsolated {
+        guard let self, self.shown && self.enabled else { return }
+        self.updateTime()
+      }
+    }
+  }
+
+  private func clearSession() {
+    nowPlaying?.automaticallyPublishesNowPlayingInfo = false
+    nowPlaying?.nowPlayingInfoCenter.nowPlayingInfo = nil
+    nowPlaying = nil
+  }
+
+  private func unbind() {
+    subscriptions.removeAll()
+    cancelInteraction()
+    trackJob?.cancel()
+    if let timeToken { player?.removeTimeObserver(timeToken) }
+    timeToken = nil
+    clearSession()
+    if pip?.isPictureInPictureActive == true { pip?.stopPictureInPicture() }
+    pip = nil
+    controls.pip.isHidden = true
+    picture.video.player = nil
+    speed = 0
+  }
+
+  private func cancelInteraction() {
+    seekID &+= 1
+    scrub = nil
+    target = nil
+    panStart = nil
+    endHold()
+    hideJob?.cancel()
+    feedbackJob?.cancel()
+    feedback.isHidden = true
+  }
+
+  func stop() {
+    enabled = false
+    unbind()
+    overlay = nil
+    picture.isHidden = true
+    if let screen {
+      screen.restoreOrientation()
+      screen.dismiss(animated: false)
+      self.screen = nil
+      fullScreenChanged?(false)
+    }
+    fullScreenChanged = nil
+  }
+
+  private func moveStage(to owner: UIViewController) {
+    if stage.parent != nil {
+      stage.willMove(toParent: nil)
+      picture.removeFromSuperview()
+      stage.removeFromParent()
+    }
+    owner.addChild(stage)
+    picture.frame = owner.view.bounds
+    picture.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+    owner.view.addSubview(picture)
+    stage.didMove(toParent: owner)
+  }
+
+  @objc private func toggleScreen() {
+    guard !switching, enabled, player != nil, scrub == nil else { return }
+    if let screen {
+      switching = true
+      screen.restoreOrientation()
+      screen.dismiss(animated: !UIAccessibility.isReduceMotionEnabled) { [weak self, weak screen] in
+        guard let self, self.screen === screen, self.player != nil else { return }
+        self.moveStage(to: self)
+        self.screen = nil
+        self.switching = false
+        self.fullScreenChanged?(false)
+        self.relabel()
+        self.setShown(true)
+      }
+    } else {
+      guard view.window != nil, presentedViewController == nil else { return }
+      let destination = MovieScreen()
+      destination.modalPresentationStyle = .overFullScreen
+      destination.modalTransitionStyle = .crossDissolve
+      switching = true
+      screen = destination
+      fullScreenChanged?(true)
+      moveStage(to: destination)
+      relabel()
+      present(destination, animated: !UIAccessibility.isReduceMotionEnabled) { [weak self] in
+        guard let self, let screen = self.screen else { return }
+        screen.adapt(to: self.player?.currentItem?.presentationSize ?? .zero)
+        self.switching = false
+        self.setShown(true)
+      }
+    }
+  }
+
+  @objc private func rotate() {
+    screen?.rotate()
+    scheduleHide()
+  }
+
+  @objc private func toggleFit() {
+    picture.video.videoGravity = picture.video.videoGravity == .resizeAspect ? .resizeAspectFill : .resizeAspect
+    relabel()
+    scheduleHide()
+  }
+
+  @objc private func togglePiP() {
+    if pip?.isPictureInPictureActive == true { pip?.stopPictureInPicture() }
+    else if pip?.isPictureInPicturePossible == true { pip?.startPictureInPicture() }
+    scheduleHide()
+  }
+
+  private func relabel() {
+    controls.configure(full: full, filled: picture.video.videoGravity == .resizeAspectFill, tr: tr)
+    controls.play.accessibilityCustomActions = [
+      UIAccessibilityCustomAction(name: tr("后退 10 秒")) { [weak self] _ in self?.jump(-1); return true },
+      UIAccessibilityCustomAction(name: tr("前进 10 秒")) { [weak self] _ in self?.jump(1); return true }
+    ]
+  }
+
+  // MARK: - Playback and feedback
+
+  private func refreshStatus() {
+    guard let player else { return }
+    controls.updatePlay(playing)
+    controls.updateVolume(Double(player.volume), muted: player.isMuted)
+    if player.timeControlStatus == .waitingToPlayAtSpecifiedRate { spinner.startAnimating() }
+    else { spinner.stopAnimating() }
+    if speed != player.defaultRate {
+      speed = player.defaultRate
+      controls.speed.setTitle(Self.rateText(speed), for: .normal)
+      controls.speed.accessibilityValue = Self.rateText(speed)
+      let rates: [Float] = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2]
+      controls.speed.menu = UIMenu(title: tr("播放速度"), children: rates.map { rate in
+        UIAction(title: Self.rateText(rate), state: rate == speed ? .on : .off) { [weak self] _ in
+          guard let self, self.enabled, let player = self.player else { return }
+          self.endHold()
+          player.defaultRate = rate
+          if self.playing { player.rate = rate }
+          self.refreshStatus()
+          self.setShown(true)
+        }
+      })
+    }
+    updateTime()
+  }
+
+  private static func rateText(_ value: Float) -> String {
+    String(format: "%g×", Double(value))
+  }
+
+  @objc private func toggle() {
+    guard let player, let item = player.currentItem, item.status == .readyToPlay else { return }
+    endHold()
+    if playing { player.pause() }
+    else {
+      if item.duration.seconds.isFinite && player.currentTime() >= item.duration { seek(to: 0) }
+      player.play()
+    }
+    setShown(true)
+  }
+
+  @objc private func toggleMute() {
+    guard let player else { return }
+    let muted = player.isMuted || player.volume == 0
+    MovieAudioMix.set(muted ? MovieAudioMix.audible : player.volume, muted: !muted, on: player)
+    controls.updateVolume(Double(player.volume), muted: player.isMuted)
+    toast(controls.volume.accessibilityValue ?? "")
+    scheduleHide()
+  }
+
+  private func changeVolume(_ fraction: Double) {
+    guard enabled, let player else { return }
+    let volume = Float(min(1, max(0, fraction)))
+    MovieAudioMix.set(volume, muted: volume == 0, on: player)
+    controls.updateVolume(Double(volume), muted: player.isMuted)
+    toast(tr("音量 {percent}%").replacingOccurrences(of: "{percent}", with: String(Int((volume * 100).rounded()))))
+  }
+
+  private func setShown(_ visible: Bool) {
+    shown = visible || UIAccessibility.isVoiceOverRunning
+    if shown { updateTime() }
+    controls.isUserInteractionEnabled = shown
+    controls.accessibilityElementsHidden = !shown
+    UIView.animate(withDuration: UIAccessibility.isReduceMotionEnabled ? 0 : 0.18, delay: 0,
+                   options: [.beginFromCurrentState, .allowUserInteraction]) {
+      self.controls.alpha = self.shown ? 1 : 0
+    }
+    scheduleHide()
+  }
+
+  private func scheduleHide() {
+    hideJob?.cancel()
+    guard enabled, shown, playing, !UIAccessibility.isVoiceOverRunning,
+          scrub == nil, panStart == nil, !controls.volume.dragging else { return }
+    hideJob = Task { [weak self] in
+      do { try await Task.sleep(for: .milliseconds(3500)) } catch { return }
+      self?.setShown(false)
+    }
+  }
+
+  private func toast(_ value: String, sticky: Bool = false) {
+    feedbackJob?.cancel()
+    feedback.text = "    " + value + "    "
+    feedback.isHidden = false
+    guard !sticky else { return }
+    feedbackJob = Task { [weak self] in
+      do { try await Task.sleep(for: .milliseconds(750)) } catch { return }
+      self?.feedback.isHidden = true
+    }
+  }
+
+  // MARK: - Timeline
+
+  private static func seconds(_ raw: NSValue) -> ClosedRange<Double>? {
+    let range = raw.timeRangeValue
+    let start = range.start.seconds, end = range.end.seconds
+    return start.isFinite && end.isFinite && end > start ? start...end : nil
+  }
+
+  private var window: MovieTimeline? {
+    guard let player, let item = player.currentItem else { return nil }
+    return MovieTimeline(now: player.currentTime().seconds, duration: item.duration.seconds,
+                         seekable: item.seekableTimeRanges.compactMap { Self.seconds($0) })
+  }
+
+  private static func timeText(_ seconds: Double) -> String {
+    guard seconds.isFinite && abs(seconds) < Double(Int32.max) else { return "--:--" }
+    let n = Int(abs(seconds))
+    let text = n >= 3600
+      ? String(format: "%d:%02d:%02d", n / 3600, n / 60 % 60, n % 60)
+      : String(format: "%02d:%02d", n / 60, n % 60)
+    return seconds < -1 ? "−" + text : text
+  }
+
+  private func updateTime() {
+    guard let player, let item = player.currentItem else { return }
+    let ready = item.status == .readyToPlay
+    let time = target ?? player.currentTime().seconds
+    guard ready, let span = scrub ?? window else {
+      controls.backward.isEnabled = false
+      controls.forward.isEnabled = false
+      controls.timeline.isHidden = true
+      controls.clock.text = nil
+      controls.length.text = nil
+      controls.showLive(ready && item.duration.isIndefinite, canReturn: false)
+      controls.speed.isEnabled = false
+      return
+    }
+    controls.speed.isEnabled = !span.live
+    controls.backward.isEnabled = time > span.bounds.lowerBound
+    controls.forward.isEnabled = time < span.bounds.upperBound
+    controls.timeline.isHidden = false
+    let end = span.bounds.upperBound
+    let position = Self.timeText(span.live ? time - end : time)
+    let duration = Self.timeText(end)
+    controls.clock.text = position
+    controls.length.text = duration
+    controls.showLive(span.live, canReturn: time + 3 < end)
+    controls.timeline.accessibilityValue = span.live ? position : position + " / " + duration
+    controls.timeline.value = span.fraction(time)
+    controls.timeline.buffered = item.loadedTimeRanges.compactMap { raw in
+      guard let range = Self.seconds(raw) else { return nil }
+      return span.fraction(range.lowerBound)...span.fraction(range.upperBound)
+    }
+  }
+
+  private func dragTime(_ state: UIGestureRecognizer.State, _ fraction: Double) {
+    guard enabled else { return }
+    if state == .began { beginScrub() }
+    guard let scrub else { return }
+    preview(scrub.time(fraction))
+    if state != .began && state != .changed { finishScrub(commit: state == .ended) }
+  }
+
+  private func beginScrub() {
+    endHold()
+    hideJob?.cancel()
+    scrub = window
+    seekID &+= 1
+    target = nil
+  }
+
+  private func preview(_ time: Double) {
+    guard let scrub else { return }
+    target = scrub.clamped(time)
+    let end = scrub.bounds.upperBound
+    let text = scrub.live ? Self.timeText(time - end) : Self.timeText(time) + "  /  " + Self.timeText(end)
+    toast(text, sticky: true)
+    updateTime()
+  }
+
+  private func finishScrub(commit: Bool) {
+    guard scrub != nil else { return }
+    let destination = target
+    scrub = nil
+    target = nil
+    feedback.isHidden = true
+    if commit, let destination { seek(to: destination) }
+    else { updateTime() }
+    scheduleHide()
+  }
+
+  @objc private func goLive() {
+    if let span = window, span.live { seek(to: span.bounds.upperBound) }
+  }
+
+  private func jump(_ step: Int) {
+    guard let player, let span = window else { return }
+    let time = target ?? player.currentTime().seconds
+    let next = span.clamped(time + Double(step * 10))
+    guard time.isFinite, time != next else { return }
+    seek(to: next)
+    toast(step > 0 ? "+10 s" : "−10 s")
+  }
+
+  /// Commit once on touch-up. Keep the user's chosen position on screen while
+  /// the player completes the seek. An older completion cannot undo a new drag.
+  private func seek(to seconds: Double) {
+    guard enabled, let player, let span = window else { return }
+    let next = span.clamped(seconds)
+    target = next
+    seekID &+= 1
+    let currentID = seekID
+    updateTime()
+    let tolerance = span.live ? CMTime(seconds: 0.5, preferredTimescale: 600) : CMTime.zero
+    player.seek(to: CMTime(seconds: next, preferredTimescale: 600),
+                toleranceBefore: tolerance, toleranceAfter: tolerance) { [weak self] _ in
+      Task { @MainActor in
+        guard let self, currentID == self.seekID else { return }
+        self.target = nil
+        self.updateTime()
+      }
+    }
+    scheduleHide()
+  }
+
+  // MARK: - Picture gestures
+
+  func gestureRecognizer(_ recognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+    enabled && touch.view === picture && !switching
+  }
+
+  func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+    guard gestureRecognizer === pan else { return true }
+    let velocity = pan.velocity(in: picture)
+    horizontal = abs(velocity.x) > abs(velocity.y)
+    // Leave horizontal article paging and vertical short-video paging alone.
+    if horizontal { return full && window != nil }
+    adjustingVolume = pan.location(in: picture).x > picture.bounds.width * 0.67
+    return adjustingVolume ? (full || !short) : full && velocity.y > 0
+  }
+
+  @objc private func reveal() { setShown(!shown) }
+
+  @objc private func doubleTap(_ sender: UITapGestureRecognizer) {
+    endHold()
+    let fraction = sender.location(in: picture).x / max(1, picture.bounds.width)
+    if fraction < 1 / 3 { jump(-1) }
+    else if fraction > 2 / 3 { jump(1) }
+    else {
+      toggle()
+      toast(playing ? tr("播放") : tr("暂停"))
+    }
+  }
+
+  @objc private func holdSpeed(_ sender: UILongPressGestureRecognizer) {
+    switch sender.state {
+    case .began:
+      guard let player, let item = player.currentItem, item.status == .readyToPlay,
+            item.duration.seconds.isFinite, item.duration > player.currentTime(), restoreRate == nil else { return }
+      restoreRate = playing ? player.rate : 0
+      player.rate = 2
+      toast("2×", sticky: true)
+    case .ended, .cancelled, .failed: endHold()
+    default: break
+    }
+  }
+
+  private func endHold() {
+    guard let rate = restoreRate else { return }
+    restoreRate = nil
+    feedback.isHidden = true
+    guard let player, player.rate == 2, playing else { return }
+    if rate == 0 { player.pause() } else { player.rate = rate }
+  }
+
+  @objc private func swipe() {
+    guard let player else { return }
+    let delta = pan.translation(in: picture)
+    if pan.state == .began {
+      panStart = (target ?? player.currentTime().seconds, controls.volume.value)
+      if horizontal { beginScrub() }
+      hideJob?.cancel()
+    }
+    guard let origin = panStart else { return }
+    let finished = pan.state != .began && pan.state != .changed
+    if horizontal, let span = scrub {
+      let spanSeconds = min(120, span.bounds.upperBound - span.bounds.lowerBound)
+      preview(span.clamped(origin.time + delta.x / max(1, picture.bounds.width) * spanSeconds))
+      if finished { finishScrub(commit: pan.state == .ended) }
+    } else if adjustingVolume && (full || !short) {
+      changeVolume(origin.volume - delta.y / max(100, min(300, picture.bounds.height * 0.65)))
+    } else if full, pan.state == .ended, delta.y > 70 {
+      toggleScreen()
+    }
+    if finished { panStart = nil; scheduleHide() }
+  }
+
+  // Native subtitle rendering remains on AVPlayerLayer. Populate the menu
+  // asynchronously and ignore results belonging to a previous item.
+  private func loadTracks(_ item: AVPlayerItem?) {
+    trackJob?.cancel()
+    controls.tracks.isHidden = true
+    controls.tracks.menu = nil
+    controls.setNeedsLayout()
+    guard let item else { return }
+    trackJob = Task { [weak self, weak item] in
+      guard let item else { return }
+      var groups: [(String, AVMediaSelectionGroup)] = []
+      for kind in [AVMediaCharacteristic.audible, .legible] {
+        if let group = try? await item.asset.loadMediaSelectionGroup(for: kind),
+           group.options.count > (kind == .audible ? 1 : 0) {
+          groups.append((kind == .audible ? "音轨" : "字幕", group))
+        }
+        if Task.isCancelled { return }
+      }
+      guard let self, item === self.player?.currentItem, !groups.isEmpty else { return }
+      self.controls.tracks.menu = UIMenu(children: groups.map { title, group in
+        var options = group.options.map(Optional.some)
+        if group.allowsEmptySelection { options.insert(nil, at: 0) }
+        let selected = item.currentMediaSelection.selectedMediaOption(in: group)
+        return UIMenu(title: self.tr(title), options: [.displayInline, .singleSelection],
+                      children: options.map { option in
+          UIAction(title: option?.displayName ?? self.tr("关闭"), state: option == selected ? .on : .off) {
+            [weak self, weak item] _ in
+            guard let self, let item, self.player?.currentItem === item else { return }
+            item.select(option, in: group)
+            self.setShown(true)
+          }
+        })
+      })
+      self.controls.tracks.isHidden = false
+      self.controls.setNeedsLayout()
+    }
+  }
+}
+#endif

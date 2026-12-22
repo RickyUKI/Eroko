@@ -106,6 +106,8 @@ private final class MoviePlayback: ObservableObject, PlaybackOwner {
       return url
     }
   }
+  // Presenting the player above the reader must not end the media session.
+  var presentingFullScreen = false
   @Published private(set) var player: AVPlayer?
   @Published private(set) var web: WebPlayback?
   @Published private(set) var webPaused = true
@@ -550,7 +552,12 @@ enum ShortCachePlan {
         }
         if key==id {
           slot.setIncognito(incognito)
-          if play && needsRegistration {slot.player?.play()}
+          if play && needsRegistration, let player = slot.player {
+            #if os(iOS)
+            MovieAudioMix.apply(to: player)
+            #endif
+            player.play()
+          }
         }
       }
     }
@@ -592,12 +599,25 @@ enum ShortCachePlan {
   @Binding var autoPrompted: Bool
   let tr:(String)->String
   let retry:()->Void
+  @Environment(\.scenePhase) private var phase
+  @Environment(\.privacyObscured) private var obscured
+  @ViewBuilder private func surface(_ player: AVPlayer) -> some View {
+    #if os(iOS)
+    MovieTouchPlayer(player: player, enabled: phase == .active && !obscured,
+                     automaticNowPlaying: false, chat: nil, tr: tr, short: true,
+                     fullScreenChanged: { [weak playback] in playback?.presentingFullScreen = $0 })
+    #else
+    VideoPlayer(player: player)
+    #endif
+  }
   var body:some View {
     Group {
       if let player=playback.player,!playback.failed {
-        // Native timeline, seek and play/pause. An unvisited preloaded player is never shown.
-        VideoPlayer(player:player).accessibilityIdentifier("short-native-player")
+        // Only the visible slot owns interactive controls.
+        surface(player).accessibilityIdentifier("short-native-player")
+          #if os(macOS)
           .overlay { if playback.buffering { ProgressView().padding(14).parkGlass().allowsHitTesting(false) } }
+          #endif
           .onReceive(NotificationCenter.default.publisher(for: .AVPlayerItemFailedToPlayToEndTime, object: player.currentItem)) { _ in playback.streamFailed() }
           .task {while !Task.isCancelled {do{try await Task.sleep(nanoseconds:2_000_000_000)}catch{return};playback.tick()}}
           .onReceive(NotificationCenter.default.publisher(for:.AVPlayerItemDidPlayToEndTime)){event in
@@ -682,7 +702,7 @@ enum ShortCachePlan {
               .contentShape(Rectangle())
               .simultaneousGesture(DragGesture(minimumDistance: 25).onEnded { gesture in
                 let delta = gesture.translation
-                guard gesture.startLocation.y < area.size.height - 64,
+                guard gesture.startLocation.y < area.size.height - 112,
                       abs(delta.height) >= 56, abs(delta.height) > 1.6 * abs(delta.width) else { return }
                 move(delta.height < 0 ? 1 : -1)
               })
@@ -728,6 +748,7 @@ enum ShortCachePlan {
     .sheet(isPresented:$setup){ShortVideoSettings(session:session,tr:tr,close:{setup=false},changed:{p,r in preload=p;retained=r;updateDeck(play:deck.current?.player?.timeControlStatus != .paused)})}
     .alert(tr("内容已屏蔽"),isPresented:$confirmReveal){Button(tr("取消"),role:.cancel){};Button(tr("继续")){reveal=true;restart()}}
     .task{
+      guard !visible else { return }
       visible=true;wanted=initialID
       do {let limits=try await session.shortVideoLimits();try Task.checkCancellation();preload=limits.preload;retained=limits.retained;ready=true;fetch()}
       catch{if !Task.isCancelled{ready=true;message=siteMessage(error)}}
@@ -735,7 +756,10 @@ enum ShortCachePlan {
     .onChange(of:phase){ visibilityChanged()}
     .onChange(of:obscured){ visibilityChanged()}
     .onChange(of:incognito){ let play=deck.current?.player?.timeControlStatus != .paused;deck.reset();updateDeck(play:play)}
-    .onDisappear{visible=false;epoch=UUID();job?.cancel();job=nil;deck.reset()}
+    .onDisappear {
+      guard deck.current?.presentingFullScreen != true else { return }
+      visible=false;epoch=UUID();job?.cancel();job=nil;deck.reset()
+    }
   }
   private func visibilityChanged(){
     if active {updateDeck(play:wasPlaying);if rows.isEmpty && job==nil && next {fetch()}}
@@ -1086,6 +1110,8 @@ struct MovieReader: View {
     let attachment: Data?
     let retry: Int
   }
+  @State private var loadedRequest: LoadRequest?
+  private var request: LoadRequest { LoadRequest(key: key, attachment: postAttachment, retry: retry) }
   private var voiceAudio: Bool { tracks.first(where: { $0.id == key.chapterId })?.type == "audio" }
   private var allowsBackground: Bool { voiceAudio && voiceBackground && !incognito && !obscured }
   private var chatActive: Bool {
@@ -1152,7 +1178,7 @@ struct MovieReader: View {
   private var header: some View {
       HStack(spacing: 6) {
         if showBack {
-          ParkBack(tr("返回")) {
+          ParkBack(tr("返回"), allowsSwipe: !playback.saveFailed) {
             playback.interrupt()
             Task { if await playback.checkpoint()?.value != false { back() } }
           }
@@ -1252,8 +1278,10 @@ struct MovieReader: View {
       }
     }
     .onChange(of: key) { _, _ in autoPrompted = false }
-    .task(id: LoadRequest(key: key, attachment: postAttachment, retry: retry)) {
+    .task(id: request) {
       guard !Task.isCancelled else { return }
+      if loadedRequest == request, playback.player != nil { return }
+      loadedRequest = request
       webReady = false
       webFailed = false
       let requestedMS = switchOffset ?? (tracks.isEmpty ? nil : voiceTimeline?.requestedOffset(key.chapterId))
@@ -1272,6 +1300,8 @@ struct MovieReader: View {
         guard !Task.isCancelled, playback.session === opened else{return}
         voiceBackground=value;syncVoiceControls()
       }
+    }
+    .task(id: playback.player) {
       while !Task.isCancelled && playback.player != nil && !playback.failed {
         do { try await Task.sleep(nanoseconds: 3_000_000_000) } catch { return }
         playback.tick()
@@ -1284,6 +1314,9 @@ struct MovieReader: View {
       if voiceAudio, let voiceTimeline, #available(iOS 16.0, macOS 13.0, *) {
         player.defaultRate = voiceTimeline.rate
       }
+      #if os(iOS)
+      if !voiceAudio { MovieAudioMix.apply(to: player) }
+      #endif
       if shouldPlay && !obscured && phase == .active { player.play() }
     }
     .onChange(of: phase) { _, value in if value != .active { leavingForeground() } else {syncVoiceControls()} }
@@ -1320,7 +1353,11 @@ struct MovieReader: View {
         }
       }
     #endif
-    .onDisappear { chat.stop(); playback.close() }
+    .onDisappear {
+      guard !playback.presentingFullScreen else { return }
+      chat.stop()
+      playback.close()
+    }
   }
 
   private func playerContent(_ player: AVPlayer) -> some View {
@@ -1341,7 +1378,9 @@ struct MovieReader: View {
           }
       } else {
         movieSurface(player)
+          #if os(macOS)
           .overlay { if playback.buffering { ProgressView().padding(14).parkGlass().allowsHitTesting(false) } }
+          #endif
         if !tracks.isEmpty || !captions.isEmpty {
           ScrollView(.horizontal, showsIndicators: false) {
             audioActions(player).padding(.horizontal, ParkGap.page).padding(.vertical, 6)
@@ -1499,9 +1538,10 @@ struct MovieReader: View {
 
   @ViewBuilder private func movieSurface(_ player: AVPlayer) -> some View {
     #if os(iOS)
-      MovieTouchPlayer(player: player, holdEnabled: phase == .active && !obscured,
-        automaticNowPlaying: !voiceAudio && !incognito && !obscured, change: playback.holdSpeed,
-        chat: chatActive ? chat : nil)
+      MovieTouchPlayer(player: player, enabled: phase == .active && !obscured && !changing && !transitioned,
+        automaticNowPlaying: !voiceAudio && !incognito && !obscured,
+        chat: chatActive ? chat : nil, tr: tr,
+        fullScreenChanged: { [weak playback] in playback?.presentingFullScreen = $0 })
         .accessibilityIdentifier("movie-player")
     #else
       VideoPlayer(player: player)
@@ -1540,95 +1580,31 @@ struct MovieReader: View {
 #if os(iOS)
 @MainActor private struct MovieTouchPlayer: UIViewControllerRepresentable {
   let player: AVPlayer
-  let holdEnabled: Bool
+  let enabled: Bool
   let automaticNowPlaying: Bool
-  let change: (Bool) -> Void
   let chat: MovieChat?
+  var tr: (String) -> String = { $0 }
+  var short = false
+  let fullScreenChanged: (Bool) -> Void
 
-  final class Coordinator: NSObject, UIGestureRecognizerDelegate {
-    var chatView: UIHostingController<MovieChatCanvas>?
-    var change: ((Bool) -> Void)?
-    lazy var hold: UILongPressGestureRecognizer = {
-      let press = UILongPressGestureRecognizer(target: self, action: #selector(track(_:)))
-      press.minimumPressDuration = 0.45
-      press.cancelsTouchesInView = false
-      press.delaysTouchesBegan = false
-      press.delaysTouchesEnded = false
-      press.delegate = self
-      return press
-    }()
+  func makeUIViewController(context: Context) -> MoviePlayerController {
+    MoviePlayerController()
+  }
 
-    @objc private func track(_ gesture: UILongPressGestureRecognizer) {
-      switch gesture.state {
-      case .began: change?(true)
-      case .cancelled, .ended, .failed: change?(false)
-      default: break
+  func updateUIViewController(_ controller: MoviePlayerController, context: Context) {
+    controller.configure(player: player, enabled: enabled, short: short, tr: tr,
+                         nowPlaying: automaticNowPlaying, fullScreenChanged: fullScreenChanged)
+    if let chat {
+      if (controller.overlay as? UIHostingController<MovieChatCanvas>)?.rootView.chat !== chat {
+        controller.overlay = UIHostingController(rootView: MovieChatCanvas(chat: chat))
       }
-    }
-
-    func gestureRecognizer(_ gesture: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
-      var view = touch.view
-      while let current = view {
-        if current is UIControl { return false }
-        view = current.superview
-      }
-      return true
-    }
-
-    func gestureRecognizer(_ gesture: UIGestureRecognizer,
-                           shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
-  }
-
-  func makeCoordinator() -> Coordinator { Coordinator() }
-
-  func makeUIViewController(context: Context) -> AVPlayerViewController {
-    let controller = AVPlayerViewController()
-    controller.updatesNowPlayingInfoCenter = automaticNowPlaying
-    // Use the system PiP handoff whenever the device supports it.  AVPlayer
-    // retains the current time and resumes the same item when PiP returns.
-    controller.allowsPictureInPicturePlayback = AVPictureInPictureController.isPictureInPictureSupported()
-    if #available(iOS 14.2, *) {
-      controller.canStartPictureInPictureAutomaticallyFromInline = true
-    }
-    controller.player = player
-    controller.view.addGestureRecognizer(context.coordinator.hold)
-    return controller
-  }
-
-  func updateUIViewController(_ controller: AVPlayerViewController, context: Context) {
-    controller.updatesNowPlayingInfoCenter = automaticNowPlaying
-    if controller.player !== player { controller.player = player }
-    context.coordinator.change = change
-    context.coordinator.hold.isEnabled = holdEnabled
-    if let chat, let surface = controller.contentOverlayView, context.coordinator.chatView == nil {
-      let host = UIHostingController(rootView: MovieChatCanvas(chat: chat))
-      host.view.backgroundColor = .clear
-      host.view.isUserInteractionEnabled = false
-      host.view.frame = surface.bounds
-      host.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-      controller.addChild(host)
-      surface.addSubview(host.view)
-      host.didMove(toParent: controller)
-      context.coordinator.chatView = host
-    } else if chat == nil {
-      Self.removeChat(context.coordinator)
+    } else if controller.overlay != nil {
+      controller.overlay = nil
     }
   }
 
-  private static func removeChat(_ coordinator: Coordinator) {
-    guard let host = coordinator.chatView else { return }
-    host.willMove(toParent: nil)
-    host.view.removeFromSuperview()
-    host.removeFromParent()
-    coordinator.chatView = nil
-  }
-
-  static func dismantleUIViewController(_ controller: AVPlayerViewController, coordinator: Coordinator) {
-    removeChat(coordinator)
-    controller.view.removeGestureRecognizer(coordinator.hold)
-    coordinator.change?(false)
-    coordinator.change = nil
-    controller.player = nil
+  static func dismantleUIViewController(_ controller: MoviePlayerController, coordinator: ()) {
+    controller.stop()
   }
 }
 #endif

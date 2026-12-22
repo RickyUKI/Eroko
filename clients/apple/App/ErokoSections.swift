@@ -100,12 +100,18 @@ struct ErokoPager: View {
     }
 }
 
+// Avoid trapping a swipe on a picture that's only a few pixels larger than its viewport.
+func settledImageScale(_ proposed: CGFloat, maximum: CGFloat) -> CGFloat {
+    proposed <= 1.04 ? 1 : min(maximum, proposed)
+}
+
 /// Keep thumbnails passive. Only a dedicated viewer owns pan and magnify
 /// gestures so that inline media never intercept vertical page scrolling.
 struct ErokoPicture: View {
     let pixels: CGImage
     let title: String
     let open: (() -> Void)?
+    var maximumZoom: CGFloat = 5
     @State private var zoom: CGFloat = 1
     @GestureState private var scale: CGFloat = 1
 
@@ -120,25 +126,50 @@ struct ErokoPicture: View {
             }.buttonStyle(.plain)
         } else {
             GeometryReader { area in
-                let factor = min(5, max(1, zoom * scale))
+                let factor = min(maximumZoom, max(1, zoom * scale))
+                // The scrollable extent is the scaled photograph. Scaling
+                // the letterbox too lets a drag move the entire photo offscreen.
+                let fit = min(area.size.width / CGFloat(pixels.width), area.size.height / CGFloat(pixels.height))
                 ScrollView(factor > 1 ? [.horizontal, .vertical] : [], showsIndicators: false) {
-                    image.frame(width: area.size.width * factor, height: area.size.height * factor)
+                    image.frame(width: CGFloat(pixels.width) * fit * factor, height: CGFloat(pixels.height) * fit * factor)
+                        .frame(minWidth: area.size.width, minHeight: area.size.height)
                         .contentShape(Rectangle())
                         .onTapGesture(count: 2) { zoom = factor > 1 ? 1 : 2 }
                 }.frame(width: area.size.width, height: area.size.height)
+                    // At fit scale the parent pager owns horizontal swipes.
+                    .scrollDisabled(factor <= 1)
+                    .defaultScrollAnchor(.center)
                     .simultaneousGesture(MagnifyGesture()
                         .updating($scale) { value, scale, _ in scale = value.magnification }
-                        .onEnded { zoom = min(5, max(1, zoom * $0.magnification)) })
+                        .onEnded { zoom = settledImageScale(zoom * $0.magnification, maximum: maximumZoom) })
                     .accessibilityElement(children: .combine)
                     .accessibilityValue(Text(Double(factor), format: .percent))
                     .accessibilityAdjustableAction { direction in
                         switch direction {
-                        case .increment: zoom = min(5, zoom + 1)
+                        case .increment: zoom = min(maximumZoom, zoom + 1)
                         case .decrement: zoom = max(1, zoom - 1)
                         @unknown default: break
                         }
                     }
             }
         }
+    }
+}
+
+/// A thumbnail in a scrolling form has no fixed viewport for zooming.
+struct ErokoInlinePicture: View {
+    let pixels: CGImage
+    let title: String
+    let tr: (String) -> String
+    @State private var presented = false
+
+    var body: some View {
+        ErokoPicture(pixels: pixels, title: title, open: { presented = true })
+            .accessibilityLabel(tr("查看图片"))
+            .sheet(isPresented: $presented) {
+                ErokoSheet(title: title, closeTitle: tr("关闭"), close: { presented = false }, actions: {}) {
+                    ErokoPicture(pixels: pixels, title: title, open: nil)
+                }
+            }
     }
 }

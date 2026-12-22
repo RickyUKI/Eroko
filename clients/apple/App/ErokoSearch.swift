@@ -213,6 +213,7 @@ enum ErokoWorkers {
     let closeTitle: String
     let close: () -> Void
     var closeID: String = "sheet-close"
+    var edgeBack: (() -> Void)? = nil
     @ViewBuilder let actions: () -> Actions
     @ViewBuilder let content: () -> Content
 
@@ -221,6 +222,7 @@ enum ErokoWorkers {
             content()
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 .nextCanvas().navigationTitle(title)
+                .parkEdgeBack(edgeBack ?? close)
                 #if os(iOS)
                 .navigationBarTitleDisplayMode(.inline)
                 #endif

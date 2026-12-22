@@ -98,8 +98,7 @@ import ParkCore
     Group {
       if let pixels {
         if open == nil && maximum < 4096 {
-          // Inline comment illustrations do not own a finite-height viewport.
-          Image(decorative: pixels, scale: 1).resizable().scaledToFit().accessibilityLabel(title)
+          ErokoInlinePicture(pixels: pixels, title: title.isEmpty ? tr("预览图") : title, tr: tr).id(address)
         } else {
           ErokoPicture(pixels: pixels, title: title, open: open).id(address)
         }

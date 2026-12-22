@@ -497,22 +497,26 @@ import ParkCore
     }.parkPosition($topWorkID).parkScroll()
   }
 
+  private func closeDetail() {
+    selected = nil
+    randomTarget = nil
+  }
+
   var body: some View {
-    Group {
+    ParkPush(isPresented: selected != nil || randomTarget != nil, back: closeDetail) {
+      VStack(alignment: .leading, spacing: 0) {
+        headerBar
+        resultsList
+      }.nextCanvas()
+    } destination: {
       if let target = selected?.id ?? randomTarget {
         if referenceDomain != nil {
-          ReferenceDetailPage(session: session, library: library, site: site, id: target, locale:locale, incognito:incognito, domain:referenceDomain, tr: tr) {
-            selected = nil; randomTarget = nil
-          }.id(target)
-        } else { SiteDetails(
-          session: session, library: library, site: site, workId: target,
-          preview: selected, locale: locale, incognito: incognito, tr: tr
-        ) { selected = nil; randomTarget = nil }.id(target) }
-      } else {
-        VStack(alignment: .leading, spacing: 0) {
-          headerBar
-          resultsList
-        }.nextCanvas()
+          ReferenceDetailPage(session: session, library: library, site: site, id: target, locale: locale,
+                              incognito: incognito, domain: referenceDomain, tr: tr, back: closeDetail).id(target)
+        } else {
+          SiteDetails(session: session, library: library, site: site, workId: target,
+                      preview: selected, locale: locale, incognito: incognito, tr: tr, close: closeDetail).id(target)
+        }
       }
     }
     .onChange(of:scope){ voiceForm="all";voiceLanguage="all"}

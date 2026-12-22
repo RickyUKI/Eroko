@@ -384,6 +384,7 @@ enum ParkAspect {
     @Environment(\.displayScale) private var scale
     @State private var targetPixels = 0
     var cornerRadius: CGFloat = ParkRadii.small
+    var fallbackAddress: String? = nil
 
     @Environment(\.blurCovers) private var globalBlur
     @Environment(\.colorScheme) private var scheme
@@ -501,10 +502,21 @@ enum ParkAspect {
                 pixels = nil
                 guard request.size > 0, !request.address.isEmpty else { return }
                 guard let library = InstalledSources.library else { failed = true; return }
+                @MainActor func load(_ key: ParkImageKey) async throws -> CGImage {
+                    try await artwork.image(for: key) { [session] in
+                        try await remoteImage(session, library: library, source: key.source,
+                                              address: key.address, size: key.size)
+                    }
+                }
                 do {
-                    let image = try await artwork.image(for: request) { [session] in
-                        try await remoteImage(session, library: library, source: request.source,
-                                              address: request.address, size: request.size)
+                    let image: CGImage
+                    do {
+                        image = try await load(request)
+                    } catch {
+                        try Task.checkCancellation()
+                        guard let fallbackAddress, !fallbackAddress.isEmpty, fallbackAddress != request.address else { throw error }
+                        image = try await load(ParkImageKey(session: request.session, source: request.source,
+                                                           address: fallbackAddress, size: request.size, revision: request.revision))
                     }
                     try Task.checkCancellation()
                     delivered = request
