@@ -406,30 +406,142 @@ final class SiteWindowCookieTests: XCTestCase {
   }
 }
 
+final class SiteArtworkTests: XCTestCase {
+  func testCoverFallbacksAreOrderedScopedAndDeduplicated() throws {
+    let post = ["id": "42", "title": "Example", "cover": " https://img.example.org/list.jpg "]
+    let preview = try SiteWork.listing(post, source: "demo")
+    let detail = try SiteWork.listing(["id": "42", "title": "Detail",
+      "cover": "https://img.example.org/full.jpg", "thumbnails": ["https://img.example.org/first.jpg"]],
+      source: "demo")
+    let addresses = ["https://img.example.org/full.jpg", "https://img.example.org/list.jpg", "https://img.example.org/first.jpg"]
+    XCTAssertEqual(detail.coverAddresses(source: "demo", preview: preview), addresses)
+    XCTAssertEqual(detail.coverAddresses(source: "other", preview: preview), [addresses[0], addresses[2]])
+    let other = try SiteWork.listing(["id": "43", "title": "Other", "cover": addresses[1]], source: "demo")
+    XCTAssertEqual(detail.coverAddresses(source: "demo", preview: other), [addresses[0], addresses[2]])
+    XCTAssertEqual(preview.coverAddresses(source: "demo", preview: preview), [addresses[1]])
+  }
+
+  func testDetailRejectsCredentialsAndSpriteSheets() throws {
+    for bad in ["", "data:image/png,placeholder", "http://img.example.org/a.png", "https://user@img.example.org/b"] {
+      let detail = try SiteWork.listing(["id": "42", "title": "Example", "cover": bad,
+        "thumbnails": [["url": "https://img.example.org/tiles.jpg", "offsetX": 0, "width": 80]]],
+        source: "demo")
+      XCTAssertTrue(detail.coverAddresses(source: "demo", preview: nil).isEmpty)
+    }
+  }
+
+  func testExternalImageOnlyMatchesDeclaredIsolatedHost() {
+    let address = "https://cdn.example.org/image.jpg"
+    let input: [String: Any] = [
+      "url": address, "origin": "https://cdn.example.org/", "method": "GET", "credentials": "omit",
+      "allowChallenge": false, "cookies": [[String: String]](), "documentDomains": ["cdn.example.org"],
+      "domains": ["cdn.example.org"]
+    ]
+    XCTAssertEqual(BrowserContext.externalImage(input)?.absoluteString, address)
+    XCTAssertFalse(BrowserContext(input).syncCookies)
+    let invalid: [[String: Any]] = [
+      ["url": "https://other.example.org/image.jpg"], ["method": "POST"], ["mediaSession": "demo"],
+      ["url": "https://cdn.example.org:444/image.jpg"], ["url": address + "#fragment"], ["credentials": "same-origin"],
+      ["allowChallenge": true], ["cookies": [["header": "demo=test"]]],
+      ["domains": ["other.example.org"]], ["documentDomains": ["example.org"]],
+      ["origin": "http://cdn.example.org/"], ["origin": "https://cdn.example.org:8443/"],
+      ["userAgent": "demo"], ["headers": ["Authorization": "test"]]
+    ]
+    for change in invalid {
+      XCTAssertNil(BrowserContext.externalImage(input.merging(change) { _, new in new }))
+    }
+  }
+}
+
 final class SiteVerificationTests: XCTestCase {
   private let url = URL(string: "https://www.example.org/browse")!
+
+  func testCloudflareWaitsForNewSessionAcrossRedirects() {
+    var progress = SiteVerificationProgress()
+    progress.navigating(cloudflare: true)
+    progress.navigating()
+    XCTAssertFalse(progress.observe(.ready, at: url, clearance: .missing))
+    XCTAssertFalse(progress.observe(.ready, at: url, clearance: .missing))
+    XCTAssertFalse(progress.observe(.ready, at: url, clearance: .fresh))
+    XCTAssertFalse(progress.observe(.ready, at: url, clearance: .missing))
+    XCTAssertFalse(progress.observe(.ready, at: url, clearance: .fresh))
+    XCTAssertTrue(progress.observe(.ready, at: url, clearance: .fresh))
+  }
+
+  func testExistingSessionRequiresAStablePageAndManualConsent() {
+    var progress = SiteVerificationProgress()
+    progress.navigating(cloudflare: true)
+    XCTAssertFalse(progress.observe(.ready, at: url, clearance: .missing))
+    XCTAssertFalse(progress.observe(.ready, at: url, clearance: .missing))
+    XCTAssertFalse(progress.canConfirm)
+    XCTAssertFalse(progress.observe(.ready, at: url, clearance: .existing))
+    XCTAssertFalse(progress.canConfirm)
+    XCTAssertFalse(progress.observe(.ready, at: url, clearance: .existing))
+    XCTAssertTrue(progress.canConfirm)
+    XCTAssertFalse(progress.observe(.login, at: url, clearance: .existing))
+    XCTAssertFalse(progress.canConfirm)
+  }
+
+  func testClearanceMustMatchBothDocumentAndRequest() throws {
+    let callback = try XCTUnwrap(URL(string: "https://www.example.org/callback"))
+    func clearance(path: String = "/", domain: String = ".example.org", initial: Set<String> = [],
+                   expires: Date = Date().addingTimeInterval(600)) throws -> SiteClearance {
+      let cookie = try XCTUnwrap(HTTPCookie(properties: [
+        .domain: domain, .path: path, .name: "cf_clearance", .value: "fixture", .secure: "TRUE", .expires: expires
+      ]))
+      return SiteWindowCookies.clearance([cookie], initial: initial, document: callback, request: url)
+    }
+    XCTAssertEqual(try clearance(), .fresh)
+    XCTAssertEqual(try clearance(path: "/callback"), .missing)
+    XCTAssertEqual(try clearance(path: "/browse"), .missing)
+    XCTAssertEqual(try clearance(domain: "other.example.org"), .missing)
+    XCTAssertEqual(try clearance(initial: ["fixture"]), .existing)
+    XCTAssertEqual(try clearance(expires: Date().addingTimeInterval(-600)), .missing)
+  }
+
+  func testVerifiedReplayCanSyncWithoutNavigationOnlyForSameOriginRead() {
+    let request: [String: Any] = [
+      "url": url.absoluteString, "origin": "https://www.example.org/", "method": "GET", "body": NSNull(),
+      "syncVerifiedSession": true, "allowDocument": false, "allowChallenge": false,
+      "allowConfirmation": false, "redirect": "error"
+    ]
+    let replay = BrowserContext(request)
+    XCTAssertTrue(replay.syncCookies)
+    XCTAssertNil(replay.document)
+    let disallowed: [[String: Any]] = [
+      ["syncVerifiedSession": false], ["method": "POST"], ["body": "nonempty"], ["hasSiteHeaders": true],
+      ["url": "https://cdn.example.org/browse"], ["url": "http://www.example.org/browse"],
+      ["url": "https://www.example.org:8443/browse"], ["allowConfirmation": true], ["allowChallenge": true],
+      ["redirect": "follow"], ["credentials": "omit"], ["documentDomains": ["example.org"]], ["mediaSession": "demo"]
+    ]
+    for change in disallowed {
+      let context = BrowserContext(request.merging(change) { _, new in new })
+      XCTAssertFalse(context.syncCookies, "\(change.keys)")
+      XCTAssertNil(context.document, "\(change.keys)")
+    }
+  }
 
   func testOrdinaryLoadOrLoginDoesNotCompleteVerification() {
     var progress = SiteVerificationProgress()
     for state: SiteVerificationState in [.unavailable, .ready, .ready, .login, .login] {
-      XCTAssertFalse(progress.observe(state, at: url, freshClearance: state == .login))
+      XCTAssertFalse(progress.observe(state, at: url, clearance: state == .login ? .fresh : .missing))
     }
-    XCTAssertFalse(progress.observe(.ready, at: url, freshClearance: true))
-    XCTAssertFalse(progress.observe(.ready, at: url, freshClearance: false))
-    XCTAssertFalse(progress.observe(.ready, at: url, freshClearance: true))
-    XCTAssertTrue(progress.observe(.ready, at: url, freshClearance: true))
+    XCTAssertFalse(progress.observe(.ready, at: url, clearance: .fresh))
+    XCTAssertFalse(progress.observe(.ready, at: url, clearance: .missing))
+    XCTAssertFalse(progress.observe(.ready, at: url, clearance: .fresh))
+    XCTAssertTrue(progress.observe(.ready, at: url, clearance: .fresh))
   }
 
   func testChallengeMustClearAndSettleOnOneDocument() {
     var progress = SiteVerificationProgress()
-    XCTAssertFalse(progress.observe(.pending, at: url, freshClearance: true))
-    XCTAssertFalse(progress.observe(.ready, at: url, freshClearance: false))
+    XCTAssertFalse(progress.observe(.pending, at: url, clearance: .fresh))
+    XCTAssertFalse(progress.observe(.ready, at: url, clearance: .missing))
     progress.navigating()
-    XCTAssertFalse(progress.observe(.ready, at: url, freshClearance: false))
-    XCTAssertFalse(progress.observe(.login, at: url, freshClearance: true))
-    XCTAssertFalse(progress.observe(.ready, at: url.appendingPathComponent("other"), freshClearance: false))
-    XCTAssertFalse(progress.observe(.ready, at: url, freshClearance: false))
-    XCTAssertTrue(progress.observe(.ready, at: url, freshClearance: false))
+    XCTAssertFalse(progress.observe(.ready, at: url, clearance: .missing))
+    XCTAssertFalse(progress.observe(.login, at: url, clearance: .fresh))
+    XCTAssertFalse(progress.observe(.ready, at: url.appendingPathComponent("other"), clearance: .missing))
+    XCTAssertFalse(progress.observe(.ready, at: url, clearance: .missing))
+    XCTAssertTrue(progress.observe(.ready, at: url, clearance: .missing))
   }
 
   func testVerificationFrameNeverBecomesTopLevel() {

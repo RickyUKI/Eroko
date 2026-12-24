@@ -8,7 +8,7 @@ const sites = JSON.parse(await readFile(new URL('tools/source-templates/gallery-
 const check = process.argv.includes('--check');
 const readTemplate = name => readFile(new URL('tools/source-templates/' + name, root), 'utf8');
 const seen = new Set();
-for (const {site, i18n, version} of sites) {
+for (const {site, i18n, version, imageDomain} of sites) {
   if (!/^[a-z0-9_-]+$/.test(site.key) || seen.has(site.key)) throw new Error('图集站点配置无效');
   seen.add(site.key);
   for (const url of [site.home, site.api]) {
@@ -31,6 +31,9 @@ for (const {site, i18n, version} of sites) {
   const output = template.replace(/\/\/ BEGIN READS\n([\s\S]*?)\/\/ END READS\n/, (_, rest) => reads ?? rest)
     .replace(/\/\/ BEGIN BROWSE\n([\s\S]*?)\/\/ END BROWSE\n/, (_, rest) => browse ?? rest)
     .replace('__ITEM_ID__', publicPages ? 'post.workID' : 'post.id')
+    .replace('__IMAGE_NETWORK__\n', () => imageDomain
+      ? '    imageNetwork: ' + JSON.stringify({mode: 'browser', origin: 'https://' + imageDomain, domains: [imageDomain]}) + ',\n'
+      : '')
     .replace('__TAG_HINT__', publicPages ? ", ...(taxonomy === 'post_tag' && term.slug ? {tagSlug: term.slug} : {})" : '')
     .replace('__LINKS__', () => publicPages
       ? String.raw`    linkPatterns: ['((?:sexy|cosplay)\\.pixibb\\.com/[^/?#]+)(?:/|[?#]|$)', 'hub\\.pixibb\\.com/([^/?#]+)(?:/|[?#]|$)'], idPattern: '^(?:cosplay-)?[1-9]\\d{0,14}$',`

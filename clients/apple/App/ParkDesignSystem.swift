@@ -160,7 +160,7 @@ enum ParkPalette {
 
 // MARK: - Toast System
 
-@MainActor final class ParkToastCenter: ObservableObject {
+@MainActor @Observable final class ParkToastCenter {
     static let shared = ParkToastCenter()
 
     struct ToastItem: Identifiable {
@@ -170,8 +170,8 @@ enum ParkPalette {
         let action: (() -> Void)?
     }
 
-    @Published private(set) var current: ToastItem?
-    private var dismissTask: Task<Void, Never>?
+    private(set) var current: ToastItem?
+    @ObservationIgnored private var dismissTask: Task<Void, Never>?
 
     func show(_ message: String, actionTitle: String? = nil, action: (() -> Void)? = nil) {
         dismissTask?.cancel()
@@ -181,6 +181,7 @@ enum ParkPalette {
         dismissTask = Task { [weak self] in
             do { try await Task.sleep(nanoseconds: duration) } catch { return }
             guard let self, self.current?.id == item.id else { return }
+            self.dismissTask = nil
             self.current = nil
         }
     }
@@ -193,7 +194,7 @@ enum ParkPalette {
 }
 
 @MainActor struct ParkToastHost: ViewModifier {
-    @ObservedObject private var center = ParkToastCenter.shared
+    private let center = ParkToastCenter.shared
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -217,27 +218,32 @@ enum ParkPalette {
     let scheme: ColorScheme
     let dismiss: () -> Void
 
+    private var message: some View {
+        Text(item.message)
+            .font(.subheadline)
+            .foregroundColor(ParkPalette.onSurface(scheme))
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
     var body: some View {
-        HStack(spacing: ParkGap.m) {
-            Text(item.message)
-                .font(.subheadline)
-                .foregroundColor(ParkPalette.onSurface(scheme))
-                .lineLimit(2)
+        Group {
             if let title = item.actionTitle, let action = item.action {
-                Spacer(minLength: 4)
-                Button {
+                let button = Button {
                     dismiss()
                     action()
                 } label: {
-                    Text(title)
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundColor(.accentColor)
+                    Text(title).font(.subheadline.weight(.semibold))
+                        .foregroundStyle(NextTheme.tint(scheme))
+                        .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                }.buttonStyle(.plain)
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: ParkGap.m) { message; button }
+                    VStack(alignment: .leading, spacing: 4) { message; button }
                 }
-                .buttonStyle(.plain)
-            }
+            } else { message }
         }
         .padding(.horizontal, ParkGap.l)
-        .padding(.vertical, 11)
+        .padding(.vertical, item.action == nil ? 12 : 6)
         .parkGlass(radius: ParkRadii.medium)
         .frame(maxWidth: 460)
     }
@@ -389,13 +395,20 @@ enum ParkAspect {
     @Environment(\.blurCovers) private var globalBlur
     @Environment(\.colorScheme) private var scheme
     @State private var pixels: CGImage?
-    @ObservedObject private var artwork = ParkArtwork.shared
+    private let artwork = ParkArtwork.shared
     @State private var delivered: ParkImageKey?
     @State private var failed = false
 
+    private struct CoverRequest: Equatable {
+        let image: ParkImageKey
+        let fallback: String?
+        let verification: Int
+    }
+
     private var request: ParkImageKey {
-        ParkImageKey(session: session.artworkID, source: source,
-                     address: address.trimmingCharacters(in: .whitespacesAndNewlines),
+        let primary = address.trimmingCharacters(in: .whitespacesAndNewlines)
+        return ParkImageKey(session: session.artworkID, source: source,
+                     address: primary.isEmpty ? fallbackAddress?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "" : primary,
                      size: min(maxDecodeSize, targetPixels), revision: artwork.revision)
     }
 
@@ -496,7 +509,8 @@ enum ParkAspect {
             .onGeometryChange(for: Int.self) { [scale, maxDecodeSize] proxy in
                 ErokoBudget.pixels(size: proxy.size, scale: scale, limit: maxDecodeSize)
             } action: { targetPixels = $0 }
-            .task(id: request) { [request] in
+            .task(id: CoverRequest(image: request, fallback: fallbackAddress,
+                                   verification: artwork.verificationID(source))) { [request] in
                 failed = false
                 if delivered == request && pixels != nil { return }
                 pixels = nil
@@ -679,14 +693,10 @@ enum ParkAspect {
                     .font(.subheadline.weight(selected ? .semibold : .regular))
                     .lineLimit(1)
             }
-            .foregroundColor(selected ? .accentColor : ParkPalette.onSurface(scheme))
+            .foregroundColor(selected ? NextTheme.tint(scheme) : ParkPalette.onSurface(scheme))
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
-            .frame(minHeight: 36)
-            .background(Capsule().fill(selected ? Color.accentColor.opacity(scheme == .dark ? 0.24 : 0.14) : ParkPalette.card(scheme)))
-            .overlay(Capsule().strokeBorder(selected ? Color.accentColor.opacity(0.4) : Color.secondary.opacity(0.22)))
-            .frame(minHeight: 44)
-            .contentShape(Rectangle())
+            .parkFilterPill(active: selected)
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(selected ? [.isSelected] : [])
@@ -752,29 +762,13 @@ enum ParkAspect {
                     .font(.footnote)
                     .foregroundColor(ParkPalette.onSurfaceVariant(scheme))
                     .multilineTextAlignment(.center)
-                Button(action: loadMore) {
-                    Text(tr("重试"))
-                        .font(.subheadline.weight(.medium))
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 8)
-                        .background(Capsule().fill(ParkPalette.surfaceHigh(scheme)))
-                        .foregroundColor(.accentColor)
-                }
-                .buttonStyle(.plain)
+                Button(tr("重试"), action: loadMore).parkSecondary().controlSize(.large)
             } else if loading {
                 ProgressView()
                     .padding(.vertical, ParkGap.s)
             } else if hasNext {
                 if paused {
-                    Button(action: loadMore) {
-                        Text(tr("继续加载"))
-                            .font(.subheadline.weight(.medium))
-                            .padding(.horizontal, 16)
-                            .padding(.vertical, 8)
-                            .background(Capsule().fill(ParkPalette.surfaceHigh(scheme)))
-                            .foregroundColor(.accentColor)
-                    }
-                    .buttonStyle(.plain)
+                    Button(tr("继续加载"), action: loadMore).parkSecondary().controlSize(.large)
                 } else {
                     ProgressView()
                         .padding(.vertical, ParkGap.s)

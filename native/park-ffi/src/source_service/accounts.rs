@@ -25,6 +25,10 @@ pub struct SiteCookie {
 }
 #[uniffi::export]
 impl SiteDocumentSession {
+    pub fn browser_partition(&self) -> Option<String> {
+        self.0.browser_partition().map(str::to_owned)
+    }
+
     pub fn proxy_url(&self) -> Option<String> {
         self.0.proxy_url().map(str::to_owned)
     }

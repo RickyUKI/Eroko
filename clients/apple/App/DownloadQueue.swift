@@ -6,22 +6,23 @@ import UniformTypeIdentifiers
   import UIKit
 #endif
 
-@MainActor final class DownloadQueue: ObservableObject {
+@MainActor @Observable final class DownloadQueue {
   let exports = ComicExportJobs()
   let recordings = BroadcastRecorder()
-  @Published private(set) var revision = 0
-  @Published private(set) var failed = false
-  private var windows = Set<UUID>()
-  private var monitor: NWPathMonitor?
-  private var wifi: Bool?
-  private var foreground = true
-  private var requested = false
-  private var worker: Task<Void, Never>?
-  private var queueChanges: AsyncStream<Void>.Continuation?
-  private var session: ProgressSession?
-  private var gameGrants: [[String]: GameLinks] = [:]
+  private(set) var revision = 0
+  private(set) var failed = false
+  @ObservationIgnored private var windows = Set<UUID>()
+  @ObservationIgnored private var monitor: NWPathMonitor?
+  @ObservationIgnored private var wifi: Bool?
+  @ObservationIgnored private var foreground = true
+  @ObservationIgnored private var requested = false
+  @ObservationIgnored private var worker: Task<Void, Never>?
+  @ObservationIgnored private var queueChanges: AsyncStream<Void>.Continuation?
+  @ObservationIgnored private var session: ProgressSession?
+  @ObservationIgnored private var gameGrants: [[String]: GameLinks] = [:]
+  @ObservationIgnored private var grantTimers: [[String]: Task<Void, Never>] = [:]
   #if os(iOS)
-    private var allowance = UIBackgroundTaskIdentifier.invalid
+    @ObservationIgnored private var allowance = UIBackgroundTaskIdentifier.invalid
   #endif
 
   func attach(_ window: UUID) {
@@ -48,6 +49,13 @@ import UniformTypeIdentifiers
     monitor = nil
     wifi = nil
     requested = false
+    pendingRefresh?.cancel()
+    pendingRefresh = nil
+    grantTimers.values.forEach { $0.cancel() }
+    grantTimers.removeAll()
+    gameGrants.removeAll()
+    queueChanges?.finish()
+    queueChanges = nil
     worker?.cancel()
   }
 
@@ -129,22 +137,27 @@ import UniformTypeIdentifiers
 
   func enqueueGame(_ resolved: ResolvedGameResource, key: [String], title: String, fallback: ProgressSession) async throws {
     let grant = resolved.links
+    grantTimers.removeValue(forKey: key)?.cancel()
     gameGrants[key] = grant
     do { try await (session ?? fallback).enqueueGame(grant, title: title) }
     catch {
       if gameGrants[key] === grant { gameGrants.removeValue(forKey: key) }
       throw error
     }
-    Task { [weak self, weak grant] in
-      try? await Task.sleep(nanoseconds: 120_000_000_000)
-      if let self, let grant, self.gameGrants[key] === grant { self.gameGrants.removeValue(forKey: key) }
+    if gameGrants[key] === grant {
+      grantTimers[key] = Task { [weak self, weak grant] in
+        do { try await Task.sleep(for: .seconds(120)) } catch { return }
+        guard let self, let grant, self.gameGrants[key] === grant else { return }
+        self.gameGrants.removeValue(forKey: key)
+        self.grantTimers.removeValue(forKey: key)
+      }
     }
     didEnqueue()
   }
 
   func changeGame(_ item: GameDownloadRecord, action: String, fallback: ProgressSession) async throws {
     try await (session ?? fallback).changeGameDownload(item.key, action: action)
-    if action != "resume" { gameGrants.removeValue(forKey: item.key) }
+    if action != "resume" { _ = takeGameGrant(item.key) }
     didEnqueue()
   }
 
@@ -161,18 +174,21 @@ import UniformTypeIdentifiers
     #endif
     worker = Task {
       do {
+        try Task.checkCancellation()
         let opened = try await ProgressSession.openApplicationLibrary()
         session = opened
+        try Task.checkCancellation()
         try await opened.processDownloads(library, wifi: wifi, gameGrant: { key in
           await self.takeGameGrant(key)
         }, observeQueue: { await self.changesWhileDownloading() }) {
           await self.downloadChanged()
         }
       } catch { if !Task.isCancelled { failed = true } }
-      await session?.close()
+      let finished = session
+      session = nil
       queueChanges?.finish()
       queueChanges = nil
-      session = nil
+      await finished?.close()
       worker = nil
       #if os(iOS)
         endAllowance()
@@ -183,16 +199,20 @@ import UniformTypeIdentifiers
 
   // A burst of worker completions only needs one library refresh. Keep
   // direct user actions immediate and always deliver the trailing change.
-  private var pendingRefresh: Task<Void, Never>?
+  @ObservationIgnored private var pendingRefresh: Task<Void, Never>?
   func downloadChanged() {
-    guard pendingRefresh == nil else { return }
-    pendingRefresh = Task {
-      try? await Task.sleep(nanoseconds: 250_000_000)
-      pendingRefresh = nil
-      revision += 1
+    guard pendingRefresh == nil, !windows.isEmpty else { return }
+    pendingRefresh = Task { [weak self] in
+      do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
+      guard let self, !Task.isCancelled else { return }
+      self.pendingRefresh = nil
+      self.revision += 1
     }
   }
-  private func takeGameGrant(_ key: [String]) -> GameLinks? { gameGrants.removeValue(forKey: key) }
+  private func takeGameGrant(_ key: [String]) -> GameLinks? {
+    grantTimers.removeValue(forKey: key)?.cancel()
+    return gameGrants.removeValue(forKey: key)
+  }
 
   #if os(iOS)
     private func endAllowance() {
@@ -202,12 +222,12 @@ import UniformTypeIdentifiers
   #endif
 }
 
-@MainActor final class DownloadSelection: ObservableObject {
-  @Published var status: Int32?
-  @Published var kind: String?
-  @Published private var siteKinds: [String: String] = [:]
-  @Published var selecting = false
-  @Published var selected = Set<LibraryWorkID>()
+@MainActor @Observable final class DownloadSelection {
+  var status: Int32?
+  var kind: String?
+  private var siteKinds: [String: String] = [:]
+  var selecting = false
+  var selected = Set<LibraryWorkID>()
 
   func rows(_ works: [LibraryWork]) -> [LibraryWork] {
     filtered(works.filter { $0.downloaded && !$0.invalidDownload })
@@ -250,7 +270,7 @@ import UniformTypeIdentifiers
 @MainActor struct DownloadRowSelectionMenu: ViewModifier {
   let enabled: Bool
   let work: LibraryWork
-  @ObservedObject var selection: DownloadSelection
+  let selection: DownloadSelection
   let tr: (String) -> String
 
   @ViewBuilder func body(content: Content) -> some View {
@@ -269,7 +289,7 @@ import UniformTypeIdentifiers
   let work: LibraryWork
   let session: ProgressSession
   let tr: (String) -> String
-  @EnvironmentObject private var queue: DownloadQueue
+  @Environment(DownloadQueue.self) private var queue
   @State private var confirming = false
   @State private var busy = false
   @State private var error: String?
@@ -307,8 +327,8 @@ import UniformTypeIdentifiers
 }
 
 @MainActor struct DownloadControls: View {
-  @ObservedObject var selection: DownloadSelection
-  @EnvironmentObject private var queue: DownloadQueue
+  let selection: DownloadSelection
+  @Environment(DownloadQueue.self) private var queue
   let works: [LibraryWork]
   let allWorks: [LibraryWork]
   let session: ProgressSession
@@ -472,7 +492,7 @@ import UniformTypeIdentifiers
   let work: LibraryWork
   let session: ProgressSession
   let tr: (String) -> String
-  @EnvironmentObject private var queue: DownloadQueue
+  @Environment(DownloadQueue.self) private var queue
   @State private var editing = false
   @State private var confirming = false
   @State private var working = false
@@ -589,7 +609,7 @@ import UniformTypeIdentifiers
   let work: LibraryWork
   let tr: (String) -> String
   @Environment(\.dismiss) private var dismiss
-  @EnvironmentObject private var queue: DownloadQueue
+  @Environment(DownloadQueue.self) private var queue
   @State private var episode: OfflineChapter?
   @State private var grant: VideoLines?
   @State private var failed = false
@@ -647,7 +667,7 @@ import UniformTypeIdentifiers
   let work: LibraryWork
   let session: ProgressSession
   let tr: (String) -> String
-  @EnvironmentObject private var queue: DownloadQueue
+  @Environment(DownloadQueue.self) private var queue
   @Environment(\.dismiss) private var dismiss
   @State private var selected = Set<String>()
   @State private var confirming = false
@@ -838,7 +858,7 @@ import UniformTypeIdentifiers
   }
 }
 
-@MainActor final class ComicExportJobs: ObservableObject {
+@MainActor @Observable final class ComicExportJobs {
   struct Job: Identifiable {
     enum State { case running, done(Int), failed }
     let id = UUID()
@@ -847,8 +867,8 @@ import UniformTypeIdentifiers
     let pdf: Bool
     var state: State = .running
   }
-  @Published private(set) var jobs: [Job] = []
-  @Published private(set) var revision = 0
+  private(set) var jobs: [Job] = []
+  private(set) var revision = 0
 
   func running(_ work: LibraryWorkID, pdf: Bool) -> Bool {
     jobs.contains { job in
@@ -903,7 +923,7 @@ import UniformTypeIdentifiers
 }
 
 @MainActor struct ComicExportActions: View {
-  @ObservedObject var jobs: ComicExportJobs
+  let jobs: ComicExportJobs
   let work: LibraryWork
   let session: ProgressSession
   let tr: (String) -> String
@@ -952,7 +972,7 @@ import UniformTypeIdentifiers
     let modified: Date
     let size: Int
   }
-  @ObservedObject var jobs: ComicExportJobs
+  let jobs: ComicExportJobs
   let session: ProgressSession
   let tr: (String) -> String
   @Environment(\.dismiss) private var dismiss
@@ -1038,11 +1058,12 @@ import UniformTypeIdentifiers
 }
 
 @MainActor struct DownloadBatchBar: View {
-  @ObservedObject var selection: DownloadSelection
+  @Environment(\.colorScheme) private var scheme
+  let selection: DownloadSelection
   let works: [LibraryWork]
   let session: ProgressSession
   let tr: (String) -> String
-  @EnvironmentObject private var queue: DownloadQueue
+  @Environment(DownloadQueue.self) private var queue
   @State private var targets: [LibraryWork] = []
   @State private var confirm = false
   @State private var busy = false
@@ -1058,14 +1079,17 @@ import UniformTypeIdentifiers
         Text(tr("已选择 {value0} 项").replacingOccurrences(of: "{value0}", with: String(picked.count)))
             .font(.subheadline.bold().monospacedDigit())
         Spacer(minLength: 0)
-        Button(tr("取消")) { selection.finish() }.frame(minHeight: 44)
+        Button { selection.finish() } label: {
+          Text(tr("取消")).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+        }
       }
       HStack(spacing: 12) {
         #if os(iOS)
         let images = picked.filter(DownloadPhotoRequest.eligible)
         Button { photos = DownloadPhotoRequest(works: images) } label: {
-          Label(tr("保存到相册"), systemImage: "photo.badge.plus").frame(maxWidth: .infinity)
-        }.parkPrimary().disabled(images.isEmpty).accessibilityIdentifier("download-save-many")
+          Label(tr("保存到相册"), systemImage: "photo.badge.plus").font(.body.weight(.semibold))
+            .foregroundStyle(NextTheme.tint(scheme)).frame(maxWidth: .infinity, minHeight: 44).contentShape(Rectangle())
+        }.buttonStyle(.plain).disabled(images.isEmpty).accessibilityIdentifier("download-save-many")
          .sheet(item: $photos) { request in DownloadPhotoSheet(session: session, works: request.works, tr: tr) }
         #endif
         Menu {
@@ -1076,7 +1100,7 @@ import UniformTypeIdentifiers
             Label(tr("删除下载"), systemImage: "trash")
           }
         } label: { ParkControlIcon(symbol: "ellipsis") }
-          .parkRoundButton().accessibilityLabel(tr("更多")).disabled(picked.isEmpty)
+          .buttonStyle(.plain).accessibilityLabel(tr("更多")).disabled(picked.isEmpty)
       }
       if failed { Text(tr("操作失败，请重试")).font(.footnote) }
     }.padding(.horizontal, 16).padding(.vertical, 10).parkGlass().padding(.horizontal, 12).padding(.vertical, 6)
@@ -1123,11 +1147,11 @@ import UniformTypeIdentifiers
   let work: LibraryWork
   let grid: Bool
   let allowRemote: Bool
-  @ObservedObject var selection: DownloadSelection
+  let selection: DownloadSelection
   let tr: (String) -> String
   let follow: (DownloadTileAction) -> Void
   let read: (String) -> Void
-  @EnvironmentObject private var queue: DownloadQueue
+  @Environment(DownloadQueue.self) private var queue
   @Environment(\.sizeCategory) private var size
   @Environment(\.colorScheme) private var scheme
   @State private var chapters = false

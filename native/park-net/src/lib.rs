@@ -17,6 +17,14 @@ pub fn is_public_suffix(host: &str) -> bool {
     psl::suffix_str(host) == Some(host)
 }
 
+/// Restrict browser session continuity to the declared site's own domain.
+/// This is an additional filter, never a substitute for URL authorization.
+pub fn same_site(left: &url::Url, right: &url::Url) -> bool {
+    left.host_str()
+        .and_then(psl::domain_str)
+        .is_some_and(|name| right.host_str().and_then(psl::domain_str) == Some(name))
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum Error {
     #[error("BLOCKED")]

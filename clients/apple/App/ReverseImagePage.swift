@@ -59,7 +59,7 @@ private struct ReverseTool: View {
       .font(.subheadline.weight(.semibold)).multilineTextAlignment(.center)
       .padding(.horizontal, 10).padding(.vertical, 8)
       .frame(minWidth: 44, maxWidth: .infinity, minHeight: 46, maxHeight: .infinity)
-      .foregroundStyle(tint).background(tint.opacity(0.10), in: RoundedRectangle(cornerRadius: 15))
+      .foregroundStyle(tint).parkGlass(radius: 15, interactive: true)
       .contentShape(Rectangle())
     }.buttonStyle(.plain)
   }
@@ -354,16 +354,18 @@ private actor PictureDecoder {
             ErokoInlinePicture(pixels: input.image, title: tr("待反搜图片"), tr: tr)
               .frame(maxWidth: .infinity, maxHeight: 200).accessibilityLabel(tr("待反搜图片"))
           }
-          ReverseToolGrid {
-            ReverseTool(title: tr("选择图片"), icon: "photo.on.rectangle") { choosing = true }
-              .accessibilityIdentifier("reverse-pick")
-            ReverseTool(title: tr("粘贴图片"), icon: "doc.on.clipboard", action: paste)
-              .accessibilityIdentifier("reverse-paste")
-            if input != nil {
-              ReverseTool(title: tr("裁剪图片"), icon: "crop") { cropping = true }
-                .accessibilityIdentifier("reverse-crop")
-              ReverseTool(title: tr("移除图片"), icon: "trash", destructive: true) { replace(nil) }
-                .accessibilityIdentifier("reverse-remove")
+          ParkGlassGroup {
+            ReverseToolGrid {
+              ReverseTool(title: tr("选择图片"), icon: "photo.on.rectangle") { choosing = true }
+                .accessibilityIdentifier("reverse-pick")
+              ReverseTool(title: tr("粘贴图片"), icon: "doc.on.clipboard", action: paste)
+                .accessibilityIdentifier("reverse-paste")
+              if input != nil {
+                ReverseTool(title: tr("裁剪图片"), icon: "crop") { cropping = true }
+                  .accessibilityIdentifier("reverse-crop")
+                ReverseTool(title: tr("移除图片"), icon: "trash", destructive: true) { replace(nil) }
+                  .accessibilityIdentifier("reverse-remove")
+              }
             }
           }.disabled(querying).opacity(querying ? 0.55 : 1)
             .listRowInsets(EdgeInsets(top: 12, leading: 12, bottom: 12, trailing: 12))

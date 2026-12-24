@@ -15,6 +15,8 @@ import UIKit
   init(timeline: Bool) {
     self.timeline = timeline
     super.init(frame: .zero)
+    // Redraw the thumb at its original diameter when rotation changes the rail width.
+    contentMode = .redraw
     isOpaque = false
     isAccessibilityElement = true
     accessibilityTraits = .adjustable
@@ -63,19 +65,31 @@ import UIKit
 }
 
 @MainActor final class MovieControls: UIView {
+  final class CollapseButton: UIButton {
+    var symbolOffset: CGFloat = 0 {
+      didSet { if symbolOffset != oldValue { setNeedsLayout() } }
+    }
+
+    override func layoutSubviews() {
+      super.layoutSubviews()
+      // UIButton lays out its image again when the playback controls refresh.
+      imageView?.center.y = bounds.midY + symbolOffset
+    }
+  }
+
   static let accent = UIColor(red: 0.70, green: 0.65, blue: 1, alpha: 1)
-  let backward = UIButton(type: .custom)
-  let forward = UIButton(type: .custom)
-  let play = UIButton(type: .custom)
+  let backward = transportButton()
+  let forward = transportButton()
+  let play = transportButton(prominent: true)
   let mute = UIButton(type: .custom)
-  let speed = UIButton(type: .custom)
-  let fullscreen = UIButton(type: .custom)
-  let collapse = UIButton(type: .custom)
+  let speed = speedButton()
+  let fullscreen = transportButton()
+  let collapse = CollapseButton(type: .custom)
   let fit = UIButton(type: .custom)
   let rotate = UIButton(type: .custom)
   let pip = UIButton(type: .custom)
   let tracks = UIButton(type: .custom)
-  let live = UIButton(type: .custom)
+  let live = transportButton()
   let clock = UILabel()
   let length = UILabel()
   let volume = MovieRail(timeline: false)
@@ -84,10 +98,52 @@ import UIKit
   private let shade = CAGradientLayer()
   private let tools = pill()
   private let audio = pill()
-  private let rate = pill()
-  private let back = pill()
+  private static let collapseDiameter: CGFloat = 44
+  private let back = collapseBackground()
   private var full = false
   private var tr: (String) -> String = { $0 }
+
+  // Only standalone controls need their own surface. The tool and volume
+  // groups already share one glass capsule each.
+  private static func transportButton(prominent: Bool = false) -> UIButton {
+    if #available(iOS 26, *) {
+      var style: UIButton.Configuration = prominent ? .prominentGlass() : .glass()
+      style.cornerStyle = .capsule
+      style.contentInsets = .zero
+      style.baseForegroundColor = prominent ? .black : .white
+      if prominent { style.baseBackgroundColor = .white }
+      return UIButton(configuration: style)
+    }
+    let button = UIButton(type: .custom)
+    if prominent {
+      button.backgroundColor = .white
+      button.layer.cornerRadius = 22
+    }
+    return button
+  }
+
+  // Keep the menu source and its capsule on the same control. A separate
+  // glass parent can lose its corners when the menu animates back into it.
+  private static func speedButton() -> UIButton {
+    var style: UIButton.Configuration
+    if #available(iOS 26, *) {
+      style = .glass()
+    } else {
+      style = .plain()
+      style.background.visualEffect = UIBlurEffect(style: .systemThinMaterialDark)
+    }
+    style.cornerStyle = .capsule
+    style.contentInsets = .zero
+    style.baseForegroundColor = .white
+    style.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attributes in
+      var result = attributes
+      result.font = .monospacedDigitSystemFont(ofSize: 15, weight: .semibold)
+      return result
+    }
+    let button = UIButton(configuration: style)
+    button.showsMenuAsPrimaryAction = true
+    return button
+  }
 
   private static func pill() -> UIVisualEffectView {
     let effect: UIVisualEffect
@@ -98,7 +154,20 @@ import UIKit
     }
     let view = UIVisualEffectView(effect: effect)
     view.clipsToBounds = true
-    view.layer.cornerRadius = 22
+    if #available(iOS 26, *) {
+      view.cornerConfiguration = .capsule()
+    } else {
+      view.layer.cornerRadius = 22
+    }
+    return view
+  }
+
+  private static func collapseBackground() -> UIVisualEffectView {
+    let view = pill()
+    view.layer.cornerCurve = .circular
+    // Keep the circle legible where the picture meets a black letterbox.
+    view.layer.borderWidth = 0.5
+    view.layer.borderColor = UIColor.white.withAlphaComponent(0.24).cgColor
     return view
   }
 
@@ -108,13 +177,12 @@ import UIKit
     semanticContentAttribute = .playback
     shade.colors = [UIColor.clear.cgColor, UIColor.black.withAlphaComponent(0.78).cgColor]
     layer.addSublayer(shade)
-    for child in [tools, audio, rate, back, timeline, backward, play, forward, fullscreen, clock, length, live] {
+    for child in [tools, audio, speed, back, timeline, backward, play, forward, fullscreen, clock, length, live] {
       addSubview(child)
     }
     for child in [tracks, rotate, fit, pip, route] { tools.contentView.addSubview(child) }
     for child in [mute, volume] { audio.contentView.addSubview(child) }
     back.contentView.addSubview(collapse)
-    rate.contentView.addSubview(speed)
     route.prioritizesVideoDevices = true
     route.tintColor = .white
     route.activeTintColor = Self.accent
@@ -137,11 +205,9 @@ import UIKit
       label.layer.shadowRadius = 3
     }
     length.textAlignment = .right
-    play.backgroundColor = .white
     play.tintColor = .black
-    play.layer.cornerRadius = 22
-    live.setTitleColor(Self.accent, for: .normal)
-    speed.showsMenuAsPrimaryAction = true
+    if live.configuration != nil { live.configuration?.baseForegroundColor = Self.accent }
+    else { live.setTitleColor(Self.accent, for: .normal) }
     tracks.showsMenuAsPrimaryAction = true
   }
 
@@ -186,13 +252,18 @@ import UIKit
     live.isUserInteractionEnabled = canReturn
     live.isEnabled = canReturn
     let title = canReturn ? tr("返回直播") : "● " + tr("直播")
-    if active, live.currentTitle != title { live.setTitle(title, for: .normal) }
+    if active, live.currentTitle != title {
+      if live.configuration != nil { live.configuration?.title = title }
+      else { live.setTitle(title, for: .normal) }
+    }
     length.isHidden = active
   }
 
   private func setIcon(_ button: UIButton, _ name: String, _ title: String, size: CGFloat = 18) {
     let config = UIImage.SymbolConfiguration(pointSize: size, weight: .semibold)
-    button.setImage(UIImage(systemName: name, withConfiguration: config), for: .normal)
+    let image = UIImage(systemName: name, withConfiguration: config)
+    if button.configuration != nil { button.configuration?.image = image }
+    else { button.setImage(image, for: .normal) }
     button.accessibilityLabel = tr(title)
   }
 
@@ -228,13 +299,16 @@ import UIKit
     for (i, button) in buttons.enumerated() {
       button.frame = CGRect(x: 4 + CGFloat(i) * 44, y: 0, width: 44, height: 44)
     }
-    back.frame = CGRect(x: safe.minX + pad, y: top, width: 44, height: 44)
+    back.frame = CGRect(x: safe.minX + pad, y: top,
+                        width: Self.collapseDiameter, height: Self.collapseDiameter)
     collapse.frame = back.bounds
+    // Lower only the chevron by one physical pixel in landscape.
+    collapse.symbolOffset = full && bounds.width > bounds.height ? 1 / max(traitCollection.displayScale, 1) : 0
     let labelY = trackY - (compact ? 6 : 11)
     clock.frame = CGRect(x: left, y: labelY, width: width * 0.48, height: 20)
     length.frame = CGRect(x: safe.midX, y: labelY, width: width / 2, height: 20)
     live.frame = CGRect(x: right - min(132, width / 2), y: trackY - 44, width: min(132, width / 2), height: 44)
-    live.contentHorizontalAlignment = .right
+    live.contentHorizontalAlignment = live.configuration == nil ? .right : .center
     timeline.frame = CGRect(x: left - 9, y: trackY, width: width + 18, height: 44)
     let wide = width >= 510
     let step: CGFloat = wide ? 54 : 0
@@ -246,10 +320,9 @@ import UIKit
     fullscreen.frame = CGRect(x: right - 42, y: row, width: 44, height: 44)
     let gap: CGFloat = width < 320 ? 6 : 12
     let speedWidth: CGFloat = width < 320 ? 58 : 68
-    rate.frame = CGRect(x: fullscreen.frame.minX - gap - speedWidth, y: row, width: speedWidth, height: 44)
-    speed.frame = rate.bounds
+    speed.frame = CGRect(x: fullscreen.frame.minX - gap - speedWidth, y: row, width: speedWidth, height: 44)
     let audioX = play.frame.maxX + step + gap
-    let audioWidth = min(210, max(44, rate.frame.minX - gap - audioX))
+    let audioWidth = min(210, max(44, speed.frame.minX - gap - audioX))
     audio.frame = CGRect(x: audioX, y: row, width: audioWidth, height: 44)
     mute.frame = CGRect(x: 0, y: 0, width: 44, height: 44)
     volume.frame = CGRect(x: 44, y: 0, width: max(0, audioWidth - 52), height: 44)

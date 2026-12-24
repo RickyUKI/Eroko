@@ -3,11 +3,12 @@ import SwiftUI
 import WebKit
 
 private enum VerificationState: Error { case pending }
-private enum VisitResult: Error { case dismissed, reviewed }
+private enum VisitResult: Error { case dismissed, reviewed, repeatedChallenge }
 func siteMessage(_ error: Error) -> String {
   switch error {
   case VisitResult.dismissed: return "已取消"
   case VisitResult.reviewed: return "请核对原站操作结果"
+  case VisitResult.repeatedChallenge: return "原站再次要求验证，请重试。"
   case SourceFailure.FirewallBlocked: return "站点拒绝了当前网络的访问，请更换网络或代理后重试"
   case SourceFailure.AccessDenied: return "访问受限，请在原站检查权限"
   case SourceFailure.Timeout, SourceFailure.ReceiveTimeout: return "请求超时"
@@ -25,7 +26,7 @@ func siteMessage(_ error: Error) -> String {
   }
 }
 
-@MainActor final class SitePrompt: ObservableObject {
+@MainActor @Observable final class SitePrompt {
   struct Visit: Identifiable {
     let id: UUID
     let read: ManualRead
@@ -34,14 +35,15 @@ func siteMessage(_ error: Error) -> String {
     let id: UUID
     let read: ManualRead
     let origin: String?
-    let startedAt: Date
+    let startedAt: ContinuousClock.Instant
+    let userRetry: Bool
     let response: CheckedContinuation<ManualRead, Error>
   }
-  @Published var visit: Visit?
-  private var active: Pending?
-  private var queue: [Pending] = []
-  private var verifiedAtByOrigin: [String: Date] = [:]
-  private var dismissedAtByOrigin: [String: Date] = [:]
+  private(set) var visit: Visit?
+  @ObservationIgnored private var active: Pending?
+  @ObservationIgnored private var queue: [Pending] = []
+  @ObservationIgnored private var verifiedAtByOrigin: [String: ContinuousClock.Instant] = [:]
+  @ObservationIgnored private var dismissedAtByOrigin: [String: ContinuousClock.Instant] = [:]
 
   private func originKey(_ raw: String) -> String? {
     guard let url = URL(string: raw), let scheme = url.scheme?.lowercased(),
@@ -50,8 +52,8 @@ func siteMessage(_ error: Error) -> String {
     return "\(scheme)://\(host):\(port)"
   }
 
-  func perform<T>(_ call: (ManualRead?) async throws -> T) async throws -> T {
-    let startedAt = Date()
+  func perform<T>(userRetry: Bool = false, _ call: (ManualRead?) async throws -> T) async throws -> T {
+    let startedAt = ContinuousClock.now
     do { return try await call(nil) } catch SiteReadError.confirmation(let read) {
       let id = UUID()
       guard read.canReadAgain() else { throw VisitResult.reviewed }
@@ -59,14 +61,16 @@ func siteMessage(_ error: Error) -> String {
       let choice: ManualRead = try await withTaskCancellationHandler {
         try Task.checkCancellation()
         return try await withCheckedThrowingContinuation { response in
-          let item = Pending(id: id, read: read, origin: origin, startedAt: startedAt, response: response)
+          let item = Pending(id: id, read: read, origin: origin, startedAt: startedAt,
+                             userRetry: userRetry, response: response)
           enqueue(item)
         }
       } onCancel: {
         Task { @MainActor in self.cancel(id) }
       }
       try Task.checkCancellation()
-      return try await call(choice)
+      do { return try await call(choice) }
+      catch SourceFailure.ConfirmationRequired { throw VisitResult.repeatedChallenge }
     }
   }
 
@@ -80,8 +84,13 @@ func siteMessage(_ error: Error) -> String {
 
   private func presentOrResolve(_ item: Pending) {
     if let origin = item.origin {
-      if let verifiedAt = verifiedAtByOrigin[origin], verifiedAt >= item.startedAt, item.read.canReadAgain() {
-        item.response.resume(returning: item.read)
+      if let verifiedAt = verifiedAtByOrigin[origin], item.read.canReadAgain(),
+         item.startedAt < verifiedAt.advanced(by: .seconds(5)),
+         item.startedAt <= verifiedAt || !item.userRetry {
+        // Share an in-flight confirmation. Suppress automatic loops, but
+        // respect a new Retry tap even immediately after returning.
+        if item.startedAt <= verifiedAt { item.response.resume(returning: item.read) }
+        else { item.response.resume(throwing: VisitResult.repeatedChallenge) }
         advance()
         return
       }
@@ -114,10 +123,11 @@ func siteMessage(_ error: Error) -> String {
     guard let current = active, current.id == id else { return }
     active = nil
     visit = nil
-    let now = Date()
+    let now = ContinuousClock.now
     if let origin = current.origin {
       if replay && current.read.canReadAgain() {
         verifiedAtByOrigin[origin] = now
+        ParkArtwork.shared.verified(source: current.read.sourceKey())
       } else if !reviewed {
         dismissedAtByOrigin[origin] = now
       }
@@ -140,7 +150,7 @@ extension View {
 }
 
 @MainActor private struct SiteVisitSheet: ViewModifier {
-  @ObservedObject var prompt: SitePrompt
+  let prompt: SitePrompt
   let tr: (String) -> String
   @Environment(\.privacyObscured) var obscured
   func body(content: Content) -> some View {
@@ -168,6 +178,7 @@ extension View {
 @MainActor final class VerificationWindow: ObservableObject {
   private let read: ManualRead?
   private let playback: PlaybackConfirmation?
+  private let imageHost: ImageHostVisit?
   private var session: SiteDocumentSession?
   private weak var view: WKWebView?
   private var initialRequest: URLRequest?
@@ -175,12 +186,15 @@ extension View {
   private var initialClearance = Set<String>()
   private var generation = 0
   private var successfulResponse = false
+  private(set) var awaitingListing = false
+  private(set) var awaitingDetail = false
   private var finished = false
 
-  init(_ read: ManualRead) { self.read = read; playback = nil }
-  init(playback: PlaybackConfirmation) { read = nil; self.playback = playback }
-  var address: String { read?.url() ?? playback?.url ?? "" }
-  var canResume: Bool { read?.canReadAgain() ?? playback?.session.active() ?? false }
+  init(_ read: ManualRead) { self.read = read; playback = nil; imageHost = nil }
+  init(playback: PlaybackConfirmation) { read = nil; self.playback = playback; imageHost = nil }
+  init(image: ImageHostVisit) { read = nil; playback = nil; imageHost = image }
+  var address: String { read?.url() ?? playback?.url ?? imageHost?.url.absoluteString ?? "" }
+  var canResume: Bool { read?.canReadAgain() ?? playback?.session.active() ?? imageHost?.active ?? false }
 
   func prepare(_ view: WKWebView, url: URL) async throws -> URLRequest {
     guard !finished else { throw CancellationError() }
@@ -191,6 +205,13 @@ extension View {
     initialClearance.removeAll()
     navigating(view)
     guard canResume, !view.configuration.websiteDataStore.isPersistent else { throw CancellationError() }
+    if let imageHost {
+      guard url == imageHost.url else { throw SiteReadError.malformed }
+      try imageHost.prepare(view)
+      let request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
+      initialRequest = request
+      return request
+    }
     guard let grant = try read?.session(request: Request()) ?? playback?.session else { throw CancellationError() }
     guard grant.allows(address: url.absoluteString) else { throw SiteReadError.malformed }
     try SiteWindowCookies.configureProxy(grant.proxyUrl(), in: view)
@@ -216,9 +237,9 @@ extension View {
   // Start at the approved GET, never a challenge callback or a submitted form.
   // Reuse this window's temporary store so a manual refresh keeps its session.
   func reloadStartPage() -> Bool {
-    guard !finished, canResume, let view, let session, session.active(),
+    guard !finished, canResume, let view,
           let request = initialRequest, let url = request.url,
-          request.httpMethod == "GET", session.allows(address: url.absoluteString),
+          request.httpMethod == "GET", imageHost?.url == url || session?.allows(address: url.absoluteString) == true,
           !view.configuration.websiteDataStore.isPersistent else { return false }
     navigating(view)
     view.stopLoading()
@@ -229,13 +250,21 @@ extension View {
     guard self.view === view else { return }
     generation += 1
     successfulResponse = false
+    awaitingListing = false
+    awaitingDetail = false
     progress.navigating()
   }
 
-  func response(_ view: WKWebView, status: Int, challenge: Bool) {
+  func response(_ view: WKWebView, status: Int, challenge: Bool, mimeType: String? = nil) {
     guard self.view === view else { return }
     successfulResponse = (200..<300).contains(status) && !challenge
-    progress.navigating(challenge: challenge)
+    if imageHost != nil {
+      successfulResponse = successfulResponse && mimeType?.lowercased().hasPrefix("image/") == true
+      return
+    }
+    // The response flag comes specifically from the cf-mitigated header.
+    // Generic verification screens may complete without setting a cookie.
+    progress.navigating(cloudflare: challenge)
   }
 
   func cancel() {
@@ -253,6 +282,15 @@ extension View {
   }
 
   func commitIfReady(automatic: Bool) async throws -> Bool {
+    if let imageHost {
+      // An HTML challenge, redirect or error page cannot complete an image visit.
+      try Task.checkCancellation()
+      guard !finished, successfulResponse, let view, view.url == imageHost.url, !view.isLoading
+      else { throw VerificationState.pending }
+      try imageHost.finish(view)
+      finished = true
+      return true
+    }
     guard let view, !view.isLoading, let url = view.url, let session,
           session.allows(address: url.absoluteString), let host = url.host?.lowercased(),
           let origin = URL(string: address), SitePagePolicy.verification(origin).permits(url)
@@ -270,28 +308,61 @@ extension View {
       progress.navigating(challenge: state == .pending)
       throw VerificationState.pending
     }
-    let jar = view.configuration.websiteDataStore.httpCookieStore
-    let cookies: [HTTPCookie] = await withCheckedContinuation { done in
-      jar.getAllCookies { done.resume(returning: $0) }
-    }
-    try checkCurrent()
-    if automatic {
-      let fresh = cookies.contains { cookie in
-        cookie.name == "cf_clearance" && !cookie.value.isEmpty && !initialClearance.contains(cookie.value)
-          && (cookie.expiresDate ?? .distantFuture) > Date()
-          && SiteWindowCookies.matches(cookie, host: host, url: url)
-      }
-      guard progress.observe(state, at: url, freshClearance: fresh) else { return false }
-    }
     let userAgent = try await SiteWindowCookies.userAgent(in: view)
+    try checkCurrent()
     let finalState = try await SiteWindowCookies.verificationState(in: view)
     try checkCurrent()
     guard finalState == .ready else {
       progress.navigating(challenge: finalState == .pending)
       throw VerificationState.pending
     }
+    // Read the jar last. WebKit may finish committing the verification
+    // response while the final document is becoming interactive.
+    let jar = view.configuration.websiteDataStore.httpCookieStore
+    let cookies: [HTTPCookie] = await withCheckedContinuation { done in
+      jar.getAllCookies { done.resume(returning: $0) }
+    }
+    try checkCurrent()
+    let clearance = SiteWindowCookies.clearance(cookies, initial: initialClearance, document: url, request: origin)
+    let confirmed = progress.observe(finalState, at: url, clearance: clearance)
+    guard progress.canConfirm else { throw VerificationState.pending }
+    awaitingListing = false
+    awaitingDetail = false
+    if automatic && !confirmed { return false }
+    // The visible browser may already have the exact requested catalogue.
+    // Keep it open while cards are missing or the user has navigated away.
+    // Explicit "Read again" can still use the ordinary single-use retry.
+    var listing: String?
+    if let read, read.canStageVerifiedListing(),
+       let page = VerifiedListing(source: read.sourceKey(), address: read.url()) {
+      listing = try await page.capture(in: view)
+      try checkCurrent()
+      if automatic && listing == nil {
+        awaitingListing = true
+        return false
+      }
+    }
+    let source = read?.sourceKey() ?? playback?.sourceKey ?? ""
+    var detail: VerifiedDetail.Snapshot?
+    if let page = VerifiedDetail(source: source, address: address),
+       read?.canStageVerifiedDetail(work: page.work) == true || playback?.verifiedWork == page.work {
+      detail = try await page.capture(in: view)
+      try checkCurrent()
+      if automatic && (detail == nil || (playback != nil && detail?.hasChoices != true)) {
+        awaitingDetail = true
+        return false
+      }
+    }
     let rows = SiteWindowCookies.headers(cookies, host: host, url: url)
     try session.finishVerification(address: url.absoluteString, cookies: rows, userAgent: userAgent)
+    if let read, let listing, !read.stageVerifiedListing(address: url.absoluteString, html: listing) {
+      throw SourceFailure.Cancelled
+    }
+    if let read, let detail, !read.stageVerifiedDetail(address: url.absoluteString, work: detail.work, html: detail.html) {
+      throw SourceFailure.Cancelled
+    }
+    VerifiedSiteSession.remember(session: session, in: view, source: source, address: address, detail: detail,
+                                 allowReplay: read != nil && listing == nil && detail == nil)
     finished = true
     return true
   }
@@ -321,6 +392,12 @@ extension View {
     self.tr = tr
     self.finish = { resume, _ in finish(resume) }
     _window = StateObject(wrappedValue: VerificationWindow(playback: playback))
+  }
+
+  init(image: ImageHostVisit, tr: @escaping (String) -> String, finish: @escaping (Bool) -> Void) {
+    self.tr = tr
+    self.finish = { resume, _ in finish(resume) }
+    _window = StateObject(wrappedValue: VerificationWindow(image: image))
   }
 
   private var foreground: Bool { !obscured && phase == .active }
@@ -360,6 +437,11 @@ extension View {
           } else if committing {
             ProgressView().padding()
           } else if canConfirm && visible {
+            if let message {
+              Text(tr(message))
+                .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                .padding(.horizontal, 16).padding(.top, 10)
+            }
             Button { committing = true } label: {
               Label(tr("重新读取原内容"), systemImage: "arrow.turn.up.left")
             }.parkSecondary().padding(.vertical, 10).accessibilityIdentifier("verification-resume")
@@ -400,7 +482,12 @@ extension View {
             finish(true, true)
             return
           }
-          // A normal page without a new challenge or clearance needs explicit consent.
+          // A normal document may still be populating the requested work.
+          if window.awaitingDetail {
+            message = "影片信息尚未就绪。你可以继续浏览网页，或重新读取原内容。"
+          } else {
+            message = window.awaitingListing ? "列表尚未就绪。你可以继续浏览网页，或重新读取原列表。" : nil
+          }
           canConfirm = true
         } catch is CancellationError { return }
         catch VerificationState.pending {

@@ -51,7 +51,7 @@ private struct ArchiveIndex {
   @State private var bundle: LibraryBundle?
   @State private var index: ArchiveIndex?
   @State private var parents: [String] = []
-  @StateObject private var voiceTimeline=VoiceSequenceState()
+  @State private var voiceTimeline=VoiceSequenceState()
   @State private var playOnOpen = true
   @State private var selected: BundleEntry?
   @State private var attempt = 0

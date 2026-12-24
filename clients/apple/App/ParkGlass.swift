@@ -3,31 +3,50 @@ import SwiftUI
 // Only navigation and floating controls use glass. Content keeps an opaque reading surface.
 private struct ParkGlass<S: Shape>: ViewModifier {
     let shape: S
+    var interactive = false
+    var tint: Color?
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.colorScheme) private var scheme
 
     @ViewBuilder func body(content: Content) -> some View {
+        #if os(iOS) && compiler(>=6.2)
+        if #available(iOS 26, *) {
+            // The system also adapts its glass to Reduce Transparency and Increase Contrast.
+            content.glassEffect(.regular.tint(tint).interactive(interactive), in: shape)
+        } else {
+            fallback(content)
+        }
+        #else
+        fallback(content)
+        #endif
+    }
+
+    @ViewBuilder private func fallback(_ content: Content) -> some View {
         if reduceTransparency || contrast == .increased {
-            content.background(ParkPalette.card(scheme), in: shape)
+            content.background(tint ?? .clear, in: shape)
+                .background(ParkPalette.card(scheme), in: shape)
                 .overlay(shape.stroke(Color.primary.opacity(0.32), lineWidth: 1).allowsHitTesting(false))
         } else {
-            #if os(iOS) && compiler(>=6.2)
-            if #available(iOS 26, *) {
-                content.glassEffect(.regular, in: shape)
-            } else {
-                content.background(.regularMaterial, in: shape)
-            }
-            #else
-            content.background(.regularMaterial, in: shape)
-            #endif
+            content.background(tint ?? .clear, in: shape)
+                .background(.regularMaterial, in: shape)
         }
     }
 }
 
 extension View {
-    func parkGlass(radius: CGFloat = 26) -> some View {
-        modifier(ParkGlass(shape: RoundedRectangle(cornerRadius: radius, style: .continuous)))
+    func parkGlass<S: Shape>(in shape: S, interactive: Bool = false, tint: Color? = nil) -> some View {
+        modifier(ParkGlass(shape: shape, interactive: interactive, tint: tint))
+    }
+
+    func parkFilterPill(active: Bool) -> some View {
+        self.frame(minHeight: 44)
+            .contentShape(Capsule())
+            .parkGlass(in: Capsule(), interactive: true, tint: active ? Color.accentColor.opacity(0.18) : nil)
+    }
+
+    func parkGlass(radius: CGFloat = 26, interactive: Bool = false) -> some View {
+        parkGlass(in: RoundedRectangle(cornerRadius: radius, style: .continuous), interactive: interactive)
     }
 
     func parkBar() -> some View {
@@ -63,7 +82,7 @@ extension View {
     @ViewBuilder func parkRoundButton() -> some View {
         #if os(iOS)
         self.buttonStyle(.plain).frame(width: 44, height: 44)
-            .contentShape(Circle()).modifier(ParkGlass(shape: Circle()))
+            .contentShape(Circle()).parkGlass(in: Circle(), interactive: true)
         #else
         self
         #endif
@@ -333,6 +352,7 @@ struct ParkSearchSubmit: View {
 }
 
 struct ParkSearchField: View {
+    @Environment(\.colorScheme) private var scheme
     let title: String
     @Binding var text: String
     let clearTitle: String
@@ -340,7 +360,8 @@ struct ParkSearchField: View {
 
     var body: some View {
         HStack(spacing: 8) {
-            Image(systemName: "magnifyingglass").font(.system(size: 17, weight: .medium)).frame(width: 22, height: 24).foregroundStyle(Color.accentColor).accessibilityHidden(true)
+            Image(systemName: "magnifyingglass").font(.system(size: 17, weight: .medium)).frame(width: 22, height: 24)
+                .foregroundStyle(NextTheme.tint(scheme)).accessibilityHidden(true)
             TextField(title, text: $text).textFieldStyle(.plain).submitLabel(.search).onSubmit(submit)
             if !text.isEmpty {
                 Button { text = "" } label: {
@@ -492,13 +513,14 @@ struct ReaderStep: View {
     let title: String
     let next: Bool
     @Environment(\.isEnabled) private var enabled
+    @Environment(\.colorScheme) private var scheme
 
     var body: some View {
         HStack(spacing: 6) {
             if !next { Image(systemName: "chevron.backward") }
             Text(title).lineLimit(1).minimumScaleFactor(0.75)
             if next { Image(systemName: "chevron.forward") }
-        }.font(.subheadline.weight(.semibold)).foregroundStyle(enabled ? Color.accentColor : Color.secondary)
+        }.font(.subheadline.weight(.semibold)).foregroundStyle(enabled ? NextTheme.tint(scheme) : Color.secondary)
             .padding(.horizontal, 8).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
             .accessibilityElement(children: .ignore).accessibilityLabel(Text(title))
     }

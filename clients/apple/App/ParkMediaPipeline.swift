@@ -1,5 +1,6 @@
 import Foundation
 import ImageIO
+import Observation
 import ParkCore
 import SwiftUI
 
@@ -11,7 +12,11 @@ func readPage(_ asset: PageImage, size: @escaping @Sendable (URL) -> Int) async 
         return try withExtendedLifetime(asset) {
             let url = URL(fileURLWithPath: try asset.path())
             do {
-                let image = try thumbnail(at: url, maxSize: size(url))
+                let image = try autoreleasepool {
+                    let pixels = size(url)
+                    try Task.checkCancellation()
+                    return try thumbnail(at: url, maxSize: pixels)
+                }
                 try Task.checkCancellation()
                 return image
             } catch let error as CocoaError where error.code == .fileReadCorruptFile {
@@ -32,29 +37,66 @@ struct ParkImageKey: Hashable {
     let address: String
     let size: Int
     let revision: Int
+
+    // Share the largest available representation within a 2× range. Never
+    // retain a detail-sized image for a small icon, or upscale a smaller one.
+    fileprivate var cacheSlot: Self {
+        let edge: Int = switch size {
+        case 80...160: 160
+        case 161...320: 320
+        case 321...640: 640
+        case 641...1280: 1280
+        default: size
+        }
+        return Self(session: session, source: source, address: address, size: edge, revision: revision)
+    }
 }
 
 // Coalesce duplicate cells. A disappearing cell removes only its own subscription.
-@MainActor final class ParkArtwork: ObservableObject {
+@MainActor @Observable final class ParkArtwork {
     static let shared = ParkArtwork()
-    @Published private(set) var revision = 0
+    private(set) var revision = 0
+    private var verification: [String: Int] = [:]
+
+    func verified(source: String) {
+        verification[source, default: 0] &+= 1
+    }
+
+    func verificationID(_ source: String) -> Int { verification[source] ?? 0 }
     private final class CacheKey: NSObject {
         let value: ParkImageKey
         init(_ value: ParkImageKey) { self.value = value }
         override var hash: Int { value.hashValue }
         override func isEqual(_ object: Any?) -> Bool { (object as? CacheKey)?.value == value }
     }
+    private final class CachedImage {
+        let image: CGImage
+        let requestedSize: Int
+        init(_ image: CGImage, size: Int) {
+            self.image = image
+            requestedSize = size
+        }
+    }
     private final class Job {
+        let key: ParkImageKey
         let load: () async throws -> CGImage
         var subscribers: [UUID: CheckedContinuation<CGImage, Error>] = [:]
         var task: Task<Void, Never>?
-        init(_ load: @escaping () async throws -> CGImage) { self.load = load }
+        weak var previous: Job?
+        var next: Job?
+
+        init(key: ParkImageKey, load: @escaping () async throws -> CGImage) {
+            self.key = key
+            self.load = load
+        }
     }
-    private let cache = NSCache<CacheKey, CGImage>()
-    private var jobs: [ParkImageKey: Job] = [:]
-    private var waiting: [ParkImageKey] = []
-    private var active = 0
-    private var pressure: Task<Void, Never>?
+    private let cache = NSCache<CacheKey, CachedImage>()
+    @ObservationIgnored private var jobs: [ParkImageKey: Job] = [:]
+    @ObservationIgnored private var first: Job?
+    @ObservationIgnored private var last: Job?
+    @ObservationIgnored private var active: [ObjectIdentifier: Job] = [:]
+    @ObservationIgnored private var pressureUntil: ContinuousClock.Instant?
+    @ObservationIgnored private var pressure: Task<Void, Never>?
 
     init() {
         cache.countLimit = 160
@@ -63,8 +105,7 @@ struct ParkImageKey: Hashable {
         pressure = Task { @MainActor [weak self] in
             for await _ in NotificationCenter.default.notifications(named: UIApplication.didReceiveMemoryWarningNotification) {
                 guard let self else { return }
-                // Only trim offscreen images. A revision bump would trigger a burst of downloads.
-                cache.removeAllObjects()
+                trimForMemoryPressure()
             }
         }
         #endif
@@ -72,12 +113,24 @@ struct ParkImageKey: Hashable {
 
     deinit { pressure?.cancel() }
 
+    // Keep visible covers and the revision intact. Limit refilling the cache
+    // during the next few scroll gestures without installing a periodic timer.
+    func trimForMemoryPressure() {
+        cache.removeAllObjects()
+        pressureUntil = .now.advanced(by: .seconds(30))
+        cache.totalCostLimit = ErokoBudget.artworkBytes / 2
+    }
+
     func reset() {
+        ImageHostVisit.reset()
+        verification.removeAll()
         cache.removeAllObjects()
         let previous = jobs
         jobs.removeAll()
-        waiting.removeAll()
+        first = nil
+        last = nil
         for job in previous.values {
+            job.next = nil
             job.task?.cancel()
             for waiter in job.subscribers.values { waiter.resume(throwing: CancellationError()) }
             job.subscribers.removeAll()
@@ -85,25 +138,65 @@ struct ParkImageKey: Hashable {
         revision &+= 1
     }
 
+    private func cachedImage(_ key: ParkImageKey) -> CGImage? {
+        guard let entry = cache.object(forKey: CacheKey(key.cacheSlot)),
+              entry.requestedSize >= key.size else { return nil }
+        return entry.image
+    }
+
+    /// A visible listing thumbnail is a temporary placeholder, never a
+    /// successful full-size cache hit. Keep the same identity and partition.
+    func preview(for key: ParkImageKey) -> CGImage? {
+        guard revision == key.revision else { return nil }
+        for edge in [1280, 640, 320, 160] where edge <= key.cacheSlot.size {
+            let slot = ParkImageKey(session: key.session, source: key.source, address: key.address,
+                                    size: edge, revision: key.revision)
+            if let entry = cache.object(forKey: CacheKey(slot)) { return entry.image }
+        }
+        return nil
+    }
+
     func image(for key: ParkImageKey, load: @escaping () async throws -> CGImage) async throws -> CGImage {
         try Task.checkCancellation()
         guard key.revision == revision else { throw CancellationError() }
-        if let cached = cache.object(forKey: CacheKey(key)) { return cached }
+        if let cached = cachedImage(key) { return cached }
         let token = UUID()
-        return try await withTaskCancellationHandler {
+        // Only scan live requests (at most five), never the whole pending list.
+        let slot = key.cacheSlot
+        let shared = jobs[key] ?? active.values.first {
+            !$0.subscribers.isEmpty && $0.key.size >= key.size && $0.key.cacheSlot == slot
+        }
+        let job = shared ?? Job(key: key, load: load)
+        let taskKey = job.key
+        let image: CGImage = try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
-                if let job = jobs[key] { job.subscribers[token] = continuation }
-                else {
-                    let job = Job(load)
-                    job.subscribers[token] = continuation
+                job.subscribers[token] = continuation
+                if shared == nil {
                     jobs[key] = job
-                    waiting.append(key)
+                    job.previous = last
+                    last?.next = job
+                    if first == nil { first = job }
+                    last = job
                     pump()
                 }
             }
         } onCancel: {
-            Task { @MainActor in self.cancel(key, token) }
+            Task { @MainActor in self.cancel(taskKey, token) }
         }
+        // A cancellation or library change can race with continuation delivery.
+        try Task.checkCancellation()
+        guard key.revision == revision else { throw CancellationError() }
+        return image
+    }
+
+    // Remove a queued request in constant time, including during fast scrolling.
+    private func dequeue(_ job: Job) {
+        if first === job { first = job.next }
+        if last === job { last = job.previous }
+        job.previous?.next = job.next
+        job.next?.previous = job.previous
+        job.previous = nil
+        job.next = nil
     }
 
     private func cancel(_ key: ParkImageKey, _ token: UUID) {
@@ -111,33 +204,59 @@ struct ParkImageKey: Hashable {
         waiter.resume(throwing: CancellationError())
         if job.subscribers.isEmpty {
             jobs[key] = nil
-            waiting.removeAll { $0 == key }
-            job.task?.cancel()
+            if let task = job.task { task.cancel() }
+            else { dequeue(job) }
         }
     }
 
+    private func finish(_ job: Job, _ result: Result<CGImage, Error>) {
+        jobs[job.key] = nil
+        for waiter in job.subscribers.values { waiter.resume(with: result) }
+        job.subscribers.removeAll()
+    }
+
     private func pump() {
-        while active < (ErokoBudget.constrained ? 2 : 5), !waiting.isEmpty {
-            let key = waiting.removeFirst()
-            guard let job = jobs[key] else { continue }
-            active += 1
+        guard first != nil else { return }
+        let underPressure = pressureUntil.map { ContinuousClock.now < $0 } ?? false
+        let constrained = underPressure || ErokoBudget.constrained
+        let limit = constrained ? ErokoBudget.artworkBytes / 2 : ErokoBudget.artworkBytes
+        if cache.totalCostLimit != limit { cache.totalCostLimit = limit }
+        while active.count < (constrained ? 2 : 5), let job = first {
+            dequeue(job)
+            let key = job.key
+            // A larger variant may have completed while this request waited.
+            if let image = cachedImage(key) {
+                finish(job, .success(image))
+                continue
+            }
+            let id = ObjectIdentifier(job)
+            active[id] = job
+            let started = verificationID(key.source)
             job.task = Task {
-                defer { active -= 1; pump() }
+                defer {
+                    active[id] = nil
+                    job.task = nil
+                    pump()
+                }
                 let result: Result<CGImage, Error>
                 do {
                     try Task.checkCancellation()
                     result = .success(try await job.load())
+                } catch SourceFailure.ConfirmationRequired where started != verificationID(key.source) && !Task.isCancelled {
+                    // A cell that joined a pre-verification request must not
+                    // display a stale challenge after the sheet closes.
+                    do { result = .success(try await job.load()) }
+                    catch { result = .failure(error) }
                 } catch { result = .failure(error) }
                 guard jobs[key] === job else { return }
-                jobs[key] = nil
                 if case .success(let image) = result {
                     let bytes = image.bytesPerRow.multipliedReportingOverflow(by: image.height)
-                    if !bytes.overflow && bytes.partialValue <= cache.totalCostLimit / 3 {
-                        cache.setObject(image, forKey: CacheKey(key), cost: bytes.partialValue)
+                    if !bytes.overflow && bytes.partialValue <= cache.totalCostLimit / 3 && cachedImage(key) == nil {
+                        cache.setObject(CachedImage(image, size: key.size),
+                                        forKey: CacheKey(key.cacheSlot), cost: bytes.partialValue)
                     }
                 }
-                for waiter in job.subscribers.values { waiter.resume(with: result) }
-                job.subscribers.removeAll()
+                finish(job, result)
             }
         }
     }

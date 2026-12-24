@@ -213,6 +213,7 @@
     key: SITE.key, name: SITE.name, version: '__VERSION__', minAppVersion: '0.9.2', type: 'comic', category: 'gallery',
     color: SITE.color, description: SITE.description, homepage: SITE.home, domains: [SITE.domain], language: SITE.language,
     network: {mode: 'native', vpnHint: true}, imageHeaders: {Referer: SITE.home + '/'},
+__IMAGE_NETWORK__
 __LINKS__
     defaultFeed: SITE.key === 'pixibb' ? 'recommend' : 'popular',
     feeds: [

@@ -85,7 +85,7 @@ struct CollectionMark: View {
             .font(.system(size: 23, weight: .medium))
             .symbolRenderingMode(.palette)
             .foregroundStyle(selected ? Color.white : Color.primary, NextTheme.accent)
-            .frame(width: 32, height: 32).background(.regularMaterial, in: Circle())
+            .frame(width: 32, height: 32).parkGlass(in: Circle())
             .allowsHitTesting(false).accessibilityHidden(true)
     }
 }
@@ -104,11 +104,11 @@ struct CollectionLayoutButton: View {
 
 /// Preference restoration and user edits share a generation. An initial read
 /// must never roll back a layout the user just changed on a slow device.
-@MainActor private final class DownloadLayout: ObservableObject {
-    @Published private(set) var grid = false
-    @Published private(set) var saving = false
-    @Published private(set) var failed = false
-    private var revision = 0
+@MainActor @Observable private final class DownloadLayout {
+    private(set) var grid = false
+    private(set) var saving = false
+    private(set) var failed = false
+    @ObservationIgnored private var revision = 0
 
     func restore(_ session: ProgressSession) async {
         guard !saving else { return }
@@ -139,7 +139,7 @@ struct CollectionLayoutButton: View {
 }
 
 @MainActor struct NextDownloads: View {
-    @ObservedObject var selection: DownloadSelection
+    let selection: DownloadSelection
     let works: [LibraryWork]
     let index: NextLibraryIndex
     let session: ProgressSession
@@ -152,9 +152,9 @@ struct CollectionLayoutButton: View {
     let details: (LibraryWork) -> Void
     let open: (LibraryWork, String) -> Void
 
-    @EnvironmentObject private var queue: DownloadQueue
+    @Environment(DownloadQueue.self) private var queue
     @Environment(\.sizeCategory) private var textSize
-    @StateObject private var layout = DownloadLayout()
+    @State private var layout = DownloadLayout()
     @State private var restoreAttempt = 0
 
     private var columns: [GridItem] {

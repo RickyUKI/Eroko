@@ -128,7 +128,7 @@ private extension View {
     let tr: (String) -> String
     let cancel: () -> Void
     let completed: (String) -> Void
-    @StateObject private var prompt = SitePrompt()
+    @State private var prompt = SitePrompt()
     @State private var sites: [InstalledSite]?
     @State private var site: InstalledSite?
     @State private var results: [SiteWork]?
@@ -299,20 +299,20 @@ private struct ShelfResult: Sendable {
     let textOnly: Bool
 }
 
-@MainActor final class ShelfOptions: ObservableObject {
-    @Published var term = ""
-    @Published var category: Int64?
-    @Published var grid = true
-    @Published var display = ShelfPreferences()
-    @Published private(set) var stats: [String: FavoriteCardInfo] = [:]
-    @Published private(set) var categories: [LibraryCategory] = []
-    @Published var selected = Set<LibraryWorkID>()
-    @Published var selecting = false
-    @Published private(set) var failed = false
-    private var requestID = 0
-    private var layoutVersion = 0
-    private var filterVersion = 0
-    private var metadataVersion = 0
+@MainActor @Observable final class ShelfOptions {
+    var term = ""
+    var category: Int64?
+    var grid = true
+    var display = ShelfPreferences()
+    private(set) var stats: [String: FavoriteCardInfo] = [:]
+    private(set) var categories: [LibraryCategory] = []
+    var selected = Set<LibraryWorkID>()
+    var selecting = false
+    private(set) var failed = false
+    @ObservationIgnored private var requestID = 0
+    @ObservationIgnored private var layoutVersion = 0
+    @ObservationIgnored private var filterVersion = 0
+    @ObservationIgnored private var metadataVersion = 0
 
     func refresh(_ session: ProgressSession) async {
         requestID &+= 1
@@ -371,7 +371,7 @@ private struct ShelfResult: Sendable {
 }
 
 @MainActor private struct ShelfWorkGrid: View {
-    @ObservedObject var options: ShelfOptions
+    @Bindable var options: ShelfOptions
     let result: ShelfResult
     let session: ProgressSession
     let tr: (String) -> String
@@ -538,7 +538,7 @@ private struct ShelfResult: Sendable {
                     in: RoundedRectangle(cornerRadius: 18, style: .continuous))
         .overlay(alignment: .topTrailing) {
             if grid && !selecting && offline && !localOnly {
-                chapterButton.background(.regularMaterial, in: Circle()).padding(4)
+                chapterButton.parkGlass(in: Circle(), interactive: true).padding(4)
             }
         }
         .contextMenu {
@@ -649,7 +649,7 @@ enum DownloadTileAction: Equatable {
 @MainActor struct DownloadSelectionGesture: ViewModifier {
     let grid: Bool
     let work: LibraryWork
-    @ObservedObject var selection: DownloadSelection
+    let selection: DownloadSelection
     let tr: (String) -> String
 
     @ViewBuilder func body(content: Content) -> some View {
@@ -700,7 +700,7 @@ enum DownloadTileAction: Equatable {
             }
         }
     }
-    @ObservedObject var options: ShelfOptions
+    @Bindable var options: ShelfOptions
     let works: [LibraryWork]
     let index: NextLibraryIndex
     let session: ProgressSession
@@ -895,20 +895,21 @@ enum DownloadTileAction: Equatable {
                 Button {
                     options.selected = all ? [] : Set(visible.map(\.libraryID))
                 } label: {
-                    Text(tr(all ? "取消全选" : "全选")).frame(minWidth: 44, minHeight: 44)
+                    Text(tr(all ? "取消全选" : "全选")).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
                 }
                 Spacer(minLength: 0)
                 Text(tr("已选择 {value0} 项").replacingOccurrences(of: "{value0}", with: String(selected.count)))
                     .font(.subheadline.bold().monospacedDigit())
                 Spacer(minLength: 0)
                 Button(action: options.finishSelection) {
-                    Text(tr("取消")).frame(minWidth: 44, minHeight: 44)
+                    Text(tr("取消")).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
                 }
             }
             HStack(spacing: 12) {
                 Button { name = ""; panel = .categories } label: {
-                    Label(tr("分类"), systemImage: "folder").frame(maxWidth: .infinity)
-                }.parkPrimary()
+                    Label(tr("分类"), systemImage: "folder").font(.body.weight(.semibold))
+                        .foregroundStyle(NextTheme.tint(scheme)).frame(maxWidth: .infinity, minHeight: 44).contentShape(Rectangle())
+                }.buttonStyle(.plain)
                 Menu {
                     Button { apply(.markRead) } label: { Label(tr("标为已读"), systemImage: "checkmark.circle") }
                     Button { panel = .migration(selected) } label: {
@@ -920,7 +921,7 @@ enum DownloadTileAction: Equatable {
                         removing = true
                     } label: { Label(tr("取消收藏"), systemImage: "heart.slash") }
                 } label: { ParkControlIcon(symbol: "ellipsis") }
-                    .parkRoundButton().accessibilityLabel(Text(tr("更多")))
+                    .buttonStyle(.plain).accessibilityLabel(Text(tr("更多")))
             }.disabled(selected.isEmpty)
         }.padding(.horizontal, 16).padding(.vertical, 10).parkGlass()
             .padding(.horizontal, 12).padding(.vertical, 6)

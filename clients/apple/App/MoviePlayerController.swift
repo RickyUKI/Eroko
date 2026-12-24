@@ -30,6 +30,46 @@ import UIKit
   var video: AVPlayerLayer { layer as! AVPlayerLayer }
 }
 
+@MainActor private final class MovieFeedback: UIView {
+  let label = UILabel()
+
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    if #available(iOS 26, *) {
+      let surface = UIVisualEffectView(effect: UIGlassEffect(style: .regular))
+      surface.overrideUserInterfaceStyle = .dark
+      surface.cornerConfiguration = .capsule()
+      surface.frame = bounds
+      surface.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+      addSubview(surface)
+    } else {
+      backgroundColor = .black.withAlphaComponent(0.76)
+    }
+    isHidden = true
+    label.accessibilityIdentifier = "movie.feedback"
+    label.textAlignment = .center
+    label.textColor = .white
+    label.font = .monospacedDigitSystemFont(ofSize: 16, weight: .semibold)
+    label.adjustsFontSizeToFitWidth = true
+    label.minimumScaleFactor = 0.7
+    label.translatesAutoresizingMaskIntoConstraints = false
+    addSubview(label)
+    NSLayoutConstraint.activate([
+      label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
+      label.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
+      label.topAnchor.constraint(equalTo: topAnchor, constant: 7),
+      label.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -7)
+    ])
+  }
+
+  required init?(coder: NSCoder) { fatalError() }
+
+  override func layoutSubviews() {
+    super.layoutSubviews()
+    if #unavailable(iOS 26) { layer.cornerRadius = min(bounds.width, bounds.height) / 2 }
+  }
+}
+
 @MainActor private final class MovieScreen: UIViewController {
   override var prefersStatusBarHidden: Bool { true }
   override var prefersHomeIndicatorAutoHidden: Bool { true }
@@ -73,7 +113,7 @@ import UIKit
   private let picture = MoviePicture()
   private let controls = MovieControls()
   private let spinner = UIActivityIndicatorView(style: .large)
-  private let feedback = UILabel()
+  private let feedback = MovieFeedback()
   private var screen: MovieScreen?
   private var switching = false
   private var fullScreenChanged: ((Bool) -> Void)?
@@ -126,13 +166,6 @@ import UIKit
     controls.autoresizingMask = [.flexibleWidth, .flexibleHeight]
     controls.frame = picture.bounds
     picture.addSubview(controls)
-    feedback.textAlignment = .center
-    feedback.textColor = .white
-    feedback.font = .monospacedDigitSystemFont(ofSize: 16, weight: .semibold)
-    feedback.backgroundColor = .black.withAlphaComponent(0.76)
-    feedback.layer.cornerRadius = 22
-    feedback.clipsToBounds = true
-    feedback.isHidden = true
     spinner.color = .white
     for child in [spinner, feedback] {
       child.isUserInteractionEnabled = false
@@ -143,10 +176,10 @@ import UIKit
         child.centerYAnchor.constraint(equalTo: picture.centerYAnchor)
       ])
     }
-    NSLayoutConstraint.activate([
-      feedback.heightAnchor.constraint(equalToConstant: 44),
-      feedback.widthAnchor.constraint(greaterThanOrEqualToConstant: 86)
-    ])
+    let maxWidth = feedback.widthAnchor.constraint(lessThanOrEqualTo: picture.widthAnchor, constant: -24)
+    // Prefer shrinking long time labels, but allow the player to start at zero width.
+    maxWidth.priority = UILayoutPriority(999)
+    maxWidth.isActive = true
     controls.backward.addAction(UIAction { [weak self] _ in self?.jump(-1) }, for: .touchUpInside)
     controls.forward.addAction(UIAction { [weak self] _ in self?.jump(1) }, for: .touchUpInside)
     controls.play.addTarget(self, action: #selector(toggle), for: .touchUpInside)
@@ -222,30 +255,32 @@ import UIKit
       pip = AVPictureInPictureController(playerLayer: picture.video)
       pip?.canStartPictureInPictureAutomaticallyFromInline = true
       pip?.publisher(for: \.isPictureInPicturePossible).receive(on: DispatchQueue.main)
-        .sink { [weak self] available in
-          self?.controls.pip.isHidden = !available
-          self?.controls.setNeedsLayout()
+        .sink { [weak self, weak player] available in
+          guard let self, let player, self.player === player else { return }
+          self.controls.pip.isHidden = !available
+          self.controls.setNeedsLayout()
         }.store(in: &subscriptions)
     }
     player.publisher(for: \.currentItem).receive(on: DispatchQueue.main)
-      .sink { [weak self] item in
-        self?.cancelInteraction()
-        self?.loadTracks(item)
-        self?.refreshStatus()
+      .sink { [weak self, weak player] item in
+        guard let self, let player, self.player === player, player.currentItem === item else { return }
+        self.cancelInteraction()
+        self.loadTracks(item)
+        self.refreshStatus()
       }.store(in: &subscriptions)
     player.publisher(for: \.timeControlStatus).combineLatest(player.publisher(for: \.rate))
       .receive(on: DispatchQueue.main)
-      .sink { [weak self] _ in
-        guard let self else { return }
+      .sink { [weak self, weak player] _ in
+        guard let self, let player, self.player === player else { return }
         self.refreshStatus()
         if !self.playing && self.restoreRate == nil { self.setShown(true) }
         else { self.scheduleHide() }
       }.store(in: &subscriptions)
     NotificationCenter.default.publisher(for: UIAccessibility.voiceOverStatusDidChangeNotification)
       .sink { [weak self] _ in self?.setShown(true) }.store(in: &subscriptions)
-    timeToken = player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 4), queue: .main) { [weak self] _ in
+    timeToken = player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 4), queue: .main) { [weak self, weak player] _ in
       MainActor.assumeIsolated {
-        guard let self, self.shown && self.enabled else { return }
+        guard let self, let player, self.player === player, self.shown && self.enabled else { return }
         self.updateTime()
       }
     }
@@ -261,6 +296,10 @@ import UIKit
     subscriptions.removeAll()
     cancelInteraction()
     trackJob?.cancel()
+    trackJob = nil
+    controls.tracks.menu = nil
+    controls.tracks.isHidden = true
+    spinner.stopAnimating()
     if let timeToken { player?.removeTimeObserver(timeToken) }
     timeToken = nil
     clearSession()
@@ -377,8 +416,9 @@ import UIKit
     else { spinner.stopAnimating() }
     if speed != player.defaultRate {
       speed = player.defaultRate
-      controls.speed.setTitle(Self.rateText(speed), for: .normal)
-      controls.speed.accessibilityValue = Self.rateText(speed)
+      let title = Self.rateText(speed)
+      controls.speed.configuration?.title = title
+      controls.speed.accessibilityValue = title
       let rates: [Float] = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2]
       controls.speed.menu = UIMenu(title: tr("播放速度"), children: rates.map { rate in
         UIAction(title: Self.rateText(rate), state: rate == speed ? .on : .off) { [weak self] _ in
@@ -450,7 +490,7 @@ import UIKit
 
   private func toast(_ value: String, sticky: Bool = false) {
     feedbackJob?.cancel()
-    feedback.text = "    " + value + "    "
+    feedback.label.text = value
     feedback.isHidden = false
     guard !sticky else { return }
     feedbackJob = Task { [weak self] in
@@ -503,10 +543,11 @@ import UIKit
     let end = span.bounds.upperBound
     let position = Self.timeText(span.live ? time - end : time)
     let duration = Self.timeText(end)
-    controls.clock.text = position
-    controls.length.text = duration
+    if controls.clock.text != position { controls.clock.text = position }
+    if controls.length.text != duration { controls.length.text = duration }
     controls.showLive(span.live, canReturn: time + 3 < end)
-    controls.timeline.accessibilityValue = span.live ? position : position + " / " + duration
+    let description = span.live ? position : position + " / " + duration
+    if controls.timeline.accessibilityValue != description { controls.timeline.accessibilityValue = description }
     controls.timeline.value = span.fraction(time)
     controls.timeline.buffered = item.loadedTimeRanges.compactMap { raw in
       guard let range = Self.seconds(raw) else { return nil }
@@ -534,7 +575,7 @@ import UIKit
     guard let scrub else { return }
     target = scrub.clamped(time)
     let end = scrub.bounds.upperBound
-    let text = scrub.live ? Self.timeText(time - end) : Self.timeText(time) + "  /  " + Self.timeText(end)
+    let text = scrub.live ? Self.timeText(time - end) : Self.timeText(time) + " / " + Self.timeText(end)
     toast(text, sticky: true)
     updateTime()
   }

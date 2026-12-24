@@ -7,7 +7,21 @@ use url::Url;
 enum Observed {
     Empty,
     One(Url, CancellationToken),
+    // A secondary same-origin playback GET disqualifies automatic replay,
+    // but does not invalidate the first page's visible confirmation window.
+    PlaybackGroup(Url, CancellationToken),
     Ineligible,
+}
+
+// Only the challenged document itself can supply a projection. This is not
+// a cache: one manual continuation owns it, even for concurrent identical URLs.
+#[derive(Default)]
+enum Listing {
+    #[default]
+    Closed,
+    Offered(Option<String>),
+    Confirmed(String),
+    Staged(String),
 }
 
 #[cfg(test)]
@@ -19,6 +33,75 @@ mod tests {
     fn test_sessions(root: &std::path::Path) -> Sessions {
         park_storage::privacy::install(vec![7; 32]).unwrap();
         Sessions::new(root)
+    }
+
+    #[test]
+    fn work_ids_exclude_urls_traversal_and_nested_encodings() {
+        for id in [
+            "123",
+            "DEMO-01",
+            "12abc/demo+name",
+            "abc/%E4%B8%AD%20demo",
+            "%ED%95%9C%EA%B8%80~demo_01",
+            "demo-%E4%B8%AD",
+            &"z".repeat(240),
+        ] {
+            assert!(ReadScope::browser_work_id(id));
+        }
+        for id in [
+            "",
+            "https://example.com",
+            "/test",
+            "a/../b",
+            "a/a%2Fb",
+            "a/%252f",
+            "a/%00",
+            "a/%20",
+            "a/%2E",
+            "a/name?x",
+            "a/#x",
+            "A/name",
+            "1234567890123/name",
+            "%ff",
+            "%41",
+            "%ED%95%9C%2E",
+            "%ED%95%9C%252f",
+            "%ED%95%9C%2Ffoo",
+            "%ED%95%9C%5C",
+            "%ED%95%9C%3Fquery",
+            "%ED%95%9C%23fragment",
+            "%ED%95%9C%0A",
+            "%ED%95%9C%3Apass%40host",
+            "%ED%95%9C%40host",
+            &"z".repeat(241),
+        ] {
+            assert!(!ReadScope::browser_work_id(id));
+        }
+    }
+
+    #[test]
+    fn playback_optional_get_keeps_the_first_challenge_but_never_allows_replay() {
+        let root = tempfile::tempdir().unwrap();
+        let session = test_sessions(root.path())
+            .partition("demo", Purpose::Source)
+            .unwrap();
+        let first = Url::parse("https://example.com/watch?v=1").unwrap();
+        let extra = first.join("/download?v=1").unwrap();
+        let other = Url::parse("https://other.example.com/watch?v=1").unwrap();
+        let trace = ReadScope::observe_single_get();
+        for page in [&first, &extra] {
+            trace
+                .browser_read(page, &Method::GET, false, &session)
+                .unwrap();
+            trace.note_listing_challenge(page, Some("key"));
+        }
+        assert!(trace.offered_partition(&first, "key"));
+        assert!(!trace.offered_partition(&extra, "key"));
+        assert!(trace.replay(&first).is_none());
+        trace
+            .browser_read(&other, &Method::GET, false, &session)
+            .unwrap();
+        assert!(!trace.offered_partition(&first, "key"));
     }
 
     #[test]
@@ -80,6 +163,54 @@ mod tests {
             .unwrap();
         session.clear().unwrap();
         assert!(observed.replay(&page).is_none());
+    }
+
+    #[test]
+    fn verified_listing_is_scoped_to_a_single_manual_ticket_and_session() {
+        let root = tempfile::tempdir().unwrap();
+        let session = test_sessions(root.path())
+            .partition("demo", Purpose::Source)
+            .unwrap();
+        let page = Url::parse("https://example.com/list?sort=week").unwrap();
+        let offer = |scope: ReadScope| {
+            scope
+                .browser_read(&page, &Method::GET, false, &session)
+                .unwrap();
+            scope.note_listing_challenge(&page, None);
+            scope
+        };
+        let trace = offer(ReadScope::observe_home_feed());
+        let retry = trace.feed_retry().unwrap();
+        let refresh = offer(ReadScope::observe_single_get())
+            .replay(&page)
+            .unwrap();
+        for scope in [&trace, &retry, &refresh] {
+            assert!(!scope.stage_verified_listing(&page, "demo".into()));
+        }
+        let other = page.join("?sort=day").unwrap();
+        let wrong = trace.replay(&other).unwrap();
+        assert!(!wrong.stage_verified_listing(&page, "demo".into()));
+        let ticket = trace.replay(&page).unwrap();
+        assert!(ticket.can_stage_verified_listing(&page));
+        assert!(!ticket.can_stage_verified_listing(&other));
+        assert!(!ticket.stage_verified_listing(&other, "demo".into()));
+        assert!(!ticket.stage_verified_listing(&page, " ".into()));
+        assert!(!ticket.stage_verified_listing(&page, "x".repeat(512 * 1024 + 1)));
+        assert!(ticket.stage_verified_listing(&page, "demo".into()));
+        assert!(!ticket.can_stage_verified_listing(&page));
+        assert!(!ticket.stage_verified_listing(&page, "replace".into()));
+        assert!(ticket.take_verified_listing(&other).is_none());
+        assert!(trace
+            .replay(&page)
+            .unwrap()
+            .take_verified_listing(&page)
+            .is_none());
+        assert_eq!(ticket.take_verified_listing(&page).as_deref(), Some("demo"));
+        assert!(!ticket.stage_verified_listing(&page, "reuse".into()));
+        let revoked = offer(ReadScope::observe()).replay(&page).unwrap();
+        assert!(revoked.stage_verified_listing(&page, "demo".into()));
+        session.clear().unwrap();
+        assert!(revoked.take_verified_listing(&page).is_none());
     }
 
     #[test]
@@ -314,6 +445,7 @@ pub struct ReadScope {
     // Only an explicitly read-only query may be resumed. Never retain its raw body.
     query: Mutex<Option<[u8; 32]>>,
     expected_query: Option<[u8; 32]>,
+    listing: Mutex<Listing>,
 }
 
 impl ReadScope {
@@ -325,6 +457,7 @@ impl ReadScope {
             home_feed: false,
             query: Mutex::new(None),
             expected_query: None,
+            listing: Mutex::default(),
         }
     }
 
@@ -375,11 +508,22 @@ impl ReadScope {
         {
             return None;
         }
+        let expected_query = *self.query.lock().ok()?;
+        let listing = if !self.single_get
+            && !self.is_replay()
+            && confirmation == Some(url)
+            && expected_query.is_none()
+        {
+            std::mem::take(&mut *self.listing.lock().ok()?)
+        } else {
+            Listing::Closed
+        };
         Some(Self {
             required: Some((url.clone(), generation.clone())),
             home_feed: confirmation.is_none(),
             single_get: self.single_get,
-            expected_query: *self.query.lock().ok()?,
+            expected_query,
+            listing: Mutex::new(listing),
             ..Self::observe()
         })
     }
@@ -397,6 +541,159 @@ impl ReadScope {
     /// Browser replay cannot inspect individual redirects, so it must reject them.
     pub fn is_replay(&self) -> bool {
         self.required.is_some()
+    }
+
+    pub fn is_manual_replay(&self) -> bool {
+        self.is_replay() && !self.home_feed
+    }
+
+    /// Only a short public identifier may accompany a document callback.
+    /// In particular, reject URLs and structured or signed request data.
+    pub fn browser_work_id(work: &str) -> bool {
+        if let Some((key, slug)) = work.split_once('/') {
+            if !(1..=12).contains(&key.len())
+                || !key
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+                || !(1..=240).contains(&slug.len())
+                || slug.contains(char::is_whitespace)
+            {
+                return false;
+            }
+            return percent_encoding::percent_decode_str(slug)
+                .decode_utf8()
+                .is_ok_and(|text| {
+                    !text.trim().is_empty()
+                        && text
+                            .chars()
+                            .all(|c| c.is_alphanumeric() || matches!(c, '+' | '_' | '-' | ' '))
+                });
+        }
+        if !(1..=240).contains(&work.len()) || !work.is_ascii() {
+            return false;
+        }
+        // Validate the decoded letters, never rewrite the opaque ID. A bare
+        // percent, a second encoding, or any path/URL delimiter fails closed.
+        percent_encoding::percent_decode_str(work)
+            .decode_utf8()
+            .is_ok_and(|text| {
+                (!work.contains('%') || !text.is_ascii())
+                    && text
+                        .chars()
+                        .all(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '~'))
+            })
+    }
+
+    /// Called only for a plain browser GET that actually requested confirmation.
+    /// Unlike the ordinary replay policy, an origin match alone is insufficient.
+    pub fn note_listing_challenge(&self, url: &Url, partition: Option<&str>) {
+        if self.is_replay() || !public_https(url) {
+            return;
+        }
+        if let Ok(state) = self.observed.lock() {
+            if matches!(&*state, Observed::One(first, _) | Observed::PlaybackGroup(first, _) if first == url)
+            {
+                if let Ok(mut slot) = self.listing.lock() {
+                    *slot = Listing::Offered(partition.map(str::to_owned));
+                }
+            }
+        }
+    }
+
+    /// A playback request can identify its own verification window, but
+    /// cannot stage a document or turn a line refresh into another grant.
+    pub fn playback_challenge(&self, url: &Url) -> bool {
+        self.single_get && !self.is_replay()
+            && self.observed.lock().is_ok_and(|state| {
+                matches!(&*state, Observed::One(first, token) | Observed::PlaybackGroup(first, token) if first == url && !token.is_cancelled())
+            })
+            && self.listing.lock().is_ok_and(|slot| matches!(*slot, Listing::Offered(_)))
+    }
+
+    fn listing_matches(&self, url: &Url) -> bool {
+        self.is_manual_replay()
+            && self.required.as_ref().is_some_and(|(page, _)| page == url)
+            && self.active()
+    }
+
+    pub(crate) fn offered_partition(&self, url: &Url, key: &str) -> bool {
+        (self.listing_matches(url) || self.playback_challenge(url))
+            && self
+                .listing
+                .lock()
+                .is_ok_and(|slot| matches!(&*slot, Listing::Offered(Some(id)) if id == key))
+    }
+
+    // Only the matching visible window may authorize its ticket, and only
+    // after the session has accepted the user's verification.
+    pub(crate) fn confirm_partition(&self, url: &Url, key: &str) {
+        if !self.listing_matches(url) {
+            return;
+        }
+        if let Ok(mut slot) = self.listing.lock() {
+            if matches!(&*slot, Listing::Offered(Some(id)) if id == key) {
+                *slot = Listing::Confirmed(key.to_owned());
+            }
+        }
+    }
+
+    pub fn take_verified_partition(&self, url: &Url, key: &str) -> bool {
+        if !self.listing_matches(url) {
+            return false;
+        }
+        let Ok(mut slot) = self.listing.lock() else {
+            return false;
+        };
+        if !matches!(&*slot, Listing::Confirmed(id) if id == key) {
+            return false;
+        }
+        *slot = Listing::Closed;
+        true
+    }
+
+    pub fn has_verified_read(&self, url: &Url, key: &str) -> bool {
+        self.listing_matches(url)
+            && self.listing.lock().is_ok_and(|slot| match &*slot {
+                Listing::Confirmed(id) => id == key,
+                Listing::Staged(_) => true,
+                _ => false,
+            })
+    }
+
+    pub fn can_stage_verified_listing(&self, url: &Url) -> bool {
+        self.listing_matches(url)
+            && self
+                .listing
+                .lock()
+                .is_ok_and(|slot| matches!(*slot, Listing::Offered(_) | Listing::Confirmed(_)))
+    }
+
+    pub fn stage_verified_listing(&self, url: &Url, html: String) -> bool {
+        if html.len() > 512 * 1024 || html.trim().is_empty() || !self.listing_matches(url) {
+            return false;
+        }
+        let Ok(mut slot) = self.listing.lock() else {
+            return false;
+        };
+        if !matches!(*slot, Listing::Offered(_) | Listing::Confirmed(_)) {
+            return false;
+        }
+        *slot = Listing::Staged(html);
+        true
+    }
+
+    pub fn take_verified_listing(&self, url: &Url) -> Option<String> {
+        if !self.listing_matches(url) {
+            return None;
+        }
+        let mut slot = self.listing.lock().ok()?;
+        if !matches!(*slot, Listing::Staged(_)) {
+            return None;
+        }
+        let Listing::Staged(html) = std::mem::take(&mut *slot) else {
+            return None;
+        };
+        Some(html)
     }
 
     pub fn browser_read(
@@ -497,13 +794,18 @@ impl ReadScope {
         let mut state = self.observed.lock().map_err(|_| Error::Blocked)?;
         match &*state {
             Observed::Empty => *state = Observed::One(url.clone(), generation.clone()),
-            Observed::One(previous, token)
-                if self.single_get || previous.origin() != url.origin() || token.is_cancelled() =>
+            Observed::One(previous, token) | Observed::PlaybackGroup(previous, token)
+                if previous.origin() != url.origin()
+                    || token.is_cancelled()
+                    || (self.single_get && self.is_replay()) =>
             {
                 *state = Observed::Ineligible;
                 if self.is_replay() {
                     return Err(Error::Blocked);
                 }
+            }
+            Observed::One(previous, token) if self.single_get => {
+                *state = Observed::PlaybackGroup(previous.clone(), token.clone());
             }
             _ => {}
         }

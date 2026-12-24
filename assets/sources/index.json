@@ -36,7 +36,7 @@
     {
       "key": "hentaiasmr",
       "name": "Hentai ASMR",
-      "version": "0.0.5",
+      "version": "0.0.6",
       "minAppVersion": "0.13.6",
       "type": "voice",
       "category": "asmr",
@@ -176,7 +176,7 @@
     {
       "key": "nudecosplay",
       "name": "NudeCosplay",
-      "version": "0.0.7",
+      "version": "0.0.8",
       "type": "comic",
       "category": "gallery",
       "file": "nudecosplay.js",
@@ -346,7 +346,7 @@
     {
       "key": "supjav",
       "name": "SupJav",
-      "version": "0.0.15",
+      "version": "0.0.16",
       "type": "video",
       "category": "jav",
       "file": "supjav.js",
@@ -576,7 +576,7 @@
     {
       "key": "koreanbj_recording",
       "name": "KoreanBJ.club 录播",
-      "version": "0.0.9",
+      "version": "0.0.10",
       "type": "video",
       "category": "recording",
       "file": "koreanbj_recording.js",

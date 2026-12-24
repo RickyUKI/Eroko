@@ -167,8 +167,102 @@ private enum DiscoveryRow: Identifiable {
     }
 }
 
+/// Directory reads are owned by SwiftUI tasks. A delayed refresh must never undo
+/// a more recent sort, visibility change, or user selection.
+@MainActor @Observable private final class DiscoveryDirectory {
+    let selection = DiscoverySelection()
+    private(set) var catalog: DiscoveryIndex?
+    private(set) var order: [String] = []
+    private(set) var hidden = Set<String>()
+    private(set) var reload = 0
+    private(set) var previews = 0
+    private var loadError: String?
+    private var saveError: String?
+    var problem: String? { saveError ?? loadError }
+
+    @ObservationIgnored private var sites: [InstalledSite] = []
+    @ObservationIgnored private var generation = 0
+    @ObservationIgnored private var visibilityVersion = 0
+    @ObservationIgnored private var saving = false
+
+    func refresh(previews refreshPreviews: Bool = true) {
+        generation &+= 1
+        saveError = nil
+        if refreshPreviews { previews &+= 1 }
+        reload &+= 1
+    }
+
+    func reorder(_ displayOrder: SiteDisplayOrder) {
+        guard catalog != nil else { return }
+        catalog = DiscoveryIndex(ordered: displayOrder.ordered(sites))
+    }
+
+    func load(_ session: ProgressSession, library: SourceLibrary, incognito: Bool,
+              displayOrder: SiteDisplayOrder, pull: Bool = false) async {
+        guard !Task.isCancelled else { return }
+        if pull { previews &+= 1 }
+        generation &+= 1
+        let request = generation, visibility = visibilityVersion
+        let capturedRevision = selection.revision
+        do {
+            let settings = try await session.privacySettings()
+            try Task.checkCancellation()
+            guard request == generation else { return }
+            let scope = DiscoveryScope(dimension: settings.homeDimension ?? "all", media: settings.homeMedia ?? "all")
+            selection.restore(domains: settings.homeExpandedDomains ?? [], scope: scope, revision: capturedRevision)
+            order = settings.domainOrder ?? []
+            if visibility == visibilityVersion { hidden = Set(settings.homeHiddenSources ?? []) }
+            if sites.isEmpty, !incognito, let cached = await session.cachedSiteDirectory(library) {
+                try Task.checkCancellation()
+                guard request == generation else { return }
+                sites = cached
+                catalog = DiscoveryIndex(ordered: displayOrder.ordered(cached))
+            }
+            let values = try await session.installedSites(library, rememberDirectory: !incognito)
+            try Task.checkCancellation()
+            guard request == generation else { return }
+            if sites != values || catalog == nil {
+                sites = values
+                catalog = DiscoveryIndex(ordered: displayOrder.ordered(values))
+            }
+            loadError = nil
+        } catch {
+            if !Task.isCancelled && request == generation { loadError = "站点加载失败，请重试" }
+        }
+    }
+
+    func setVisible(_ site: String, visible: Bool, session: ProgressSession) {
+        update {
+            let values = try await session.setHomeSite(site, visible: visible)
+            self.visibilityVersion &+= 1
+            self.hidden = Set(values)
+        }
+    }
+
+    func feature(_ key: String, before anchor: String, session: ProgressSession,
+                 library: SourceLibrary, displayOrder: SiteDisplayOrder) {
+        guard key != anchor else { return }
+        update {
+            try await session.moveSite(library, key: key, anchor: anchor, after: false)
+            displayOrder.clear()
+            NotificationCenter.default.post(name: .parkSiteOrderChanged, object: nil)
+        }
+    }
+
+    // Complete accepted writes even when a navigation transition hides the list.
+    private func update(_ change: @escaping @MainActor () async throws -> Void) {
+        guard !saving else { return }
+        saving = true
+        Task {
+            defer { saving = false }
+            do { try await change(); saveError = nil }
+            catch { if !Task.isCancelled { saveError = "保存失败，请重试" } }
+        }
+    }
+}
+
 @MainActor struct HomeSiteGroups<Shortcuts: View>: View {
-    @EnvironmentObject private var displayOrder: SiteDisplayOrder
+    @Environment(SiteDisplayOrder.self) private var displayOrder
     @Environment(\.dataSavingMode) private var savingMode
     @Environment(\.sizeCategory) private var textSize
     @Environment(\.colorScheme) private var scheme
@@ -186,25 +280,18 @@ private enum DiscoveryRow: Identifiable {
     let preview: (InstalledSite, SiteWork) -> Void
     @ViewBuilder let shortcuts: () -> Shortcuts
 
-    @State private var selection = DiscoverySelection()
-    @StateObject private var translation = TranslationPage()
-    @State private var catalog: DiscoveryIndex?
-    @State private var sites: [InstalledSite] = []
-    @State private var order: [String] = []
-    @State private var hidden = Set<String>()
-    @State private var problem: String?
-    @State private var reload = 0
-    @State private var previews = 0
-    @State private var saving = false
+    @State private var directory = DiscoveryDirectory()
+    @State private var translation = TranslationPage()
+    private var selection: DiscoverySelection { directory.selection }
     @State private var optionsSite: InstalledSite?
     @State private var position: String?
     @State private var visibility = 0
 
     private var rows: [DiscoveryRow] {
-        guard let catalog else { return [] }
+        guard let catalog = directory.catalog else { return [] }
         var rows: [DiscoveryRow] = []
         let active = Set(interests)
-        let ids = discoveryDomains(order: order, dimension: selection.scope.dimension, media: selection.scope.media)
+        let ids = discoveryDomains(order: directory.order, dimension: selection.scope.dimension, media: selection.scope.media)
         for id in ids where active.isEmpty || active.contains(id) {
             guard let group = catalog.byID[id] else { continue }
             rows.append(.heading(group))
@@ -216,13 +303,13 @@ private enum DiscoveryRow: Identifiable {
 
     var body: some View {
         GeometryReader { size in
-            let visible = rows
+            let visible = rows, catalog = directory.catalog, problem = directory.problem
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
                     shortcuts()
                     filters.padding(.horizontal, ParkGap.page).padding(.vertical, 10)
                     if !incognito && catalog != nil {
-                        DiscoverySourceUpdates(session: session, library: library, revision: reload, tr: tr)
+                        DiscoverySourceUpdates(session: session, library: library, revision: directory.reload, tr: tr)
                     }
                     if !savingMode.showsHomeFeeds {
                         Text(tr(savingMode.searchOnlySources ?
@@ -233,7 +320,7 @@ private enum DiscoveryRow: Identifiable {
                             .padding(.horizontal, ParkGap.page).padding(.bottom, 12)
                     }
                     if let problem {
-                        Button { refresh() } label: {
+                        Button { directory.refresh() } label: {
                             Label(tr(problem), systemImage: "arrow.clockwise").frame(minHeight: 44)
                         }.parkSecondary().padding(.horizontal, ParkGap.page)
                     }
@@ -252,20 +339,25 @@ private enum DiscoveryRow: Identifiable {
                         }
                     }
                 }.parkTargets().padding(.bottom, 26)
-            }.parkPosition($position).parkScroll().refreshable { refresh() }
+            }.parkPosition($position).parkScroll().refreshable {
+                await directory.load(session, library: library, incognito: incognito, displayOrder: displayOrder, pull: true)
+            }
         }
-        .onChange(of: revision) { refresh() }
-        .onChange(of: displayOrder.elapsed) { catalog = DiscoveryIndex(ordered: displayOrder.ordered(sites)) }
-        .onChange(of: displayOrder.measured) { catalog = DiscoveryIndex(ordered: displayOrder.ordered(sites)) }
-        .onReceive(NotificationCenter.default.publisher(for: .parkSiteOrderChanged)) { _ in reload &+= 1 }
+        .onChange(of: revision) { directory.refresh() }
+        .onChange(of: displayOrder.revision) { directory.reorder(displayOrder) }
+        .onReceive(NotificationCenter.default.publisher(for: .parkSiteOrderChanged)) { _ in
+            directory.refresh(previews: false)
+        }
         .onReceive(NotificationCenter.default.publisher(for: .parkHomeSiteVisibilityChanged)) { event in
             if let site = event.object as? String { HomePreviewCache.clear(site: site) }
             else if let keys = event.object as? [String] { keys.forEach { HomePreviewCache.clear(site: $0) } }
             else { HomePreviewCache.clearAll() }
             visibility &+= 1
-            refresh()
+            directory.refresh()
         }
-        .task(id: reload) { await load(generation: reload) }
+        .task(id: directory.reload) {
+            await directory.load(session, library: library, incognito: incognito, displayOrder: displayOrder)
+        }
         .sheet(item: $optionsSite) { site in
             SiteSettingsPage(session: session, library: library, site: site, locale: locale, tr: tr,
                              signedIn: { optionsSite = nil })
@@ -273,9 +365,12 @@ private enum DiscoveryRow: Identifiable {
     }
 
     @ViewBuilder private var filters: some View {
-        if textSize.isAccessibilityCategory {
-            ScrollView(.horizontal, showsIndicators: false) { filterControls }
-        } else { filterControls }
+        ParkGlassGroup {
+            ViewThatFits(in: .horizontal) {
+                filterControls
+                ScrollView(.horizontal, showsIndicators: false) { filterControls.fixedSize() }
+            }
+        }
     }
 
     private var filterControls: some View {
@@ -286,7 +381,7 @@ private enum DiscoveryRow: Identifiable {
                       labels: [("all", "全部"), ("image", "图片"), ("video", "视频"), ("voice", "音频"), ("other", "其他")])
             Spacer(minLength: 0)
             TranslationControls(page: translation, tr: tr, compact: true).parkRoundButton()
-            Button(action: refresh) { ParkControlIcon(symbol: "arrow.clockwise") }
+            Button { directory.refresh() } label: { ParkControlIcon(symbol: "arrow.clockwise") }
                 .parkRoundButton().accessibilityLabel(Text(tr("刷新")))
         }
     }
@@ -304,10 +399,9 @@ private enum DiscoveryRow: Identifiable {
             HStack(spacing: 5) {
                 Text(tr(name)).font(.subheadline.weight(.semibold)).lineLimit(2).minimumScaleFactor(0.82)
                 Image(systemName: "chevron.down").font(.caption2.bold())
-            }.padding(.horizontal, 12).frame(minHeight: 44)
+            }.padding(.horizontal, 12)
                 .foregroundStyle(active == "all" ? Color.primary : NextTheme.tint(scheme))
-                .background(active == "all" ? NextTheme.surface(scheme) : NextTheme.accent.opacity(0.12), in: Capsule())
-                .contentShape(Capsule())
+                .parkFilterPill(active: active != "all")
         }.buttonStyle(.plain).accessibilityLabel(tr(title)).accessibilityValue(tr(name))
     }
 
@@ -364,12 +458,8 @@ private enum DiscoveryRow: Identifiable {
                 Menu(tr("选择展示站点")) {
                     ForEach(group.sources) { site in
                         Button {
-                            guard first.key != site.key else { return }
-                            update {
-                                try await session.moveSite(library, key: site.key, anchor: first.key, after: false)
-                                displayOrder.clear()
-                                NotificationCenter.default.post(name: .parkSiteOrderChanged, object: nil)
-                            }
+                            directory.feature(site.key, before: first.key, session: session,
+                                              library: library, displayOrder: displayOrder)
                         } label: {
                             if site.key == first.key { Label(site.name ?? site.key, systemImage: "checkmark") }
                             else { Text(site.name ?? site.key) }
@@ -383,7 +473,7 @@ private enum DiscoveryRow: Identifiable {
     }
 
     private func shelf(_ site: InstalledSite, width: CGFloat) -> some View {
-        let hasPreview = savingMode.showsHomeFeeds && site.entryFeed != nil && !hidden.contains(site.key)
+        let hasPreview = savingMode.showsHomeFeeds && site.entryFeed != nil && !directory.hidden.contains(site.key)
         return VStack(alignment: .leading, spacing: 8) {
             Button { open(site) } label: {
                 HStack(spacing: 9) {
@@ -399,59 +489,16 @@ private enum DiscoveryRow: Identifiable {
             }.buttonStyle(.plain).accessibilityIdentifier("home-site-" + site.key)
                 .contextMenu {
                     Button { optionsSite = site } label: { Label(tr("站点设置"), systemImage: "gearshape") }
-                    Toggle(tr("显示该站点的作品并自动加载"), isOn: Binding(get: { !hidden.contains(site.key) }, set: { value in
-                        update { hidden = Set(try await session.setHomeSite(site.key, visible: value)) }
+                    Toggle(tr("显示该站点的作品并自动加载"), isOn: Binding(get: { !directory.hidden.contains(site.key) }, set: { value in
+                        directory.setVisible(site.key, visible: value, session: session)
                     }))
                 }.padding(.horizontal, ParkGap.page)
             if hasPreview {
                 HomeFeedPreview(session: session, library: library, site: site, locale: locale,
                                 incognito: incognito, tr: tr, translation: translation,
-                                revision: previews, visibility: visibility, viewport: width, open: { open(site) }, preview: { preview(site, $0) })
+                                revision: directory.previews, visibility: visibility, viewport: width, open: { open(site) }, preview: { preview(site, $0) })
             }
         }.padding(.bottom, hasPreview ? 14 : 4)
-    }
-
-    private func load(generation: Int) async {
-        let capturedRevision = selection.revision
-        do {
-            let settings = try await session.privacySettings()
-            try Task.checkCancellation()
-            guard generation == reload else { return }
-            let scope = DiscoveryScope(dimension: settings.homeDimension ?? "all", media: settings.homeMedia ?? "all")
-            selection.restore(domains: settings.homeExpandedDomains ?? [], scope: scope, revision: capturedRevision)
-            order = settings.domainOrder ?? []
-            hidden = Set(settings.homeHiddenSources ?? [])
-            if sites.isEmpty, !incognito, let cached = await session.cachedSiteDirectory(library) {
-                try Task.checkCancellation()
-                guard generation == reload else { return }
-                sites = cached
-                catalog = DiscoveryIndex(ordered: displayOrder.ordered(cached))
-            }
-            let values = try await session.installedSites(library, rememberDirectory: !incognito)
-            try Task.checkCancellation()
-            guard generation == reload else { return }
-            if sites != values || catalog == nil {
-                sites = values
-                catalog = DiscoveryIndex(ordered: displayOrder.ordered(values))
-            }
-            problem = nil
-        } catch {
-            if !Task.isCancelled && generation == reload { problem = "站点加载失败，请重试" }
-        }
-    }
-
-    private func refresh() {
-        previews &+= 1
-        reload &+= 1
-    }
-
-    private func update(_ change: @escaping @MainActor () async throws -> Void) {
-        guard !saving else { return }
-        saving = true
-        Task {
-            defer { saving = false }
-            do { try await change(); problem = nil } catch { problem = "保存失败，请重试" }
-        }
     }
 }
 
@@ -607,10 +654,11 @@ private actor PreviewReads {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.privacyObscured) private var obscured
     @Environment(\.scenePhase) private var phase
-    @StateObject private var prompt = SitePrompt()
+    @State private var prompt = SitePrompt()
     @State private var window = DiscoveryWindow()
     @State private var selected: SiteWork?
-    @State private var loading = false
+    @State private var activeRead: UUID?
+    private var loading: Bool { activeRead != nil }
     @State private var problem: String?
     @State private var more = false
     @State private var challenge: (key: Request, read: ManualRead)?
@@ -782,13 +830,14 @@ private actor PreviewReads {
         let append = more && window.hasNext && delivered?.revision == current.revision &&
                      delivered?.source == current.source && delivered?.incognito == current.incognito
         let first = source != current.source || delivered?.incognito != current.incognito
-        loading = true
+        let token = UUID()
+        activeRead = token
         problem = nil
         if first { window = DiscoveryWindow(); source = current.source }
         defer {
-            if !Task.isCancelled, key == current {
-                loading = false
-                more = false
+            if activeRead == token {
+                activeRead = nil
+                if !Task.isCancelled, key == current { more = false }
             }
         }
         do {
@@ -831,7 +880,7 @@ private actor PreviewReads {
             delivered = current
             if !append && !incognito && site.detail {
                 if window.works.isEmpty { HomePreviewCache.clear(site: site.key) }
-                else { HomePreviewCache.save(works: window.works, site: site.key, identity: current.source) }
+                else { await HomePreviewCache.save(works: window.works, site: site.key, identity: current.source) }
             }
         } catch {
             guard !Task.isCancelled, key == current else { return }
@@ -867,19 +916,25 @@ extension HomePreviewCacheRecord: Encodable where Item: Encodable {}
 extension HomePreviewCacheRecord: Decodable where Item: Decodable {}
 
 enum HomePreviewCache {
+    // An older encoder cannot reintroduce a cleared or replaced shelf.
+    @MainActor private static var writes: [String: UUID] = [:]
     private static let prefix = "eroko.home-preview."
 
     private static func key(_ site: String) -> String {
         prefix + site.addingPercentEncoding(withAllowedCharacters: .alphanumerics)!
     }
 
-    static func clearAll() {
+    @MainActor static func clearAll() {
+        writes.removeAll()
         for key in UserDefaults.standard.dictionaryRepresentation().keys where key.hasPrefix(prefix) {
             UserDefaults.standard.removeObject(forKey: key)
         }
     }
 
-    static func clear(site: String) { UserDefaults.standard.removeObject(forKey: key(site)) }
+    @MainActor static func clear(site: String) {
+        writes[site] = nil
+        UserDefaults.standard.removeObject(forKey: key(site))
+    }
 
     static func load(site: String, identity: String) async -> [SiteWork]? {
         guard let data = UserDefaults.standard.data(forKey: key(site)),
@@ -892,14 +947,29 @@ enum HomePreviewCache {
         return Array(record.items.prefix(40))
     }
 
-    static func save(works: [SiteWork], site: String, identity: String) {
-        let items = works.prefix(40).map {
-            HomePreviewCacheEntry(id: $0.id, title: $0.title, cover: $0.cover,
-                coverAspect: $0.coverAspect, coverBlurred: $0.coverBlurred, mediaKind: $0.mediaKind, badge: $0.badge,
-                badgeColor: $0.badgeColor, uploaded: $0.uploaded)
+    @MainActor static func save(works: [SiteWork], site: String, identity: String) async {
+        guard !Task.isCancelled else { return }
+        let token = UUID()
+        writes[site] = token
+        let snapshot = await Encoder.shared.encode(works, identity: identity)
+        guard writes[site] == token else { return }
+        writes[site] = nil
+        guard !Task.isCancelled, let snapshot else { return }
+        guard snapshot.count <= 512 * 1024 else { clear(site: site); return }
+        UserDefaults.standard.set(snapshot, forKey: key(site))
+    }
+
+    private actor Encoder {
+        static let shared = Encoder()
+
+        func encode(_ works: [SiteWork], identity: String) -> Data? {
+            guard !Task.isCancelled else { return nil }
+            let items = works.prefix(40).map {
+                HomePreviewCacheEntry(id: $0.id, title: $0.title, cover: $0.cover,
+                    coverAspect: $0.coverAspect, coverBlurred: $0.coverBlurred, mediaKind: $0.mediaKind,
+                    badge: $0.badge, badgeColor: $0.badgeColor, uploaded: $0.uploaded)
+            }
+            return try? JSONEncoder().encode(HomePreviewCacheRecord(savedAt: Date(), identity: identity, items: items))
         }
-        guard let data = try? JSONEncoder().encode(HomePreviewCacheRecord(savedAt: Date(), identity: identity, items: items)) else { return }
-        guard data.count <= 512 * 1024 else { clear(site: site); return }
-        UserDefaults.standard.set(data, forKey: key(site))
     }
 }

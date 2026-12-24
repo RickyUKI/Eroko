@@ -76,12 +76,12 @@ enum LibraryDestination {
 
 @MainActor struct LibraryWindow: View {
     @ObservedObject var access: LibraryAccess
-    @EnvironmentObject private var downloads: DownloadQueue
+    @Environment(DownloadQueue.self) private var downloads
     @State private var model = LibraryModel()
-    @StateObject private var shelf = ShelfOptions()
-    @StateObject private var downloadSelection = DownloadSelection()
+    @State private var shelf = ShelfOptions()
+    @State private var downloadSelection = DownloadSelection()
     @State private var siteRevision = 0
-    @StateObject private var siteDisplayOrder = SiteDisplayOrder()
+    @State private var siteDisplayOrder = SiteDisplayOrder()
     @Binding var group: Int
     @State private var retry = 0
     @Binding var destination: LibraryDestination?
@@ -124,7 +124,7 @@ enum LibraryDestination {
                 navigation(wide: rail)
             }.nextCanvas()
         }
-        .environmentObject(siteDisplayOrder)
+        .environment(siteDisplayOrder)
         #if os(macOS)
         .sheet(item: $presentedHistory, onDismiss: clearHistoryReader) { history($0) }
         #endif
@@ -297,9 +297,7 @@ enum LibraryDestination {
                     // Keep the settings control independent of glass transitions on other tabs.
                     Button { destination = .settings } label: {
                         ParkControlIcon(symbol: "gearshape")
-                            .background(NextTheme.paper(scheme), in: Circle())
-                            .overlay(Circle().strokeBorder(.primary.opacity(0.10), lineWidth: 1))
-                    }.buttonStyle(.plain)
+                    }.parkRoundButton()
                         .transaction { $0.animation = nil; $0.disablesAnimations = true }
                         .accessibilityLabel(access.tr("应用设置"))
                         .accessibilityIdentifier("dashboard-settings")

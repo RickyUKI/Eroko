@@ -29,11 +29,12 @@
       ru: {'中文配音与汉化同人音声，支持多轨字幕': 'Китайские и переведённые додзин-аудио с субтитрами для дорожек', '乙女向': 'Отомэ', '时长最长': 'Самые длинные', '浏览': 'Обзор', '播放量': 'Просмотры', '随机': 'Случайно'},
       ar: {'中文配音与汉化同人音声，支持多轨字幕': 'أعمال صوتية صينية ومترجمة مع ترجمة للمقاطع المتعددة', '乙女向': 'أوتومي', '时长最长': 'الأطول', '浏览': 'تصفح', '播放量': 'المشاهدات', '随机': 'عشوائي'},
     },
-    key: 'hentaiasmr', name: 'Hentai ASMR', version: '0.0.5', minAppVersion: '0.13.6',
+    key: 'hentaiasmr', name: 'Hentai ASMR', version: '0.0.6', minAppVersion: '0.13.6',
     type: 'voice', category: 'asmr', color: '#765A80',
     description: '中文配音与汉化同人音声，支持多轨字幕',
     homepage: BASE, domains: ['hentaiasmr.moe'], network: {mode: 'auto', vpnHint: true},
     media: {mode: 'native', scope: 'session', origin: BASE},
+    imageNetwork: {mode: 'browser', origin: BASE, domains: ['hentaiasmr.moe']},
     imageHeaders: {Referer: BASE + '/'},
     defaultFeed: 'browse', feeds: [{key: 'browse', label: '浏览', options}],
     searchFilters: options.map(option => option.key === 'category' ? {...option, default: 'all'} : option),
@@ -58,13 +59,21 @@
       if (!extensions.includes(extension)) throw Park.error('UNSUPPORTED', '媒体格式不支持');
       return {url: url.href, extension, identity: url.hostname + url.pathname};
     },
-    cover(raw) {
-      try {
-        const url = new URL(raw, BASE);
-        if (url.protocol === 'https:' && !url.username && !url.password && !url.port && !url.hash &&
-            (url.hostname === 'hentaiasmr.moe' || url.hostname.endsWith('.hentaiasmr.moe') || url.hostname === 'blogger.googleusercontent.com')) return url.href;
-      } catch (_) {}
+    cover(...candidates) {
+      // Resolving an empty value against BASE would turn a missing thumbnail into the home page.
+      for (const raw of candidates) {
+        if (typeof raw !== 'string' || !raw.trim()) continue;
+        try {
+          const url = new URL(raw.trim(), BASE);
+          if (url.pathname === '/' || /(?:\.html?|\/(?:blank|placeholder|spacer|transparent|loading|pixel)\.(?:png|gif|webp|jpe?g))$/i.test(url.pathname)) continue;
+          if (url.protocol === 'https:' && !url.username && !url.password && !url.port && !url.hash &&
+              (url.hostname === 'hentaiasmr.moe' || url.hostname.endsWith('.hentaiasmr.moe') || url.hostname === 'blogger.googleusercontent.com')) return url.href;
+        } catch (_) {}
+      }
       return '';
+    },
+    thumbnail(image) {
+      return this.cover(...['data-src', 'data-lazy-src', 'data-original', 'src'].map(key => image?.getAttribute(key)));
     },
     async page(path, params = {}) {
       const response = await this.http.get(BASE + path, {params});
@@ -102,7 +111,7 @@
         seen.add(id);
         const code = /\bRJ[0-9]{5,12}\b/i.exec(title)?.[0] || (/^rj[0-9]{5,12}$/i.test(id) ? id : '');
         const image = card.querySelector('img');
-        items.push({id, title, cover: this.cover(image?.getAttribute('data-src') || image?.getAttribute('src') || ''),
+        items.push({id, title, cover: this.thumbnail(image),
           coverAspect: 1, mediaKind: 'voice', ...(code ? {workCode: code.toUpperCase()} : {}),
           duration: Park.html.text(card.querySelector('.duration')),
           ...(category === 'chinese' ? {voiceLanguageStatus: 'chineseSpoken'} : {}),
@@ -149,7 +158,13 @@
         if (path === '/category/chinese' || path === '/category/chinese/') language = 'chineseSpoken';
         if (path === '/category/中文字幕' || path === '/category/中文字幕/') language = 'chineseSubtitled';
       }
-      const cover = this.cover(doc.querySelector('meta[property="og:image"]')?.getAttribute('content') || preview?.cover || '');
+      const cover = this.cover(
+        doc.querySelector('meta[property="og:image:secure_url"]')?.getAttribute('content'),
+        doc.querySelector('meta[property="og:image"]')?.getAttribute('content'),
+        doc.querySelector('meta[name="twitter:image"], meta[property="twitter:image"]')?.getAttribute('content'),
+        preview?.id === id ? preview.cover : '',
+        this.thumbnail(doc.querySelector('article .post-thumbnail img, article img.wp-post-image'))
+      );
       const description = doc.querySelector('meta[name="description"]')?.getAttribute('content') || '';
       const parsed = [];
       const blocks = [...html.matchAll(/playlist\.push\(\s*\{([\s\S]*?)\}\s*\);/g)].map(match => match[1]);

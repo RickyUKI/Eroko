@@ -21,7 +21,7 @@ import UIKit
   let work: LibraryWork
   let tr: (String) -> String
   let back: () -> Void
-  @EnvironmentObject private var queue: DownloadQueue
+  @Environment(DownloadQueue.self) private var queue
   @Environment(\.openURL) private var openURL
   @State private var list: GameResourceList?
   @State private var attempt = 0
@@ -250,7 +250,7 @@ import UIKit
   var status: Int32?
   var showEmpty = false
   let tr: (String) -> String
-  @EnvironmentObject private var queue: DownloadQueue
+  @Environment(DownloadQueue.self) private var queue
   @Environment(\.scenePhase) private var phase
   @State private var records: [GameDownloadRecord]?
   @State private var failed = false
@@ -290,7 +290,7 @@ import UIKit
   let session: ProgressSession
   let row: GameDownloadRecord
   let tr: (String) -> String
-  @EnvironmentObject private var queue: DownloadQueue
+  @Environment(DownloadQueue.self) private var queue
   @State private var busy=false
   @State private var failed=false
   @State private var copied=false

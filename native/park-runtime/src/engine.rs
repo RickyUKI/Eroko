@@ -3,6 +3,7 @@ use rquickjs::{Context, Ctx, Function, Persistent, Promise, Runtime};
 use serde_json::{json, Value};
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio_util::sync::CancellationToken;
 
@@ -34,10 +35,19 @@ pub enum Error {
     Storage,
 }
 
+// Metadata authorized by the installed catalog and the actual Rust invocation.
+// None of these fields are populated from the plugin's network request.
+pub(crate) struct BrowserRead {
+    pub site: url::Url,
+    pub work: Mutex<Option<(&'static str, String)>>,
+}
+
 #[derive(Clone)]
 pub struct Invocation {
     pub(crate) cancelled: CancellationToken,
     pub(crate) read_scope: Option<std::sync::Arc<park_net::ReadScope>>,
+    pub(crate) installed_digest: Option<Arc<str>>,
+    pub(crate) browser_read: Option<Arc<BrowserRead>>,
     deadline: Instant,
 }
 impl Invocation {
@@ -45,6 +55,8 @@ impl Invocation {
         Self {
             cancelled: parent.child_token(),
             read_scope: None,
+            installed_digest: None,
+            browser_read: None,
             deadline: Instant::now() + timeout,
         }
     }
@@ -52,6 +64,8 @@ impl Invocation {
         Self {
             cancelled: CancellationToken::new(),
             read_scope: None,
+            installed_digest: None,
+            browser_read: None,
             deadline: Instant::now() + timeout,
         }
     }
@@ -157,6 +171,57 @@ pub struct SourceRuntime {
 }
 
 impl SourceRuntime {
+    fn browser_read(
+        &self,
+        method: &str,
+        args: &[Value],
+        call: &Invocation,
+    ) -> Option<Arc<BrowserRead>> {
+        let scope = call.read_scope.as_ref()?;
+        if call.installed_digest.is_none()
+            || (scope.is_replay() && (!scope.is_manual_replay() || scope.is_single_get()))
+            || !matches!(method, "feed" | "search" | "detail" | "videos")
+            || scope.is_single_get() != (method == "videos")
+        {
+            return None;
+        }
+        let network = &self.manifest["network"];
+        let declared = match &network["origin"] {
+            Value::String(raw) => {
+                let origin = url::Url::parse(raw).ok()?;
+                if origin.path() != "/" || origin.query().is_some() {
+                    return None;
+                }
+                origin
+            }
+            Value::Null if matches!(network["mode"].as_str(), None | Some("browser" | "auto")) => {
+                url::Url::parse(self.manifest["homepage"].as_str()?).ok()?
+            }
+            _ => return None,
+        };
+        if !park_net::public_https(&declared) {
+            return None;
+        }
+        let work = if matches!(method, "videos" | "detail") {
+            let id = args.first()?.as_str()?;
+            if !park_net::ReadScope::browser_work_id(id) {
+                return None;
+            }
+            let field = if method == "videos" {
+                "playbackWork"
+            } else {
+                "detailWork"
+            };
+            Some((field, id.to_owned()))
+        } else {
+            None
+        };
+        Some(Arc::new(BrowserRead {
+            site: declared,
+            work: Mutex::new(work),
+        }))
+    }
+
     pub fn inspect(
         key: &str,
         script: &str,
@@ -322,12 +387,14 @@ impl SourceRuntime {
         &mut self,
         method: &str,
         args: &[Value],
-        call: Invocation,
+        mut call: Invocation,
     ) -> Result<Value, Error> {
         call.check()?;
         if !self.reusable {
             return Err(Error::Cancelled);
         }
+        // A prerequisite account.status on the same budget gets no document grant.
+        call.browser_read = self.browser_read(method, args, &call);
         *self.active.borrow_mut() = call.clone();
         let result = self.context.with(|ctx| -> rquickjs::Result<String> {
             let invoke: Function =

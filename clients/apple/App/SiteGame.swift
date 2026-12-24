@@ -10,7 +10,7 @@ import SwiftUI
   let back: () -> Void
   @Environment(\.privacyObscured) private var obscured
   @Environment(\.scenePhase) private var phase
-  @StateObject private var controls = GamePageControls()
+  @State private var controls = GamePageControls()
   @State private var target: OnlineGame?
   @State private var problem: String?
   @State private var retry = 0

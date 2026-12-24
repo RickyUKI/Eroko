@@ -515,6 +515,44 @@ test('SupJav opens weekly popular without a duplicate recent tab and keeps searc
   ]);
 });
 
+test('SupJav can open the first verified work and select its requested part from the separate player response', async () => {
+  const {def, call} = await loadSource('supjav.js');
+  const work = '123', url = 'https://supjav.com/zh/123.html';
+  const first = 'A'.repeat(32), second = 'B'.repeat(32);
+  const replies = [
+    '<div class="archive-title"><h1>Demo &amp; Recording</h1></div>' +
+      '<div class="cd-server"></div>'.repeat(2),
+    '<div class="cd-server"><a class="btn-server" data-link="' + first + '">EVS</a></div>' +
+      '<div class="cd-server"><a class="btn-server" data-link="' + second + '">VAS</a></div>'
+  ];
+  def.http.get = async address => {
+    assert.equal(address, url);
+    assert.ok(replies.length);
+    return {ok: true, body: replies.shift()};
+  };
+  const result = await call('detail', work, {id: work, cover: '/cover.jpg'});
+  assert.equal(result.title, 'Demo & Recording');
+  assert.equal(result.cover, 'https://supjav.com/cover.jpg');
+  assert.deepEqual(result.chapters.map(c => c.id), ['1', '2']);
+  // Keep the player and the manifest/segment checks offline.
+  const hls = 'https://video.example.org/demo.m3u8';
+  const seen = [];
+  def.line = async (name, id) => {
+    assert.deepEqual([name, id], ['VAS', second]);
+    return [new URL(hls)];
+  };
+  def.http.request = async request => {
+    seen.push(request.url);
+    if (request.url === hls) return {ok: true, status: 200, body: '#EXTM3U\n#EXTINF:1,\nsegment.ts\n'};
+    assert.equal(request.headers.Range, 'bytes=0-15');
+    return {ok: true, status: 206};
+  };
+  const lines = await call('videos', work, result.chapters[1].id);
+  assert.deepEqual(lines.map(line => line.url), [hls]);
+  assert.deepEqual(seen, [hls, 'https://video.example.org/segment.ts']);
+  assert.equal(replies.length, 0);
+});
+
 const mgsOrigin = 'https://sp.mgstage.com';
 const mgsGate = '<html><body id="entry"><a href="javascript:goSite();">Confirm</a></body></html>';
 const mgsBoard = `<div id="rank_list"><div class="ranking-content">

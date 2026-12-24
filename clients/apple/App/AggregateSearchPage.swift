@@ -27,8 +27,8 @@ import SwiftUI
   @State private var reload = 0
   @State private var loadedScope: Int?
   @State private var search = ErokoSearchModel()
-  @StateObject private var prompt = SitePrompt()
-  @StateObject private var groupPrompt = SitePrompt()
+  @State private var prompt = SitePrompt()
+  @State private var groupPrompt = SitePrompt()
   @State private var stream = ResultStream()
 
   // A pushed page hides the previous list. Keep its search cursor until the

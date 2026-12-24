@@ -184,7 +184,7 @@ struct ReaderTaps: ViewModifier {
 }
 #endif
 
-@MainActor final class ReaderDisplayActivity: ObservableObject {
+@MainActor final class ReaderDisplayActivity {
     #if os(iOS)
     private static var readers = Set<UUID>()
     private static var previous = false
@@ -674,7 +674,7 @@ private struct LocalPhoto: @unchecked Sendable {
                             }.parkPrimary().disabled(selected == 0).accessibilityIdentifier("photos-save")
                         }
                     }
-                }.font(.subheadline).padding().parkGlass().padding(ParkGap.page)
+                }.font(.subheadline).erokoPanel().padding(ParkGap.page)
             }
         }.nextCanvas().interactiveDismissDisabled(saving)
         .sheet(isPresented: Binding(get: { preview != nil }, set: { if !$0 { preview = nil } })) {

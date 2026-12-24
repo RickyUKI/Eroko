@@ -12,6 +12,7 @@ import ParkCore
     var problem: String?
     @ObservationIgnored private var completed: Int?
     @ObservationIgnored private var refreshing = false
+    @ObservationIgnored private(set) var userRetry = false
 
     func request(_ kind: Request) {
         switch kind {
@@ -26,6 +27,7 @@ import ParkCore
             window.resume()
         case .retry: break
         }
+        userRetry = kind == .retry
         ticket &+= 1
         problem = nil
         loading = true
@@ -123,9 +125,9 @@ import ParkCore
   @State private var albumScope: Data?
   @State private var showShorts = false
   @State private var shortStart: String?
-  @StateObject private var translationPage = TranslationPage()
-  @StateObject private var prompt = SitePrompt()
-  @StateObject private var filterPrompt = SitePrompt()
+  @State private var translationPage = TranslationPage()
+  @State private var prompt = SitePrompt()
+  @State private var filterPrompt = SitePrompt()
 
   private var showsResults: Bool {
     selected == nil && randomTarget == nil && !showShorts && albumScope == nil &&
@@ -171,7 +173,7 @@ import ParkCore
   private var category: AppleCategoryOption? {
     appleCategoryOptions.first { $0.id == (referenceDomain ?? site.category) }
   }
-  private var accent: Color { NextTheme.accent }
+  private var accent: Color { NextTheme.tint(scheme) }
   private var useList: Bool {
     preferList ?? (referenceDomain != nil || site.browseLayout == "list" || site.mediaType == "novel" || site.mediaType == "article")
   }
@@ -191,9 +193,7 @@ import ParkCore
       }
       if menu { Image(systemName: "chevron.down").font(.caption2.bold()).foregroundStyle(.secondary) }
     }.font(.subheadline.weight(.semibold)).foregroundStyle(.primary)
-      .padding(.horizontal, 14).frame(minHeight: 44)
-      .background(highlight ? accent.opacity(0.14) : NextTheme.paper(scheme), in: Capsule())
-      .contentShape(Capsule())
+      .padding(.horizontal, 14).parkFilterPill(active: highlight)
   }
 
   /// Some sources call a feed "Popular" even when its actual order is by date.
@@ -246,7 +246,7 @@ import ParkCore
   private var tools: some View {
     HStack(spacing: 8) {
       ScrollView(.horizontal, showsIndicators: false) {
-        controlsBar.buttonStyle(.plain).fixedSize()
+        ParkGlassGroup { controlsBar.buttonStyle(.plain).fixedSize() }.padding(.vertical, 3)
       }.fixedSize(horizontal: false, vertical: true)
       Button { preferList = !useList } label: {
         ParkControlIcon(symbol: useList ? "square.grid.2x2" : "list.bullet")
@@ -524,6 +524,7 @@ import ParkCore
     .task(id: showsResults ? model.ticket : nil) { [attempt = model.ticket] in
       guard showsResults, model.start(attempt) else { return }
       defer { model.finish(attempt) }
+      let userRetry = model.userRetry && !preparingFilters
       do {
         var requestKeyword = keyword
         var requestFilterSearch = filterSearch
@@ -564,7 +565,7 @@ import ParkCore
           if let preset {
             requestValues = try await preset.restored(source: site.key, feed: savedFeed, keyword: requestKeyword,
                                                       definitions: definitions, preferred: activePreference) { query in
-              try await prompt.perform { ticket in
+              try await prompt.perform(userRetry: userRetry) { ticket in
                 try await session.filterChoices(library, query: query, confirmation: ticket)
               }
             }
@@ -586,7 +587,7 @@ import ParkCore
         }
         let number = model.page
         let token = model.cursor
-        let result = try await prompt.perform { ticket in
+        let result = try await prompt.perform(userRetry: userRetry) { ticket in
           try await session.sitePage(
             library, site: site, keyword: requestKeyword, page: number, cursor: token, feedKey: feed,
             values: requestValues, filterSearch: requestFilterSearch, link: startingLink, referenceDomain: referenceDomain,

@@ -45,12 +45,12 @@ struct ErokoApp: App {
     @NSApplicationDelegateAdaptor(DesktopActivation.self) private var desktop
     #endif
     @StateObject private var access = LibraryAccess()
-    @StateObject private var downloads = DownloadQueue()
+    @State private var downloads = DownloadQueue()
     @Environment(\.scenePhase) private var phase
 
     var body: some Scene {
         WindowGroup {
-            ProtectedWindow(access: access).environmentObject(downloads).environmentObject(downloads.recordings)
+            ProtectedWindow(access: access).environment(downloads).environment(downloads.recordings)
                 .parkToastHost()
                 .preferredColorScheme(access.colorScheme)
                 .accentColor(access.privacy?.seedColor.map { Color(parkRGB: $0) } ?? NextTheme.accent)
@@ -274,7 +274,7 @@ struct ErokoApp: App {
 
 @MainActor private struct ProtectedWindow: View {
     @ObservedObject var access: LibraryAccess
-    @EnvironmentObject private var downloads: DownloadQueue
+    @Environment(DownloadQueue.self) private var downloads
     @State private var windowID = UUID()
     @State private var group = 0
     @State private var destination: LibraryDestination?

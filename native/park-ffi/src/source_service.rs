@@ -358,11 +358,15 @@ impl BrowserMediaBridge {
                 document_domains.push(host.to_owned());
             }
         }
-        let cookies: Vec<serde_json::Value> = if credentials == "same-origin" {
-            self.sessions
-                .partition(source, Purpose::Source)
-                .and_then(|session| session.browser_seed(&document_domains))
-                .unwrap_or_default()
+        // Do not even seed the web view with site credentials for external
+        // images. A verified browser identity is scoped to an exact origin.
+        let same_origin = credentials == "same-origin" && origin.origin() == url.origin();
+        let mut agent = None;
+        let cookies: Vec<serde_json::Value> = if same_origin {
+            let session = self.sessions.partition(source, Purpose::Source)?;
+            agent = session.browser_user_agent(origin)?;
+            session
+                .browser_seed_for_origin(domains, origin)?
                 .into_iter()
                 .map(|(address, header)| serde_json::json!({"url": address, "header": header}))
                 .collect()
@@ -376,12 +380,19 @@ impl BrowserMediaBridge {
             "documentDomains": document_domains,
             "method": "GET",
             "headers": safe_headers,
-            "credentials": credentials,
+            "credentials": if same_origin { "same-origin" } else { "omit" },
             "redirect": redirect,
             "cookies": cookies,
             "maxBytes": limit,
             "timeoutMs": 35_000,
         });
+        if image_domains.is_some() {
+            // An image request must never start a hidden challenge navigation.
+            payload["allowChallenge"] = serde_json::json!(false);
+            if let Some(agent) = agent {
+                payload["userAgent"] = serde_json::Value::String(agent);
+            }
+        }
         if let Some(session) = media_session {
             payload["mediaSession"] = serde_json::json!(session);
         }
@@ -420,7 +431,7 @@ impl BrowserMediaBridge {
         if image_domains.is_some_and(|allowed| park_net::authorize(&final_url, allowed).is_err()) {
             return Err(park_net::Error::Blocked);
         }
-        if response["confirmationRequired"] == true {
+        if response["confirmationRequired"] == true || response["_needsChallenge"] == true {
             return Err(park_net::Error::ConfirmationRequired);
         }
         let encoded = response["bodyBase64"]
@@ -675,7 +686,8 @@ impl SourceService {
             let (_, response) =
                 self.catalog
                     .invoke_installed(&source, "webVideo", &args, budget, Some(&digest))?;
-            let value = self.playback_value(&source, &manifest, &digest, response, &request)?;
+            let value =
+                self.playback_value(&source, &manifest, &digest, response, &request, None)?;
             let navigation = park_net::WebNavigation::from_plugin(&value)
                 .map_err(|_| SourceFailure::Unsupported)?;
             return Ok(Arc::new(VideoLines {
@@ -687,7 +699,14 @@ impl SourceService {
                 host: self.routes.clone(),
             }));
         }
-        let lines = self.playback_value(&source, &manifest, &digest, result, &request)?;
+        let lines = self.playback_value(
+            &source,
+            &manifest,
+            &digest,
+            result,
+            &request,
+            Some((&work, &trace)),
+        )?;
         let refresh = || -> Result<VideoSource> {
             budget.check()?;
             let scope = [&manifest["network"]["origin"], &manifest["homepage"]]
@@ -702,7 +721,8 @@ impl SourceService {
                 budget.clone().with_read_scope(Arc::new(scope)),
                 Some(&digest),
             )?;
-            let updated = self.playback_value(&source, &manifest, &digest, output, &request)?;
+            let updated =
+                self.playback_value(&source, &manifest, &digest, output, &request, None)?;
             let rows = updated
                 .as_array()
                 .filter(|rows| rows.len() == 1)
@@ -1079,6 +1099,79 @@ mod tests {
             b"\x47\x00<title>Just a moment...</title>"
         )
         .is_ok());
+    }
+
+    #[test]
+    fn image_browser_seeds_only_the_verified_origin_and_reports_challenges() {
+        use park_media::BrowserFetcher;
+        use std::sync::Mutex;
+        park_storage::privacy::install(vec![7; 32]).unwrap();
+        struct Challenge(Mutex<Vec<serde_json::Value>>);
+        impl park_runtime::BrowserTransport for Challenge {
+            fn request(
+                &self,
+                _: &str,
+                input: serde_json::Value,
+                _: &Invocation,
+            ) -> std::result::Result<serde_json::Value, park_runtime::Error> {
+                let response =
+                    json!({"url":input["url"], "status":403, "confirmationRequired":true});
+                self.0.lock().unwrap().push(input);
+                Ok(response)
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let sessions = Arc::new(Sessions::new(dir.path()));
+        let session = sessions.partition("demo", Purpose::Source).unwrap();
+        let domains = vec!["example.org".to_owned(), "other.example.com".to_owned()];
+        let origin = Url::parse("https://example.org/").unwrap();
+        let other = Url::parse("https://other.example.com/").unwrap();
+        session
+            .sync_browser_verification(
+                &origin,
+                &domains,
+                &["one=test; Path=/; Secure".into()],
+                "Demo-UA",
+            )
+            .unwrap();
+        session
+            .sync_browser_verification(
+                &other,
+                &domains,
+                &["two=test; Path=/; Secure".into()],
+                "Other-UA",
+            )
+            .unwrap();
+        let browser = Arc::new(Challenge(Mutex::new(vec![])));
+        let bridge = BrowserMediaBridge {
+            browser: browser.clone(),
+            sessions,
+        };
+        for (url, credentials) in [(&origin, true), (&other, true), (&origin, false)] {
+            let result = bridge.fetch_image(
+                "demo",
+                &origin,
+                &domains,
+                &domains,
+                url,
+                &[],
+                32,
+                credentials,
+                &tokio_util::sync::CancellationToken::new(),
+            );
+            assert!(matches!(result, Err(park_net::Error::ConfirmationRequired)));
+        }
+        let calls = browser.0.lock().unwrap();
+        assert_eq!(calls.len(), 3);
+        assert!(calls.iter().all(|v| v["allowChallenge"] == false));
+        assert_eq!(calls[0]["userAgent"], "Demo-UA");
+        assert_eq!(calls[0]["cookies"].as_array().unwrap().len(), 1);
+        assert_eq!(calls[0]["credentials"], "same-origin");
+        for other in &calls[1..] {
+            assert_eq!(other["credentials"], "omit");
+            assert_eq!(other["cookies"], json!([]));
+            assert!(other["userAgent"].is_null());
+        }
     }
 
     #[test]

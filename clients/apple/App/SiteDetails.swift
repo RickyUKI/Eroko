@@ -64,7 +64,7 @@ struct SiteActionLabel: View {
       Image(systemName: symbol).foregroundStyle(tint).frame(width: 20)
       Text(title).foregroundStyle(.primary).multilineTextAlignment(.leading)
     }.font(.subheadline.weight(.semibold)).padding(.horizontal, 14).frame(minHeight: 46)
-     .background(tint.opacity(0.12), in: Capsule()).contentShape(Capsule())
+     .contentShape(Capsule()).parkGlass(in: Capsule(), interactive: true)
   }
 }
 
@@ -154,7 +154,7 @@ private enum DetailDestination: Hashable, Identifiable {
 }
 
 @MainActor struct SiteDetails: View {
-  @EnvironmentObject private var recorder: BroadcastRecorder
+  @Environment(BroadcastRecorder.self) private var recorder
   @Environment(\.blurCovers) private var blurCovers
   let session: ProgressSession
   let library: SourceLibrary
@@ -177,7 +177,7 @@ private enum DetailDestination: Hashable, Identifiable {
   @State private var previewPager = PreviewPager()
   @State private var previewAttempt = 0
   @State private var lastPreviewAttempt = 0
-  @StateObject private var translationPage = TranslationPage()
+  @State private var translationPage = TranslationPage()
   @Environment(\.autoTranslateContent) private var automaticTranslation
   @Environment(\.privacyObscured) private var translationObscured
   @State private var previewBusy = false
@@ -202,14 +202,29 @@ private enum DetailDestination: Hashable, Identifiable {
   @State private var favoriteRevision = 0
   @State private var showInteractions = false
   @State private var favoriteReadFailed = false
-  @State private var cover: CGImage?
+  private struct CoverRequest: Equatable {
+    let work: String
+    let keys: [ParkImageKey]
+    let attempt: Int
+    let verification: Int
+  }
+  @State private var coverPixels: CGImage?
+  @State private var deliveredCover: CoverRequest?
+  @State private var coverComplete = false
+  @State private var imageGate: SiteImageVerification?
+  private struct ImageSheet: Identifiable {
+    let id = UUID()
+    let verification: SiteImageVerification
+  }
+  @State private var imageSheet: ImageSheet?
+  @State private var imageIssue: String?
   @State private var imageFailed = false
   @State private var showLogin = false
   @State private var reloadAfterLogin = false
   @State private var problem: String?
   @State private var attempt = 0
   @State private var imageAttempt = 0
-  @StateObject private var prompt = SitePrompt()
+  @State private var prompt = SitePrompt()
 
   private var showingContent: Bool {
     (detail != nil && (selectedBlock != nil || browsingVoice)) || playingGame ||
@@ -271,6 +286,7 @@ private enum DetailDestination: Hashable, Identifiable {
         PageReader(
           incognito: incognito, tr: tr, session: session, key: chapter, work: work, showBack: true,
           back: closeContent, library: library, initialPage: previewPage,
+          imagePreviews: work.chapters.count == 1 ? detail?.thumbnails ?? [] : [],
           changeChapter: { next in previewPage = nil; self.chapter = next }
         ).id(chapter)
       }
@@ -312,9 +328,77 @@ private enum DetailDestination: Hashable, Identifiable {
       }
   }
 
-  private var coverURL: String? {
-    [detail?.cover, preview?.cover].compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
-      .first { !$0.isEmpty }
+  private var coverRequest: CoverRequest {
+    let cache = ParkArtwork.shared
+    let urls = detail?.coverAddresses(source: site.key, preview: preview) ?? []
+    let keys = urls.map {
+      ParkImageKey(session: session.artworkID, source: site.key, address: $0, size: 1200, revision: cache.revision)
+    }
+    return CoverRequest(work: workId, keys: keys, attempt: imageAttempt, verification: cache.verificationID(site.key))
+  }
+
+  private var cover: CGImage? {
+    guard deliveredCover?.work == workId, deliveredCover?.keys == coverRequest.keys else { return nil }
+    return coverPixels
+  }
+
+  private func loadCover(_ request: CoverRequest) async {
+    if coverComplete, cover != nil { return }
+    let cache = ParkArtwork.shared
+    let placeholder = cover ?? request.keys.lazy.compactMap { cache.preview(for: $0) }.first
+    deliveredCover = request
+    coverPixels = placeholder
+    coverComplete = false
+    imageFailed = false
+    imageGate = nil
+    imageIssue = nil
+    guard !request.keys.isEmpty else { return }
+    var challenged: String?
+    var blocked = Set<String>()
+    for key in request.keys {
+      let host = URL(string: key.address)?.host?.lowercased() ?? ""
+      guard !blocked.contains(host) else { continue }
+      do {
+        let pixels = try await cache.image(for: key) { [session, library] in
+          try await remoteImage(session, library: library, source: key.source, address: key.address, size: key.size)
+        }
+        guard !Task.isCancelled, request == coverRequest else { return }
+        coverPixels = pixels
+        coverComplete = true
+        return
+      } catch {
+        guard !Task.isCancelled, request == coverRequest else { return }
+        switch error {
+        case SourceFailure.ConfirmationRequired:
+          if challenged == nil { challenged = key.address }
+          blocked.insert(host)
+        case SourceFailure.FirewallBlocked:
+          imageIssue = siteMessage(error)
+          blocked.insert(host)
+        default: break
+        }
+      }
+    }
+    if let challenged {
+      let gate = try? await session.imageVerification(library, source: site.key, address: challenged)
+      guard !Task.isCancelled, request == coverRequest else { return }
+      imageGate = gate
+      imageIssue = siteMessage(SourceFailure.ConfirmationRequired)
+    }
+    imageFailed = true
+  }
+
+  private func openImageVisit(_ gate: SiteImageVerification) {
+    if case .external(let visit) = gate, !visit.active {
+      imageAttempt += 1
+      return
+    }
+    imageSheet = ImageSheet(verification: gate)
+  }
+
+  private func finishImageVisit(_ success: Bool) {
+    imageSheet = nil
+    if success { ParkArtwork.shared.verified(source: site.key) }
   }
 
   @State private var showRecordings = false
@@ -342,9 +426,18 @@ private enum DetailDestination: Hashable, Identifiable {
               .contentShape(Rectangle())
           }.buttonStyle(.plain).accessibilityLabel(Text(tr("查看图片")))
         } else if imageFailed {
-          Button { imageAttempt += 1 } label: { ParkControlIcon(symbol: "arrow.clockwise") }
-            .parkRoundButton().accessibilityLabel(Text(tr("重试")))
-        } else if coverURL != nil {
+          if let imageGate {
+            Button { openImageVisit(imageGate) } label: {
+              VStack(spacing: 6) {
+                Image(systemName: "checkmark.shield").font(.title2)
+                Text(tr("去确认")).font(.footnote.weight(.medium))
+              }.padding(8).frame(minWidth: 44, minHeight: 44)
+            }.buttonStyle(.plain).accessibilityIdentifier("cover-verify")
+          } else {
+            Button { imageAttempt += 1 } label: { ParkControlIcon(symbol: "arrow.clockwise") }
+              .parkRoundButton().accessibilityLabel(Text(tr("重试")))
+          }
+        } else if !coverRequest.keys.isEmpty {
           ProgressView()
         } else {
           let icon = ParkAspect.placeholderSymbol(mediaType: item.mediaKind ?? site.mediaType, category: site.category)
@@ -352,6 +445,22 @@ private enum DetailDestination: Hashable, Identifiable {
         }
       }
       .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+      .overlay(alignment: .bottomTrailing) {
+        if cover != nil, let imageGate {
+          Button { openImageVisit(imageGate) } label: { ParkControlIcon(symbol: "checkmark.shield") }
+            .parkRoundButton().accessibilityLabel(Text(tr("去确认"))).padding(6)
+        }
+      }
+      .sheet(item: $imageSheet) { selection in
+        Group {
+          switch selection.verification {
+          case .site(let page): SiteVisit(playback: page, tr: tr, finish: finishImageVisit)
+          case .external(let visit): SiteVisit(image: visit, tr: tr, finish: finishImageVisit)
+          }
+        }.opacity(translationObscured ? 0 : 1).accessibilityHidden(translationObscured)
+      }
+      .onChange(of: translationObscured) { _, hidden in if hidden { imageSheet = nil } }
+      .onChange(of: ParkArtwork.shared.revision) { imageSheet = nil }
       .sheet(isPresented: $presentingArtwork) {
         VStack(spacing: 0) {
           HStack {
@@ -411,12 +520,16 @@ private enum DetailDestination: Hashable, Identifiable {
       }.frame(maxWidth: .infinity, alignment: .leading)
     } else {
       VStack(alignment: .leading, spacing: 16) {
-        if coverURL != nil {
+        if !coverRequest.keys.isEmpty {
           artwork(item, ratio: ratio).frame(maxWidth: portrait ? 168 : 660)
             .frame(maxWidth: .infinity)
         }
         workHeading(item, compact: false)
       }
+    }
+    if imageFailed, cover == nil, let imageIssue {
+      Label(tr(imageIssue), systemImage: imageGate == nil ? "info.circle" : "checkmark.shield")
+        .font(.footnote).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
     }
   }
 
@@ -441,8 +554,7 @@ private enum DetailDestination: Hashable, Identifiable {
             DetailCommand(title: tr("原站互动"), symbol: "bubble.left.and.bubble.right")
           }
         }
-      }.buttonStyle(.plain).padding(8)
-        .background(NextTheme.paper(scheme), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+      }.buttonStyle(.plain).padding(8).parkGlass(radius: 22)
         .sheet(isPresented: $downloadSheet) {
           SiteDownload(session: session, library: library, detail: detail, work: work, tr: tr)
         }
@@ -686,22 +798,7 @@ private enum DetailDestination: Hashable, Identifiable {
         .onReceive(NotificationCenter.default.publisher(for: .tagPackChanged)) { notification in
           if notification.object as? TagPackKey == TagPackKey(source: site.key, locale: locale) { dictionaryRevision += 1 }
         }
-        .task(id: [site.key, workId, coverURL ?? "", String(imageAttempt)]) {
-          guard let url = coverURL else { cover = nil; return }
-          // The detail view can reappear halfway through a cancelled pop.
-          // Preserve its cover while the child is visible.
-          guard cover == nil else { return }
-          imageFailed = false
-          do {
-            let cache = ParkArtwork.shared
-            let key = ParkImageKey(session: session.artworkID, source: site.key, address: url, size: 1200, revision: cache.revision)
-            let pixels = try await cache.image(for: key) {
-              try await remoteImage(session, library: library, source: site.key, address: url, size: 1200)
-            }
-            try Task.checkCancellation()
-            cover = pixels
-          } catch { if !Task.isCancelled { imageFailed = true } }
-        }
+        .task(id: coverRequest) { [coverRequest] in await loadCover(coverRequest) }
       } else if let problem {
         VStack(spacing: 10) {
           ParkEmptyState(icon: "arrow.clockwise", title: tr(problem), actionTitle: tr("重试"), action: { attempt += 1 })
@@ -730,7 +827,7 @@ private enum DetailDestination: Hashable, Identifiable {
               }.parkSecondary().controlSize(.large)
               if saving { ProgressView() }
               if saveFailed { Text(tr("保存失败，请重试")) }
-            }.padding(20).frame(maxWidth: 500).parkGlass().padding(ParkGap.page).frame(maxWidth: .infinity)
+            }.erokoPanel(20).frame(maxWidth: 500).padding(ParkGap.page).frame(maxWidth: .infinity)
           }
         }.parkCanvas(ParkTone.rose).disabled(saving)
       case .existing(let source, let id, let title):
@@ -762,7 +859,7 @@ private enum DetailDestination: Hashable, Identifiable {
         let found: SiteWork
         if let openedDetail { found = openedDetail }
         else {
-          found = try await prompt.perform {
+          found = try await prompt.perform(userRetry: attempt > 0) {
             try await session.siteDetail(library, site: site.key, id: workId, preview: preview, useListingPost: !site.detail, confirmation: $0)
           }
         }
@@ -823,7 +920,7 @@ private enum DetailDestination: Hashable, Identifiable {
   let locale: String
   let localText: String?
   let tr: (String) -> String
-  @ObservedObject var translationPage: TranslationPage
+  let translationPage: TranslationPage
   let isAuthor: Bool
   let canOpen: Bool
   let open: () -> Void
@@ -880,7 +977,7 @@ private enum DetailDestination: Hashable, Identifiable {
               Text(tr("翻译失败，请重试"))
               Button(tr("重试")) { attempt += 1 }.parkSecondary()
             } else { ProgressView() }
-          }.padding(20).frame(maxWidth: 560, alignment: .leading).parkGlass().padding(ParkGap.page)
+          }.erokoPanel(20).frame(maxWidth: 560, alignment: .leading).padding(ParkGap.page)
         }
       }.parkCanvas().task(id: attempt) {
         guard localText == nil else { return }
@@ -971,7 +1068,8 @@ private enum DetailDestination: Hashable, Identifiable {
       if let image { Image(decorative: image, scale: 1).resizable().scaledToFit() }
       else { Image(systemName: "photo").foregroundStyle(.secondary) }
     }.frame(height: 90).accessibilityHidden(true)
-    .task(id: item) {
+    .id(item)
+    .task(id: ParkArtwork.shared.verificationID(source)) {
       guard image == nil else { return }
       do {
         let asset = try await session.siteImage(library, site: source, address: item.url)
@@ -1010,7 +1108,7 @@ private enum DetailDestination: Hashable, Identifiable {
   @State private var target: SiteLinkTarget?
   @State private var problem: String?
   @State private var attempt = 0
-  @StateObject private var prompt = SitePrompt()
+  @State private var prompt = SitePrompt()
 
   var body: some View {
     Group {
@@ -1153,7 +1251,7 @@ private struct AuthorPlayRequest: Identifiable {
   @State private var shouldPlay = true
   @State private var failure: String?
   @State private var empty = false
-  @StateObject private var prompt = SitePrompt()
+  @State private var prompt = SitePrompt()
   private func closePlayback() {
     guard play != nil else { return }
     play = nil
@@ -1250,7 +1348,7 @@ private struct AuthorPlayRequest: Identifiable {
   @State private var key: ChapterKey?
   @State private var retry = 0
   @State private var error: String?
-  @StateObject private var prompt = SitePrompt()
+  @State private var prompt = SitePrompt()
 
   var body: some View {
     Group {
@@ -1274,7 +1372,7 @@ private struct AuthorPlayRequest: Identifiable {
       error = nil
       let wanted = choice ?? request.list.current
       do {
-        let resolved = try await prompt.perform { ticket in
+        let resolved = try await prompt.perform(userRetry: retry > 0) { ticket in
           try await session.siteDetail(library, site: request.list.source, id: wanted, confirmation: ticket)
         }
         try Task.checkCancellation()
@@ -1371,7 +1469,7 @@ private struct AuthorPlayRequest: Identifiable {
   @State private var loading = false
   @State private var refreshing = false
   @State private var problem: String?
-  @StateObject private var replyPrompt = SitePrompt()
+  @State private var replyPrompt = SitePrompt()
 
   var body: some View {
     VStack(alignment: .leading, spacing: 8) {
@@ -1383,7 +1481,7 @@ private struct AuthorPlayRequest: Identifiable {
             Spacer()
             Image(systemName: open ? "chevron.up" : "chevron.down").font(.footnote.bold()).foregroundStyle(.secondary)
           }.frame(minHeight: 48).padding(.horizontal, 14).padding(.vertical, 9)
-           .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 20)).contentShape(Rectangle())
+           .contentShape(Rectangle()).parkGlass(radius: 20, interactive: true)
         }.buttonStyle(.plain)
       }
       if open || parent != nil {
@@ -1417,7 +1515,7 @@ private struct AuthorPlayRequest: Identifiable {
                     Text(row.title).font(.body.weight(.medium)).lineLimit(3).multilineTextAlignment(.leading)
                     Spacer(minLength: 0)
                     Image(systemName: "chevron.forward").font(.caption.bold()).foregroundStyle(.secondary)
-                  }.frame(minHeight: 48).padding(14).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18))
+                  }.frame(minHeight: 48).erokoPanel(14)
                    .contentShape(Rectangle())
                 }.buttonStyle(.plain)
               case .comment(let row):
@@ -1431,8 +1529,7 @@ private struct AuthorPlayRequest: Identifiable {
                       Label(tr("查看回复"), systemImage: "arrowshape.turn.up.left")
                     }.parkSecondary().accessibilityHint(row.author?.name ?? "")
                   }
-                }.frame(maxWidth: .infinity, alignment: .leading).padding(15)
-                 .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18))
+                }.erokoPanel(15)
               }
             }
           }

@@ -337,7 +337,7 @@ private extension PluginOptionValue {
   let cancel: () -> Void
   let complete: (SiteAccount?) -> Void
   @Environment(\.privacyObscured) private var obscured
-  @StateObject private var navigation = OriginalNavigation()
+  @State private var navigation = OriginalNavigation()
   @State private var window: SiteLoginWindow?
   @State private var ready = false
   @State private var failed = false

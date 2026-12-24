@@ -358,6 +358,9 @@ impl RemoteImages {
                         headers.insert(name, value.clone());
                     }
                 }
+                // Allow an alternate URL or the declared browser route to
+                // succeed, but never loop on an interactive challenge.
+                let mut gate = None;
                 for url in resolved.urls {
                     if !park_net::public_image_https(&url) {
                         last = Error::Unavailable;
@@ -387,6 +390,9 @@ impl RemoteImages {
                             Ok(asset) => return Ok(asset),
                             Err(Error::Cancelled) => return Err(Error::Cancelled),
                             Err(Error::Storage) => return Err(Error::Storage),
+                            Err(e @ (Error::ConfirmationRequired | Error::FirewallBlocked)) => {
+                                gate = Some(e)
+                            }
                             Err(err) => last = err,
                         }
                     }
@@ -413,9 +419,15 @@ impl RemoteImages {
                             }
                             Err(Error::Cancelled) => return Err(Error::Cancelled),
                             Err(Error::Storage) => return Err(Error::Storage),
+                            Err(e @ (Error::ConfirmationRequired | Error::FirewallBlocked)) => {
+                                gate = Some(e)
+                            }
                             Err(err) => last = err,
                         }
                     }
+                }
+                if let Some(error) = gate {
+                    return Err(error);
                 }
             }
             Err(last)
@@ -450,8 +462,17 @@ impl RemoteImages {
             token,
         ));
         let response = match result {
+            Ok(r)
+                if r.headers
+                    .get("cf-mitigated")
+                    .is_some_and(|v| v == "challenge") =>
+            {
+                return Err(Error::ConfirmationRequired)
+            }
             Ok(r) if r.status.is_success() => r,
             Err(park_net::Error::Cancelled) => return Err(Error::Cancelled),
+            Err(park_net::Error::ConfirmationRequired) => return Err(Error::ConfirmationRequired),
+            Err(park_net::Error::FirewallBlocked) => return Err(Error::FirewallBlocked),
             _ => return Err(Error::Unavailable),
         };
         Self::prepare_bytes(loader, response.body.as_ref(), strips, crop, disk, token)
@@ -490,6 +511,8 @@ impl RemoteImages {
         ) {
             Ok(r) if (200..300).contains(&r.status) => r,
             Err(park_net::Error::Cancelled) => return Err(Error::Cancelled),
+            Err(park_net::Error::ConfirmationRequired) => return Err(Error::ConfirmationRequired),
+            Err(park_net::Error::FirewallBlocked) => return Err(Error::FirewallBlocked),
             _ => return Err(Error::Unavailable),
         };
         Self::prepare_bytes(loader, &response.body, strips, crop, disk, token)
@@ -565,6 +588,12 @@ mod tests {
         ) -> std::result::Result<crate::BrowserResponse, park_net::Error> {
             self.calls.fetch_add(1, Ordering::Relaxed);
             *self.last_credentials.lock().unwrap() = Some(include_credentials);
+            if url.path() == "/challenge" {
+                return Err(park_net::Error::ConfirmationRequired);
+            }
+            if url.path() == "/blocked" {
+                return Err(park_net::Error::FirewallBlocked);
+            }
             let mut png = Vec::new();
             let img = image::DynamicImage::new_rgba8(2, 2);
             img.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
@@ -706,5 +735,63 @@ mod tests {
         )
         .unwrap();
         assert_eq!(*browser.last_credentials.lock().unwrap(), Some(false));
+    }
+
+    #[test]
+    fn image_challenges_stop_retries_but_allow_an_alternate_url() {
+        let dir = tempfile::tempdir().unwrap();
+        let sessions = park_net::Sessions::new(dir.path());
+        let browser = Arc::new(StubImageBrowser {
+            calls: AtomicUsize::new(0),
+            last_credentials: Mutex::new(None),
+        });
+        let loader = RemoteImages::new_with_browser(
+            ImagePool::new(2, 2),
+            Arc::new(Transport::new(None, Transport::public_roots()).unwrap()),
+            &sessions,
+            "demo",
+            vec!["example.org".into()],
+            dir.path().into(),
+            &serde_json::Value::Null,
+            None,
+            Some(browser.clone()),
+            &serde_json::json!({"mode":"browser","origin":"https://example.org","domains":["example.org"]}),
+            Arc::new(Mutex::new(HashSet::from([("demo".into(), "example.org".into())]))),
+        ).unwrap();
+        let fetch = |id: &str, paths: &[&str]| {
+            let urls: Vec<_> = paths
+                .iter()
+                .map(|p| Url::parse(&format!("https://example.org/{p}")).unwrap())
+                .collect();
+            loader
+                .load(
+                    id,
+                    0,
+                    false,
+                    Route {
+                        host: "example.org".into(),
+                        browser_session: Some("demo".into()),
+                    },
+                    Priority::Visible,
+                    move |_, _| {
+                        Ok(ResolvedImage {
+                            urls: urls.clone(),
+                            headers: HeaderMap::new(),
+                        })
+                    },
+                )
+                .wait(|| false)
+        };
+        assert!(matches!(
+            fetch("a", &["challenge"]),
+            Err(Error::ConfirmationRequired)
+        ));
+        assert!(matches!(
+            fetch("b", &["blocked"]),
+            Err(Error::FirewallBlocked)
+        ));
+        assert_eq!(browser.calls.load(Ordering::Relaxed), 2);
+        assert_eq!(fetch("c", &["challenge", "ok.png"]).unwrap().width, 2);
+        assert_eq!(browser.calls.load(Ordering::Relaxed), 4);
     }
 }

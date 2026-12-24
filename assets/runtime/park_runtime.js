@@ -305,11 +305,18 @@
       let res;
       let fallbackAttempted = false;
       try {
-        const nativeRequest = {...o, mode: o.mode === 'auto' ? 'native' : o.mode};
+        const nativeRequest = {...o, mode: o.mode === 'auto' ? 'native' : o.mode,
+          autoFallback: canBrowserFallback(o)};
         try {
           res = await native().request(nativeRequest);
+          // The host can have already served the exact verified GET on this
+          // manual retry. Never send that response through fallback twice.
+          if (res.verifiedRead === true) {
+            fallbackAttempted = true;
+            delete res.verifiedRead;
+          }
           if (firewallBlocked(res, o)) throw new ParkError(ErrorCode.BLOCKED, '站点拒绝了当前网络的访问，请更换网络或代理后重试', {status: 403, diagnostics: {reason: 'FIREWALL_BLOCKED'}});
-          if (canBrowserFallback(o) && shouldBrowserFallback(res, o)) {
+          if (!fallbackAttempted && nativeRequest.autoFallback && shouldBrowserFallback(res, o)) {
             try {
               res = await native().request({...o, mode: 'browser'});
               fallbackAttempted = true;

@@ -59,3 +59,38 @@ final class MovieTimelineTests: XCTestCase {
     XCTAssertEqual(timeline.clamped(.nan), 5)
   }
 }
+
+final class ShortMoviePlanTests: XCTestCase {
+  private struct Clip: Identifiable { let id: String }
+  private let clips = (0..<40).map { Clip(id: String($0)) }
+
+  func testOnlyLookAheadCanFetchAndRecentOnlyRetains() throws {
+    let plan = try XCTUnwrap(ShortMoviePlan(rows: clips, focus: "3", recent: ["3", "2", "1", "0"],
+      preload: 2, retained: 2, constrained: false))
+    XCTAssertEqual(plan.selected.id, "3")
+    XCTAssertEqual(plan.upcoming.map(\.id), ["4", "5"])
+    XCTAssertEqual(plan.keep, ["1", "2", "3", "4", "5"])
+  }
+
+  func testLimitsAndPowerPressure() throws {
+    for (preload, retained, constrained) in [(0, 0, false), (-1, -1, false), (20, 5, true)] {
+      let plan = try XCTUnwrap(ShortMoviePlan(rows: clips, focus: "3", recent: ["2"],
+        preload: preload, retained: retained, constrained: constrained))
+      XCTAssertTrue(plan.upcoming.isEmpty)
+      XCTAssertEqual(plan.keep, ["3"])
+    }
+    let plan = try XCTUnwrap(ShortMoviePlan(rows: clips, focus: "10", recent: clips.prefix(10).map(\.id),
+      preload: .max, retained: .max, constrained: false))
+    XCTAssertEqual(plan.upcoming.count, 20)
+    XCTAssertEqual(plan.keep.count, 26)
+  }
+
+  func testStaleAndDuplicatePageEntries() throws {
+    let rows = [clips[1], clips[1], clips[2], clips[2]]
+    let plan = try XCTUnwrap(ShortMoviePlan(rows: rows, focus: "1", recent: ["missing"],
+      preload: 6, retained: 5, constrained: false))
+    XCTAssertEqual(plan.upcoming.map(\.id), ["2"])
+    XCTAssertEqual(plan.keep, ["1", "2"])
+    XCTAssertNil(ShortMoviePlan(rows: rows, focus: "3", recent: [], preload: 1, retained: 1, constrained: false))
+  }
+}

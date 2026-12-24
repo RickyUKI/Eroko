@@ -82,14 +82,16 @@ import SwiftUI
           Spacer(minLength: 0)
           if boards.count > 1 {
             Image(systemName: "chevron.up.chevron.down").font(.subheadline.bold()).foregroundStyle(.secondary)
-              .frame(width: 34, height: 34).background(Color.secondary.opacity(0.10), in: Circle())
+              .frame(width: 34, height: 34).parkGlass(in: Circle(), interactive: true)
           }
         }.contentShape(Rectangle())
       }.buttonStyle(.plain).disabled(boards.count < 2).accessibilityIdentifier("chart-board")
-      ParkFlowLayout(spacing: 8, lineSpacing: 4) {
-        choice(active.category, charts.map(\.category), categoryName) { select(settings.board(in: charts, category: $0)) }
-        choice(active.section, rows.map(\.section), sectionName) { select(settings.board(in: charts, category: active.category, section: $0)) }
-        choice(active.kind, group.map(\.kind), kindName) { select(settings.board(in: charts, category: active.category, section: active.section, kind: $0)) }
+      ParkGlassGroup {
+        ParkFlowLayout(spacing: 10, lineSpacing: 10) {
+          choice(active.category, charts.map(\.category), categoryName) { select(settings.board(in: charts, category: $0)) }
+          choice(active.section, rows.map(\.section), sectionName) { select(settings.board(in: charts, category: active.category, section: $0)) }
+          choice(active.kind, group.map(\.kind), kindName) { select(settings.board(in: charts, category: active.category, section: active.section, kind: $0)) }
+        }
       }
       if !active.metric.isEmpty {
         Label(active.metric, systemImage: "chart.bar.fill").font(.footnote).foregroundStyle(.secondary)
@@ -126,9 +128,9 @@ import SwiftUI
         Text(label(title)).font(.subheadline.weight(.medium))
         if values.count > 1 { Image(systemName: "chevron.down").font(.caption2.bold()) }
       }.padding(.horizontal, 12).padding(.vertical, 9)
-        .foregroundStyle(NextTheme.tint(scheme)).background(NextTheme.tint(scheme).opacity(0.09), in: RoundedRectangle(cornerRadius: 12))
-        .frame(minHeight: 44).contentShape(Rectangle())
+        .foregroundStyle(NextTheme.tint(scheme)).frame(minHeight: 44).contentShape(Capsule())
     }.buttonStyle(.plain).disabled(values.count <= 1)
+      .parkGlass(in: Capsule(), interactive: values.count > 1)
   }
   private func sectionName(_ id: String) -> String { tr(id == "market" ? "市场排行榜" : "站点排行榜") }
   private func kindName(_ id: String) -> String { tr(["work":"作品榜","seller":"卖家榜","actress":"女优榜","genre":"分类榜"][id] ?? id) }
@@ -186,7 +188,7 @@ private struct RankingFeed {
   let saved: (ChartSettings) -> Void
   let back: () -> Void
   @ViewBuilder let selectors: () -> Selectors
-  @StateObject private var prompt = SitePrompt()
+  @State private var prompt = SitePrompt()
   @State private var definitions: [PluginOption]?
   @State private var values: [String: PluginOptionValue] = [:]
   @State private var feed = RankingFeed()
@@ -780,7 +782,7 @@ private struct RankingFeed {
   let incognito: Bool
   let tr: (String) -> String
   let back: () -> Void
-  @StateObject private var prompt = SitePrompt()
+  @State private var prompt = SitePrompt()
   @State private var choice: String?
   @State private var references = [ChartReference]()
   @State private var works = [SiteWork]()
@@ -933,7 +935,7 @@ private struct RankingFeed {
   let tr: (String) -> String
   let back: () -> Void
   @Environment(\.openURL) private var openURL
-  @StateObject private var navigation = OriginalNavigation()
+  @State private var navigation = OriginalNavigation()
   @State private var ready = false
   @State private var failed = false
   @State private var externalFailure = false

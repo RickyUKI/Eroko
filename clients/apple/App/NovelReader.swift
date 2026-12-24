@@ -261,7 +261,7 @@ private enum NovelNotePanel: String, Identifiable {
   @State private var retry = 0
   @State private var pending: Task<Void, Never>?
   @StateObject private var speech = NovelSpeech()
-  @StateObject private var display = ReaderDisplayActivity()
+  @State private var display = ReaderDisplayActivity()
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @Environment(\.colorScheme) private var colors
   @Environment(\.scenePhase) private var phase

@@ -20,6 +20,40 @@ fn read_adult_confirmed(root: &Path) -> bool {
         .unwrap_or(false)
 }
 
+// A document from the foreground window can stand in only for an ordinary
+// HTML read. Check the submitted headers, including any stripped by the host.
+fn listing_headers(headers: &Value) -> bool {
+    let Some(map) = headers.as_object() else {
+        return headers.is_null();
+    };
+    if map.is_empty() {
+        return true;
+    }
+    let Some((name, Value::String(accept))) = map.iter().next() else {
+        return false;
+    };
+    map.len() == 1
+        && name.eq_ignore_ascii_case("accept")
+        && accept.split(',').any(|range| {
+            range
+                .split(';')
+                .next()
+                .unwrap_or("")
+                .trim()
+                .eq_ignore_ascii_case("text/html")
+        })
+}
+
+fn plain_get(args: &Value, method: &Method) -> bool {
+    method == Method::GET
+        && args["body"].is_null()
+        && args["bodyBase64"].is_null()
+        && args["connectAddress"].is_null()
+        && args["followRedirects"] != false
+        && (args["responseType"].is_null() || args["responseType"] == "text")
+        && listing_headers(&args["headers"])
+}
+
 pub(crate) fn site_headers(settings: &Value) -> Result<HeaderMap, Error> {
     let mut headers = HeaderMap::new();
     let raw = settings["siteRequestHeaders"].as_str().unwrap_or("").trim();
@@ -197,6 +231,15 @@ impl NativeHost {
         snapshot
     }
 
+    fn browser_partition(&self, url: &Url, call: &Invocation) -> Option<String> {
+        let read = call.browser_read.as_ref()?;
+        if !park_net::same_site(&read.site, url) {
+            return None;
+        }
+        self.session
+            .browser_partition(call.installed_digest.as_deref()?, url)
+    }
+
     fn request(&self, args: Value, call: &Invocation) -> Result<Value, Error> {
         if args["mode"].as_str() == Some("browser") {
             return self.browser_request(args, call);
@@ -251,6 +294,29 @@ impl NativeHost {
             && req.body.as_ref().is_some_and(|body| body.len() > 2_097_152)
         {
             return Err(Error::Config);
+        }
+        // Avoid a second native trip on the auto path after the exact browser
+        // GET was verified. Delegate all URL and origin checks to browser_request.
+        if args["mode"] == "native"
+            && args["autoFallback"] == true
+            && plain_get(&args, &req.method)
+            && call.read_scope.as_ref().is_some_and(|scope| {
+                scope.is_manual_replay()
+                    && self
+                        .browser_partition(&req.url, call)
+                        .is_some_and(|key| scope.has_verified_read(&req.url, &key))
+            })
+        {
+            let mut response = self
+                .browser_request(args, call)
+                .map_err(|error| match error {
+                    // The browser has already handled this read. Do not mark a
+                    // failed browser connection as eligible for native fallback.
+                    Error::Connection => Error::Network,
+                    other => other,
+                })?;
+            response["verifiedRead"] = json!(true);
+            return Ok(response);
         }
         let timeout =
             Duration::from_millis(args["timeout"].as_u64().unwrap_or(30_000)).min(call.remaining());
@@ -443,7 +509,54 @@ impl NativeHost {
                 .read_scope
                 .as_ref()
                 .is_some_and(|scope| scope.is_single_get());
-        let max_attempts = if replayable && !single_refresh && !(replay && method == Method::POST) {
+        // A successful, verified same-origin GET can rotate session cookies.
+        // This does not grant permission to navigate, redirect or re-prompt.
+        let verified_get = call
+            .read_scope
+            .as_ref()
+            .is_some_and(|s| s.is_manual_replay())
+            && !has_site_headers
+            && method == Method::GET
+            && body.is_none();
+        if verified_get {
+            payload["syncVerifiedSession"] = json!(true);
+        }
+        let listing_get = !has_site_headers && plain_get(&args, &method);
+        let partition = listing_get
+            .then(|| self.browser_partition(&url, call))
+            .flatten();
+        if !replay {
+            if let (Some(read), Some(key)) = (&call.browser_read, &partition) {
+                payload["browserPartition"] = json!(key);
+                if let Some((field, work)) = read.work.lock().ok().and_then(|mut id| id.take()) {
+                    payload[field] = json!(work);
+                }
+            }
+        }
+        if verified_get && listing_get {
+            if let Some(html) = call
+                .read_scope
+                .as_ref()
+                .and_then(|s| s.take_verified_listing(&url))
+            {
+                call.check()?;
+                return Ok(json!({
+                    "status": 200, "url": url.as_str(), "body": html,
+                    "headers": {"content-type": "text/html; charset=utf-8"},
+                    "confirmationRequired": false, "firewallBlocked": false
+                }));
+            }
+            if let (Some(scope), Some(key)) = (&call.read_scope, &partition) {
+                if scope.take_verified_partition(&url, key) {
+                    payload["verifiedPartition"] = json!(key);
+                }
+            }
+        }
+        let max_attempts = if replayable
+            && !single_refresh
+            && !(replay && method == Method::POST)
+            && payload["verifiedPartition"].is_null()
+        {
             3
         } else {
             1
@@ -454,6 +567,11 @@ impl NativeHost {
         for attempt in 0..max_attempts {
             call.check()?;
             if attempt > 0 {
+                if let Some(values) = payload.as_object_mut() {
+                    values.remove("playbackWork");
+                    values.remove("detailWork");
+                    values.remove("browserPartition");
+                }
                 let delay = Duration::from_millis(500 * attempt);
                 if call.remaining() <= delay {
                     return Err(Error::Timeout);
@@ -525,13 +643,33 @@ impl NativeHost {
         {
             return Err(Error::Blocked);
         }
-        if let Some(scope) = call
-            .read_scope
-            .as_ref()
-            .filter(|scope| !scope.is_single_get() || final_url != url)
-        {
-            if method != Method::POST || final_url != url {
+        if let Some(scope) = &call.read_scope {
+            if final_url != url || (!scope.is_single_get() && method != Method::POST) {
                 scope.browser_read(&final_url, &method, body.is_some(), &self.session)?;
+            }
+            if listing_get
+                && final_url == url
+                && response["firewallBlocked"] != true
+                && (response["confirmationRequired"] == true
+                    || response["headers"]["cf-mitigated"] == "challenge")
+            {
+                scope.note_listing_challenge(&url, payload["browserPartition"].as_str());
+            }
+            // A one-use player selection was consumed in the visible session.
+            // Retrying the plugin on a missing HLS playlist would instead open
+            // a fresh detail request. Only this invocation loses auto-refresh.
+            if !replay
+                && scope.is_single_get()
+                && status == 200
+                && final_url == url
+                && payload["playbackWork"].is_string()
+                && payload["browserPartition"].is_string()
+                && response["verifiedPlayback"] == true
+                && response["confirmationRequired"] != true
+                && response["firewallBlocked"] != true
+                && response["headers"]["cf-mitigated"] != "challenge"
+            {
+                scope.side_effect()?;
             }
         }
         let returned_cookies: Vec<String> = response["cookies"]
@@ -670,6 +808,138 @@ mod browser_tests {
             Ok(
                 json!({"status":200,"url":"https://example.com/item","headers":{"content-type":"text/html"},"bodyBase64":"T0s="}),
             )
+        }
+    }
+
+    #[test]
+    fn auto_plugins_keep_origin_and_header_checks_after_native_failure() {
+        use std::rc::Rc;
+        // Simulate just the wire response: record the native GET through the
+        // same scope.hop path, and let the real runtime decide on fallback.
+        struct Offline(NativeHost);
+        impl Capabilities for Offline {
+            fn call(
+                &self,
+                source: &str,
+                op: &str,
+                args: Value,
+                call: &Invocation,
+            ) -> Result<Value, Error> {
+                if op != "request" || args["mode"] == "browser" {
+                    return self.0.call(source, op, args, call);
+                }
+                assert_eq!(args["mode"], "native");
+                assert_eq!(args["autoFallback"], true);
+                assert_eq!(args["method"], "GET");
+                let url = Url::parse(args["url"].as_str().unwrap()).unwrap();
+                call.read_scope.as_ref().unwrap().browser_read(
+                    &url,
+                    &Method::GET,
+                    false,
+                    &self.0.session,
+                )?;
+                Ok(json!({"status":403,"url":url.as_str(),"body":"","headers":{}}))
+            }
+        }
+        #[derive(Default)]
+        struct Challenge(Mutex<Vec<Value>>);
+        impl BrowserTransport for Challenge {
+            fn request(&self, _: &str, input: Value, _: &Invocation) -> Result<Value, Error> {
+                let response = json!({"status":403,"url":input["url"],"confirmationRequired":true,"bodyBase64":""});
+                self.0.lock().unwrap().push(input);
+                Ok(response)
+            }
+        }
+        park_storage::privacy::install(vec![7; 32]).unwrap();
+        let budget = || Invocation::new(Duration::from_secs(5));
+        for (source, script, domain, work, url) in [
+            (
+                "porn91",
+                include_str!("../../../assets/sources/porn91.js"),
+                "91porn.com",
+                "12345678",
+                "https://91porn.com/view_video.php?viewkey=12345678",
+            ),
+            (
+                "koreanbj_recording",
+                include_str!("../../../assets/sources/koreanbj_recording.js"),
+                "koreanbj.club",
+                "demo-%ED%95%9C%EA%B8%80",
+                "https://ww1.koreanbj.club/video/demo-%ED%95%9C%EA%B8%80/",
+            ),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let gate = Arc::new(Challenge::default());
+            let host = Rc::new(Offline(
+                NativeHost::registered_with_browser(
+                    root.path(),
+                    source,
+                    vec![domain.into()],
+                    Value::Null,
+                    &Sessions::new(root.path()),
+                    Arc::new(Transport::new(None, Transport::public_roots()).unwrap()),
+                    None,
+                    Some(gate.clone()),
+                )
+                .unwrap(),
+            ));
+            let digest = "a".repeat(64);
+            let page = Url::parse(url).unwrap();
+            let session = &host.0.session;
+            let entry = page.join("/").unwrap();
+            let previous = session
+                .verification_window(&entry, vec![domain.into()])
+                .unwrap();
+            previous
+                .finish_verification(&entry, &[], "Demo-UA")
+                .unwrap();
+            let key = session.browser_partition(&digest, &entry).unwrap();
+            let mut runtime = crate::SourceRuntime::open(
+                source,
+                script,
+                &crate::test_polyfills(),
+                &host.0.snapshot(),
+                host.clone(),
+                budget(),
+                false,
+            )
+            .unwrap();
+            for (method, field, scope) in [
+                ("detail", "detailWork", park_net::ReadScope::observe()),
+                (
+                    "videos",
+                    "playbackWork",
+                    park_net::ReadScope::observe_single_get(),
+                ),
+            ] {
+                let trace = Arc::new(scope);
+                let mut call = budget().with_read_scope(trace.clone());
+                call.installed_digest = Some(Arc::from(digest.as_str()));
+                let result = runtime.invoke(method, &[work.into()], call).unwrap();
+                assert_eq!(
+                    result["error"]["code"], "CONFIRM_REQUIRED",
+                    "{source}: {method}"
+                );
+                let mut calls = gate.0.lock().unwrap();
+                assert_eq!(calls.len(), 1);
+                let input = calls.pop().unwrap();
+                assert_eq!(input["url"], url);
+                assert_eq!(input["headers"], json!({}));
+                assert_eq!(input["browserPartition"], key);
+                assert_eq!(input[field], work);
+                if method == "videos" {
+                    assert!(trace.playback_challenge(&page));
+                    assert!(trace.replay(&page).is_none());
+                } else {
+                    let ticket = Arc::new(trace.replay(&page).unwrap());
+                    let grant = session
+                        .verification_window(&page, vec![domain.into()])
+                        .unwrap()
+                        .with_browser_partition(&digest, &ticket);
+                    assert_eq!(grant.browser_partition(), Some(key.as_str()));
+                    assert!(ticket.can_stage_verified_listing(&page));
+                }
+            }
         }
     }
 
@@ -816,8 +1086,82 @@ mod browser_tests {
         assert!(!calls.is_empty());
         assert!(calls.iter().all(|call| call["userAgent"] == "Demo-UA"
             && call["redirect"] == "error"
+            && call["syncVerifiedSession"] == true
             && call["allowDocument"] == false
             && call["allowChallenge"] == false));
+    }
+
+    #[test]
+    fn verified_listing_is_parsed_once_without_a_second_browser_request() {
+        struct Gate(Mutex<usize>);
+        impl BrowserTransport for Gate {
+            fn request(&self, _: &str, input: Value, _: &Invocation) -> Result<Value, Error> {
+                *self.0.lock().unwrap() += 1;
+                Ok(
+                    json!({"status":403, "url":input["url"], "confirmationRequired":true, "bodyBase64":""}),
+                )
+            }
+        }
+        let root = tempfile::tempdir().unwrap();
+        let sessions = Sessions::new(root.path());
+        let browser = Arc::new(Gate(Mutex::new(0)));
+        let host = NativeHost::registered_with_browser(
+            root.path(),
+            "demo",
+            vec!["example.com".into()],
+            Value::Null,
+            &sessions,
+            Arc::new(Transport::new(None, Transport::public_roots()).unwrap()),
+            None,
+            Some(browser.clone()),
+        )
+        .unwrap();
+        let page = Url::parse("https://example.com/list?sort=week").unwrap();
+        let args = json!({"url":page.as_str(), "origin":"https://example.com", "method":"GET",
+            "headers":{"Accept":"text/html, */*"}});
+        let challenge = |request: Value| {
+            let trace = Arc::new(park_net::ReadScope::observe());
+            let call = Invocation::new(Duration::from_secs(5)).with_read_scope(trace.clone());
+            let result = host.browser_request(request, &call).unwrap();
+            assert_eq!(result["confirmationRequired"], true);
+            Arc::new(trace.replay(&page).unwrap())
+        };
+        let html = "<article>Demo</article>";
+        let ticket = challenge(args.clone());
+        assert!(ticket.stage_verified_listing(&page, html.into()));
+        let call = Invocation::new(Duration::from_secs(5)).with_read_scope(ticket);
+        let result = host.browser_request(args.clone(), &call).unwrap();
+        assert_eq!(result["status"], 200);
+        assert_eq!(result["body"], html);
+        assert_eq!(*browser.0.lock().unwrap(), 1);
+        assert_eq!(
+            host.browser_request(args.clone(), &call).unwrap()["status"],
+            403
+        );
+        assert_eq!(*browser.0.lock().unwrap(), 2);
+
+        for change in [
+            json!({"method":"HEAD"}),
+            json!({"method":"POST","readOnly":true,"body":"query"}),
+            json!({"headers":{"x-demo":"custom"}}),
+            json!({"headers":{"Authorization":"demo"}}),
+            json!({"headers":{"accept":"application/json"}}),
+            json!({"responseType":"base64"}),
+            json!({"url":"https://example.com/list?sort=day"}),
+        ] {
+            let mut alternate = args.clone();
+            alternate
+                .as_object_mut()
+                .unwrap()
+                .extend(change.as_object().unwrap().clone());
+            assert!(!challenge(alternate.clone()).stage_verified_listing(&page, html.into()));
+            let ticket = challenge(args.clone());
+            assert!(ticket.stage_verified_listing(&page, html.into()));
+            let call = Invocation::new(Duration::from_secs(5)).with_read_scope(ticket);
+            assert!(!host
+                .browser_request(alternate, &call)
+                .is_ok_and(|v| v["status"] == 200));
+        }
     }
 
     #[test]

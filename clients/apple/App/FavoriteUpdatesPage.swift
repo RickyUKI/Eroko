@@ -49,7 +49,7 @@ import SwiftUI
   let incognito: Bool
   let tr: (String) -> String
   let back: () -> Void
-  @EnvironmentObject private var downloads: DownloadQueue
+  @Environment(DownloadQueue.self) private var downloads
   @State private var model = FavoriteUpdateModel()
   @State private var category: Int64?
   @State private var showFilters = false

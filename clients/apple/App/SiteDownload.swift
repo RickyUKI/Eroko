@@ -8,7 +8,7 @@ import SwiftUI
   let work: LibraryWork
   let tr: (String) -> String
   @Environment(\.dismiss) private var dismiss
-  @EnvironmentObject private var queue: DownloadQueue
+  @Environment(DownloadQueue.self) private var queue
   @State private var selected: Set<String>
   @State private var pickingLine = false
   @State private var grant: VideoLines?
@@ -148,6 +148,7 @@ private struct ChapterSelectionRow: View {
 }
 
 @MainActor struct SiteChapterDirectory: View {
+  @Environment(\.colorScheme) private var scheme
   let session: ProgressSession
   let library: SourceLibrary
   let detail: SiteWork
@@ -206,7 +207,7 @@ private struct ChapterSelectionRow: View {
                   if readIDs.contains(row.id) { Image(systemName: "checkmark.circle.fill").foregroundStyle(ParkTone.mint).accessibilityLabel(tr("已读")) }
                   Image(systemName: "chevron.forward").font(.caption.bold()).foregroundStyle(.secondary)
                 }.padding(.horizontal, 15).padding(.vertical, 8).frame(minHeight: 56)
-                 .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 17))
+                 .background(NextTheme.paper(scheme), in: RoundedRectangle(cornerRadius: 17))
                  .overlay(RoundedRectangle(cornerRadius: 17).strokeBorder(current ? Color.accentColor : .clear))
                  .contentShape(Rectangle())
               }.buttonStyle(.plain).contextMenu {
@@ -292,6 +293,7 @@ private struct ChapterSelectionRow: View {
   let play: (OfflineChapter) -> Void
   @State private var reverse = false
   @State private var chosenGroup: Int?
+  @Environment(\.colorScheme) private var scheme
   @Environment(\.sizeCategory) private var size
   private let batch = 24
   private var resumeIndex: Int? { episodes.firstIndex { $0.id == current } }
@@ -339,25 +341,26 @@ private struct ChapterSelectionRow: View {
           Spacer()
           Image(systemName: "chevron.up.chevron.down").font(.subheadline.bold())
         }.padding(.horizontal, 16).padding(.vertical, 10)
-          .background(NextTheme.accent.opacity(0.12), in: Capsule())
+          .parkFilterPill(active: false)
       }.buttonStyle(.plain).accessibilityIdentifier("episode-range")
     } else {
       ScrollViewReader { proxy in
         ScrollView(.horizontal, showsIndicators: false) {
-          HStack(spacing: 8) {
-            ForEach(ranges, id: \.self) { offset in
-              Button { chosenGroup = offset } label: {
-                Text(rangeTitle(offset))
-                  .font(.subheadline.monospacedDigit().weight(.semibold))
-                  .padding(.horizontal, 15).padding(.vertical, 8)
-                  .foregroundStyle(start == offset ? Color.white : Color.primary)
-                  .background(start == offset ? NextTheme.accent : Color.secondary.opacity(0.1), in: Capsule())
-                  .frame(minHeight: 44).contentShape(Rectangle())
-              }.buttonStyle(.plain).id(offset)
-                .accessibilityAddTraits(start == offset ? .isSelected : [])
-                .accessibilityIdentifier("episode-group-" + String(offset))
+          ParkGlassGroup {
+            HStack(spacing: 10) {
+              ForEach(ranges, id: \.self) { offset in
+                Button { chosenGroup = offset } label: {
+                  Text(rangeTitle(offset))
+                    .font(.subheadline.monospacedDigit().weight(.semibold))
+                    .padding(.horizontal, 15).padding(.vertical, 8)
+                    .foregroundStyle(start == offset ? NextTheme.tint(scheme) : Color.primary)
+                    .parkFilterPill(active: start == offset)
+                }.buttonStyle(.plain).id(offset)
+                  .accessibilityAddTraits(start == offset ? .isSelected : [])
+                  .accessibilityIdentifier("episode-group-" + String(offset))
+              }
             }
-          }
+          }.padding(.vertical, 4)
         }.onAppear { proxy.scrollTo(start, anchor: .center) }
          .onChange(of: start) { _, value in proxy.scrollTo(value, anchor: .center) }
       }
@@ -376,7 +379,7 @@ private struct ChapterSelectionRow: View {
       .padding(.horizontal, 5).padding(.vertical, 9)
       .frame(maxWidth: .infinity, minHeight: 48)
       .foregroundStyle(active ? Color.white : Color.primary)
-      .background(active ? NextTheme.accent : Color.secondary.opacity(0.10),
+      .background(active ? NextTheme.accent : NextTheme.paper(scheme),
                   in: RoundedRectangle(cornerRadius: 14, style: .continuous))
       .contentShape(Rectangle())
     }.buttonStyle(.plain)
@@ -406,18 +409,18 @@ private struct ChapterSelectionRow: View {
         let episode = episodes[resumeIndex]
         Button { play(episode) } label: {
           HStack(spacing: 12) {
-            Image(systemName: "play.circle.fill").font(.title).foregroundStyle(NextTheme.accent)
+            Image(systemName: "play.circle.fill").font(.title).foregroundStyle(NextTheme.tint(scheme))
             VStack(alignment: .leading, spacing: 5) {
-              Text(tr("上次看到这里")).font(.caption).foregroundStyle(.secondary)
+              Text(tr("上次看到这里")).font(.caption).foregroundStyle(NextTheme.muted(scheme))
               Text(episode.title).font(.subheadline.weight(.semibold)).multilineTextAlignment(.leading)
               if let progress, progress.key.chapterId == episode.id, progress.durationSeconds > 0 {
                 ProgressView(value: min(1, max(0, Double(progress.positionSeconds) / Double(progress.durationSeconds))))
-                  .tint(NextTheme.accent)
+                  .tint(NextTheme.tint(scheme))
               }
             }
             Spacer(minLength: 4)
             Image(systemName: "chevron.forward").font(.footnote.weight(.bold)).foregroundStyle(.secondary)
-          }.padding(12).background(NextTheme.accent.opacity(0.1), in: RoundedRectangle(cornerRadius: 16))
+          }.padding(12).parkGlass(radius: 16, interactive: true)
         }.buttonStyle(.plain).accessibilityIdentifier("episode-continue")
       }
       if episodes.count > batch { groupBar }

@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 import Network
 import WebKit
 #if canImport(UIKit)
@@ -9,26 +10,38 @@ public enum SiteVerificationState: String, Sendable {
   case unavailable, pending, login, ready
 }
 
+public enum SiteClearance: Sendable {
+  case missing, existing, fresh
+}
+
 /// A normal page alone isn't proof of verification. Require a visible gate
 /// followed by a usable document or a newly issued clearance, then stability.
 public struct SiteVerificationProgress {
   private var sawChallenge = false
-  private var candidate: URL?
+  private var candidate: (url: URL, clearance: SiteClearance)?
+  private var requiresClearance = false
+  public private(set) var canConfirm = false
 
   public init() {}
 
-  public mutating func navigating(challenge: Bool = false) {
+  public mutating func navigating(challenge: Bool = false, cloudflare: Bool = false) {
     candidate = nil
-    if challenge { sawChallenge = true }
+    canConfirm = false
+    if cloudflare { requiresClearance = true }
+    if challenge || cloudflare { sawChallenge = true }
   }
 
-  public mutating func observe(_ state: SiteVerificationState, at url: URL, freshClearance: Bool) -> Bool {
-    guard state == .ready, sawChallenge || freshClearance else {
+  public mutating func observe(_ state: SiteVerificationState, at url: URL, clearance: SiteClearance) -> Bool {
+    guard state == .ready, !requiresClearance || clearance != .missing else {
       navigating(challenge: state == .pending)
       return false
     }
-    defer { candidate = url }
-    return candidate == url
+    let stable = candidate?.url == url && candidate?.clearance == clearance
+    candidate = (url, clearance)
+    // A still-valid existing clearance may be reused with explicit consent.
+    // It is not evidence that the current challenge issued a new session.
+    canConfirm = !requiresClearance || stable
+    return stable && (clearance == .fresh || (sawChallenge && !requiresClearance))
   }
 }
 
@@ -123,6 +136,21 @@ public enum SiteWindowCookies {
     return path == cookie.path || path.hasPrefix(cookie.path.hasSuffix("/") ? cookie.path : cookie.path + "/")
   }
 
+  /// A token for a callback path alone cannot authorize the original request.
+  public static func clearance(_ cookies: [HTTPCookie], initial: Set<String>,
+                               document: URL, request: URL) -> SiteClearance {
+    guard let host = request.host?.lowercased(), request.scheme == "https", document.scheme == "https",
+          (document.port ?? 443) == (request.port ?? 443) else { return .missing }
+    var result = SiteClearance.missing
+    for cookie in cookies where cookie.name == "cf_clearance" && !cookie.value.isEmpty {
+      guard (cookie.expiresDate ?? .distantFuture) > Date(), matches(cookie, host: host, url: document),
+            matches(cookie, host: host, url: request) else { continue }
+      if !initial.contains(cookie.value) { return .fresh }
+      result = .existing
+    }
+    return result
+  }
+
   public static func headers(_ cookies: [HTTPCookie], host: String, url: URL) -> [String] {
     var rows = [String]()
     let formatter = DateFormatter()
@@ -146,6 +174,87 @@ public enum SiteWindowCookies {
   }
 }
 
+public enum SiteImageVerification: Sendable {
+  case site(PlaybackConfirmation)
+  case external(ImageHostVisit)
+}
+
+/// A user-opened image host has its own temporary WebKit store. It never
+/// imports or exports cookies, including those belonging to the source.
+@MainActor public final class ImageHostVisit {
+  fileprivate struct Scope: Hashable {
+    let service: UUID
+    let source: String
+    let host: String
+  }
+  private struct Pending: Hashable {
+    let scope: Scope
+    let digest: SHA256.Digest
+    init(_ scope: Scope, _ url: URL) {
+      self.scope = scope
+      digest = SHA256.hash(data: Data(url.absoluteString.utf8))
+    }
+  }
+  fileprivate static var generation = UUID()
+  private static var pending: [Pending: ContinuousClock.Instant] = [:]
+  private static var grants: [Scope: WKWebsiteDataStore] = [:]
+  private let epoch = ImageHostVisit.generation
+  private let key: Pending
+  private let scope: Scope
+  private let proxy: URL?
+  public let url: URL
+  public var active: Bool {
+    guard epoch == Self.generation, let expiry = Self.pending[key] else { return false }
+    return expiry > .now
+  }
+
+  fileprivate static func record(_ scope: Scope, url: URL, generation: UUID) {
+    guard generation == Self.generation else { return }
+    let now = ContinuousClock.now
+    pending = pending.filter { $0.value > now }
+    if pending.count >= 128, let oldest = pending.min(by: { $0.value < $1.value }) {
+      pending[oldest.key] = nil
+    }
+    pending[Pending(scope, url)] = now.advanced(by: .seconds(300))
+  }
+
+  fileprivate init?(scope: Scope, url: URL, proxy: URL?) {
+    let key = Pending(scope, url)
+    guard let expiry = Self.pending[key], expiry > .now else { return nil }
+    self.key = key
+    self.scope = scope
+    self.url = url
+    self.proxy = proxy
+  }
+
+  public static func reset() {
+    VerifiedSiteSession.reset()
+    generation = UUID()
+    pending.removeAll()
+    grants.removeAll()
+  }
+
+  public func prepare(_ view: WKWebView) throws {
+    let store = view.configuration.websiteDataStore
+    guard active, !store.isPersistent else { throw CancellationError() }
+    SiteWindowCookies.configure(store, proxy: proxy)
+  }
+
+  public func finish(_ view: WKWebView) throws {
+    let store = view.configuration.websiteDataStore
+    guard active, !store.isPersistent, view.url == url, !view.isLoading else { throw CancellationError() }
+    Self.pending = Self.pending.filter { $0.key.scope != scope }
+    if Self.grants.count >= 4, let first = Self.grants.keys.first { Self.grants[first] = nil }
+    Self.grants[scope] = store
+    Task { @MainActor [scope, weak store] in
+      try? await Task.sleep(for: .seconds(900))
+      if Self.grants[scope] === store { Self.grants[scope] = nil }
+    }
+  }
+
+  fileprivate static func grant(for scope: Scope) -> WKWebsiteDataStore? { grants[scope] }
+}
+
 /// UniFFI invokes the synchronous callback on a worker thread. WebKit stays on the main actor.
 final class AppleSourceBrowser: SourceBrowser, @unchecked Sendable {
   private final class Reply: @unchecked Sendable {
@@ -160,6 +269,14 @@ final class AppleSourceBrowser: SourceBrowser, @unchecked Sendable {
   private struct Session: Hashable {
     let source: String
     let id: String
+  }
+
+  private let serviceID = UUID()
+
+  @MainActor func imageVisit(source: String, url: URL) -> ImageHostVisit? {
+    guard let host = url.host?.lowercased() else { return nil }
+    let scope = ImageHostVisit.Scope(service: serviceID, source: source, host: host)
+    return ImageHostVisit(scope: scope, url: url, proxy: proxy)
   }
 
   @MainActor private var pages: [String: BrowserPage] = [:]
@@ -311,11 +428,23 @@ final class AppleSourceBrowser: SourceBrowser, @unchecked Sendable {
     }
     defer { slots.signal() }
     let context = BrowserContext(input)
+    let verifiedRead = VerifiedSiteSession.Read(source: source, input: input)
+    // Only an exact, approved external image origin may use a temporary
+    // viewer. The default route stays credential-free, even for redirects.
+    let external = BrowserContext.externalImage(input)
+    let scope = (external?.host?.lowercased()).map { ImageHostVisit.Scope(service: serviceID, source: source, host: $0) }
     DispatchQueue.main.async { [self] in
       if self.cancelled.remove(id) != nil || session.map({ self.closed.contains($0) }) == true {
         reply.send(#"{"error":"CANCELLED"}"#)
         return
       }
+      if let verifiedRead, let result = VerifiedSiteSession.takePlayback(for: verifiedRead) {
+        reply.send(result)
+        return
+      }
+      let verifiedStore = verifiedRead.flatMap { VerifiedSiteSession.store(for: $0) }
+      let imageGeneration = ImageHostVisit.generation
+      let imageStore = scope.flatMap { ImageHostVisit.grant(for: $0) }
       let page: BrowserPage
       if let session, let existing = self.mediaPages[session], !existing.closed {
         guard existing.origin == url && existing.domains == domains else {
@@ -325,18 +454,25 @@ final class AppleSourceBrowser: SourceBrowser, @unchecked Sendable {
         page = existing
       } else {
         let previous = reusable ? self.idle.removeValue(forKey: key)?.page : nil
-        if let previous, previous.canReuse(context, domains: domains) {
+        if let previous, verifiedStore == nil, previous.canReuse(context, domains: domains) {
           page = previous
         } else {
           previous?.close(#"{"error":"CANCELLED"}"#)
-          page = BrowserPage(origin: url, domains: domains, media: session != nil, proxy: self.proxy)
+          page = BrowserPage(origin: url, domains: domains, media: session != nil, proxy: self.proxy,
+                             imageStore: imageStore, verifiedStore: verifiedStore,
+                             verifiedRead: verifiedStore == nil ? nil : verifiedRead)
         }
         if let session { self.mediaPages[session] = page }
         page.start(input: context, deadline: deadline)
       }
       self.pages[id] = page
       page.enqueue(id: id, payload: payload) { [weak self, weak page] value in
-        if let self, let page, reusable, page.reusable, self.idle.count < 3,
+        if let scope, let external, value.utf8.count <= 65536,
+           let result = try? JSONSerialization.jsonObject(with: Data(value.utf8)) as? [String: Any],
+           result["confirmationRequired"] as? Bool == true, result["url"] as? String == external.absoluteString {
+          ImageHostVisit.record(scope, url: external, generation: imageGeneration)
+        }
+        if let self, let page, reusable, verifiedStore == nil, page.reusable, self.idle.count < 3,
            self.idle[key] == nil {
           self.idle[key] = (page, id)
           DispatchQueue.main.asyncAfter(deadline: .now() + 30) { [weak self] in
@@ -408,10 +544,18 @@ final class AppleSourceBrowser: SourceBrowser, @unchecked Sendable {
       input.allowsReuse && view.customUserAgent == input.agent && seed == input.cookies
   }
 
-  init(origin: URL, domains: [String], media: Bool, proxy: URL?) {
+  private let isolatedImage: Bool
+  private let verifiedRead: VerifiedSiteSession.Read?
+
+  init(origin: URL, domains: [String], media: Bool, proxy: URL?, imageStore: WKWebsiteDataStore? = nil,
+       verifiedStore: WKWebsiteDataStore? = nil, verifiedRead: VerifiedSiteSession.Read? = nil) {
     let configuration = WKWebViewConfiguration()
-    configuration.websiteDataStore = .nonPersistent()
-    SiteWindowCookies.configure(configuration.websiteDataStore, proxy: proxy)
+    isolatedImage = imageStore != nil
+    self.verifiedRead = verifiedRead
+    configuration.websiteDataStore = imageStore ?? verifiedStore ?? .nonPersistent()
+    if imageStore == nil && verifiedStore == nil {
+      SiteWindowCookies.configure(configuration.websiteDataStore, proxy: proxy)
+    }
     view = WKWebView(frame: .zero, configuration: configuration)
     self.origin = origin
     self.domains = domains
@@ -442,7 +586,9 @@ final class AppleSourceBrowser: SourceBrowser, @unchecked Sendable {
        (url.port ?? 443) == (origin.port ?? 443) {
       documentURL = url
     }
-    let rows = input.cookies
+    // The confirmed store already has WebKit's latest cookies. Re-seeding
+    // it from an earlier request can overwrite a rotation by the website.
+    let rows = verifiedRead == nil ? input.cookies : []
     seed = rows
     Task { @MainActor in
       for row in rows {
@@ -504,7 +650,7 @@ final class AppleSourceBrowser: SourceBrowser, @unchecked Sendable {
     guard ready, !closed, current == nil, !queue.isEmpty else { return }
     let job = queue.removeFirst()
     current = job
-    view.callAsyncJavaScript(Self.script, arguments: ["payload": job.payload],
+    view.callAsyncJavaScript(Self.script, arguments: ["payload": job.payload, "isolatedImage": isolatedImage],
                              in: nil, in: .defaultClient) { [weak self] result in
       guard let self, self.current?.id == job.id else { return }
       let raw = (try? result.get() as? String) ?? #"{"error":"NETWORK"}"#
@@ -610,6 +756,15 @@ final class AppleSourceBrowser: SourceBrowser, @unchecked Sendable {
           let encoded = try? JSONSerialization.data(withJSONObject: value)
           complete(id, encoded.map { String(decoding: $0, as: UTF8.self) } ?? #"{"error":"CONFIG"}"#)
           return
+        }
+      }
+      if let read = verifiedRead, !read.playback, let page = read.detail, read.address == address,
+         value["confirmationRequired"] as? Bool != true, !recovering, documentURL == url {
+        let version = generation
+        let choices = try? await page.captureChoices(in: view)
+        guard !closed, current?.id == id else { return }
+        if generation == version {
+          VerifiedSiteSession.rememberChoices(choices, for: read, in: view)
         }
       }
       value["cookies"] = headers
@@ -976,10 +1131,10 @@ final class AppleSourceBrowser: SourceBrowser, @unchecked Sendable {
     const controller = globalThis.controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), p.timeoutMs || 30000);
     try {
-      const redirect = p.redirect === 'error' ? 'manual' : 'follow';
+      const redirect = isolatedImage || p.redirect === 'error' ? 'manual' : 'follow';
       const r = await fetch(p.url, {
         method: p.method, headers: p.headers, body: p.body ?? undefined,
-        credentials: p.credentials || 'include', redirect,
+        credentials: isolatedImage ? 'same-origin' : (p.credentials || 'include'), redirect,
         signal: controller.signal
       });
       if (redirect === 'manual' &&
@@ -1072,7 +1227,7 @@ final class AppleSourceBrowser: SourceBrowser, @unchecked Sendable {
 
 // Construct this value before crossing into the WebKit actor. Never send
 // untyped JSON, cookie jars or request bodies across executors.
-private struct BrowserContext: Sendable {
+struct BrowserContext: Sendable {
   let allowsReuse: Bool
   let syncCookies: Bool
   let agent: String?
@@ -1082,16 +1237,50 @@ private struct BrowserContext: Sendable {
 
   init(_ input: [String: Any]) {
     allowsReuse = input["resetContext"] as? Bool != true
-    syncCookies = input["documentDomains"] == nil && input["credentials"] as? String != "omit" &&
-      input["allowDocument"] as? Bool != false
+    let allowDocument = input["allowDocument"] as? Bool != false
+    let source = input["documentDomains"] == nil && input["mediaSession"] == nil &&
+      input["credentials"] as? String != "omit"
+    syncCookies = source && (allowDocument || Self.verifiedReplay(input))
     agent = input["userAgent"] as? String
     cookies = input["cookies"] as? [[String: String]] ?? []
     headers = input["headers"] as? [String: String] ?? [:]
-    if input["method"] as? String == "GET", input["redirect"] as? String != "error",
+    if allowDocument, input["method"] as? String == "GET", input["redirect"] as? String != "error",
        input["responseType"] as? String != "base64", input["body"] == nil || input["body"] is NSNull,
        headers.isEmpty || (headers.count == 1 && headers["accept"]?.lowercased().contains("text/html") == true),
        let address = input["url"] as? String {
       document = URL(string: address)
     } else { document = nil }
+  }
+
+  static func externalImage(_ input: [String: Any]) -> URL? {
+    let headers = input["headers"] as? [String: String] ?? [:]
+    guard headers.keys.allSatisfy({ ["accept", "accept-language", "origin", "referer"].contains($0.lowercased()) }),
+          input["userAgent"] == nil, input["hasSiteHeaders"] == nil, input["mediaSession"] == nil,
+          input["credentials"] as? String == "omit", input["allowChallenge"] as? Bool == false,
+          input["method"] as? String == "GET", input["body"] == nil,
+          (input["cookies"] as? [[String: String]])?.isEmpty == true,
+          let raw = input["url"] as? String, let url = URL(string: raw), raw.utf8.count <= 8192, url.fragment == nil,
+          let base = input["origin"] as? String, let origin = URL(string: base),
+          origin.scheme == "https", (origin.port ?? 443) == 443, origin.user == nil, origin.password == nil,
+          origin.query == nil, origin.fragment == nil, origin.path.isEmpty || origin.path == "/",
+          let host = url.host?.lowercased(), input["documentDomains"] as? [String] == [host],
+          (input["domains"] as? [String])?.contains(host) == true,
+          SitePagePolicy.verification(origin).permits(url) else { return nil }
+    return url
+  }
+
+  // A successful read may renew the verified session without permitting a
+  // top-level navigation, redirect, form submission or a second challenge.
+  private static func verifiedReplay(_ input: [String: Any]) -> Bool {
+    guard input["syncVerifiedSession"] as? Bool == true, input["hasSiteHeaders"] as? Bool != true,
+          input["method"] as? String == "GET", input["body"] == nil || input["body"] is NSNull,
+          input["redirect"] as? String == "error", input["allowChallenge"] as? Bool == false,
+          input["allowConfirmation"] as? Bool == false,
+          let address = input["url"] as? String, let url = URL(string: address),
+          let base = input["origin"] as? String, let origin = URL(string: base),
+          let host = origin.host?.lowercased(), host == url.host?.lowercased(),
+          origin.scheme == "https", url.scheme == "https", (origin.port ?? 443) == (url.port ?? 443),
+          url.user == nil, url.password == nil else { return false }
+    return true
   }
 }

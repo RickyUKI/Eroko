@@ -8,12 +8,12 @@ import WebKit
   typealias PlatformWebView = NSViewRepresentable
 #endif
 
-@MainActor final class OriginalNavigation: ObservableObject {
-  weak var page: WKWebView?
-  @Published private(set) var host: String?
-  @Published private(set) var back = false
-  @Published private(set) var forward = false
-  @Published var loginDocumentReady = false
+@MainActor @Observable final class OriginalNavigation {
+  @ObservationIgnored weak var page: WKWebView?
+  private(set) var host: String?
+  private(set) var back = false
+  private(set) var forward = false
+  var loginDocumentReady = false
 
   func update(_ view: WKWebView) {
     page = view
@@ -211,7 +211,7 @@ import WebKit
       let permit = policy.permits(response.response.url, subframe: !response.isForMainFrame)
         && ((200..<400).contains(status) || interstitial) && response.canShowMIMEType
       if response.isForMainFrame && permit {
-        verification?.response(view, status: status, challenge: challenge)
+        verification?.response(view, status: status, challenge: challenge, mimeType: response.response.mimeType)
         #if os(iOS)
           if case .video = policy, verification == nil, !challenge,
              response.response.mimeType?.lowercased() == "text/html" {

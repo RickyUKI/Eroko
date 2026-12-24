@@ -2,11 +2,11 @@ import SwiftUI
 import ParkCore
 import ImageIO
 
-@MainActor final class VoiceSequenceState: ObservableObject {
-  @Published var joined=false
+@MainActor @Observable final class VoiceSequenceState {
+  var joined=false
   var rate: Float = 1
-  @Published private(set) var durations:[String:Int64]=[:]
-  private var pending:(String,Int64)?
+  private(set) var durations:[String:Int64]=[:]
+  @ObservationIgnored private var pending:(String,Int64)?
   func length(_ id:String,_ seconds:Double) {
     guard let ms = NextEngine.milliseconds(seconds), ms > 0, durations[id] != ms else { return }
     durations[id] = ms
@@ -20,7 +20,7 @@ import ImageIO
 
 @MainActor struct VoiceSequencePanel:View {
   @Environment(\.colorScheme) private var scheme
-  @ObservedObject var state:VoiceSequenceState
+  @Bindable var state:VoiceSequenceState
   let tracks:[VoiceNode]
   let current:String
   let choices:(VoiceNode)->[VoiceNode]
@@ -243,7 +243,7 @@ struct VoiceWorkInformation {
   @State private var child: VoiceNode?
   @State private var playOnOpen = true
   @State private var sequence:[VoiceNode]=[]
-  @StateObject private var voiceTimeline=VoiceSequenceState()
+  @State private var voiceTimeline=VoiceSequenceState()
   @State private var mediaFilter="all"
   @State private var languageFilter="all"
   @State private var refreshing=false
@@ -254,11 +254,11 @@ struct VoiceWorkInformation {
   @State private var loading = false
   @State private var selecting = false
   @State private var problem: String?
-  @EnvironmentObject private var queue: DownloadQueue
+  @Environment(DownloadQueue.self) private var queue
   @State private var savingNodes=Set<String>()
   @State private var savedNodes=Set<String>()
   @State private var failedNodes=Set<String>()
-  @StateObject private var prompt = SitePrompt()
+  @State private var prompt = SitePrompt()
 
   private func closeChild() {
     if child != nil {
@@ -653,7 +653,7 @@ enum VoiceScriptPage {
   let back: () -> Void
   @State private var folder: VoiceFolder?
   @State private var selected: VoiceNode?
-  @StateObject private var voiceTimeline=VoiceSequenceState()
+  @State private var voiceTimeline=VoiceSequenceState()
   @State private var playOnOpen = true
   @State private var failed = false
   @State private var attempt = 0

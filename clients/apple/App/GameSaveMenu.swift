@@ -3,7 +3,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 import WebKit
 
-@MainActor final class GamePageControls: ObservableObject {
+@MainActor final class GamePageControls {
   private weak var view: WKWebView?
   private var generation = UUID()
   private var keyboard = GameKeyboard()

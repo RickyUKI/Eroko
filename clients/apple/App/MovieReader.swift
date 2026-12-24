@@ -1,4 +1,5 @@
 import AVKit
+import Observation
 import ParkCore
 import SwiftUI
 import Combine
@@ -70,8 +71,8 @@ private final class VoiceCommandTicket: @unchecked Sendable {
   }
 }
 
-@MainActor
-private final class MoviePlayback: ObservableObject, PlaybackOwner {
+@MainActor @Observable
+private final class MoviePlayback: PlaybackOwner {
   struct Line {
     let index: Int
     let label: String
@@ -107,39 +108,42 @@ private final class MoviePlayback: ObservableObject, PlaybackOwner {
     }
   }
   // Presenting the player above the reader must not end the media session.
-  var presentingFullScreen = false
-  @Published private(set) var player: AVPlayer?
-  @Published private(set) var web: WebPlayback?
-  @Published private(set) var webPaused = true
-  @Published private(set) var failed = false
-  @Published private(set) var confirmation: PlaybackConfirmation?
-  @Published private(set) var failureMessage: String?
-  private var playbackLibrary: SourceLibrary?
-  @Published private(set) var saveFailed = false
-  @Published private(set) var options: [VideoLine] = []
-  @Published private(set) var selectedLine: Int?
+  @ObservationIgnored var presentingFullScreen = false
+  private(set) var player: AVPlayer?
+  private(set) var web: WebPlayback?
+  private(set) var webPaused = true
+  private(set) var failed = false
+  private(set) var confirmation: PlaybackConfirmation?
+  private(set) var failureMessage: String?
+  @ObservationIgnored private var playbackLibrary: SourceLibrary?
+  private(set) var saveFailed = false
+  private(set) var options: [VideoLine] = []
+  private(set) var selectedLine: Int?
   private(set) var session: ProgressSession?
-  private var media: Media?
-  private var preparingAsset: AVURLAsset?
-  private var preparingPlayer: AVPlayer?
-  private var statusObservation: NSKeyValueObservation?
-  private var itemObservation: NSKeyValueObservation?
-  private var waitingSince: TimeInterval?
-  @Published private(set) var buffering = false
-  private var identity = UUID()
-  private var bundleKey: ChapterKey?
-  private var key: ChapterKey?
-  private var title = ""
-  private var incognito = false
-  private var playlistPermission: AuthorPlaylistPermission?
-  @Published private(set) var temporarySpeed = false
-  private var priorRate: Float = 1
-  private var stamp: Int64 = 0
-  private var lastPosition: Int64?
-  private var duration: Int64?
-  private var savedDuration: Int64?
-  private var pending: Task<Bool, Never>?
-  private var draining: Task<Void, Never>?
+  @ObservationIgnored private var media: Media?
+  @ObservationIgnored private var preparingAsset: AVURLAsset?
+  @ObservationIgnored private var preparingPlayer: AVPlayer?
+  @ObservationIgnored private var readiness: AsyncStream<Void>.Continuation?
+  @ObservationIgnored private var confirmationTask: Task<Void, Never>?
+  @ObservationIgnored private var standby = false
+  @ObservationIgnored private var statusObservation: NSKeyValueObservation?
+  @ObservationIgnored private var itemObservation: NSKeyValueObservation?
+  @ObservationIgnored private var waitingSince: TimeInterval?
+  private(set) var buffering = false
+  @ObservationIgnored private(set) var identity = UUID()
+  @ObservationIgnored private var bundleKey: ChapterKey?
+  @ObservationIgnored private var key: ChapterKey?
+  @ObservationIgnored private var title = ""
+  @ObservationIgnored private var incognito = false
+  @ObservationIgnored private var playlistPermission: AuthorPlaylistPermission?
+  private(set) var temporarySpeed = false
+  @ObservationIgnored private var priorRate: Float = 1
+  @ObservationIgnored private var stamp: Int64 = 0
+  @ObservationIgnored private var lastPosition: Int64?
+  @ObservationIgnored private var duration: Int64?
+  @ObservationIgnored private var savedDuration: Int64?
+  @ObservationIgnored private var pending: Task<Bool, Never>?
+  @ObservationIgnored private var draining: Task<Void, Never>?
 
   func load(key: ChapterKey, title: String, incognito: Bool, library: SourceLibrary?, postAttachment: Data? = nil,
             bundle: ChapterKey?,
@@ -216,9 +220,9 @@ private final class MoviePlayback: ObservableObject, PlaybackOwner {
         url: url, options: [AVURLAssetReferenceRestrictionsKey: NSNumber(value: policy.rawValue)])
       preparingAsset = asset
       let item = AVPlayerItem(asset: asset, automaticallyLoadedAssetKeys: ["playable"])
-      // Only the current item owns a buffer. Keep the initial request short on HLS.
+      // Leave local files and recordings to AVFoundation. Warm slots need only a small head start.
       if recording == nil && library != nil && !url.isFileURL {
-        item.preferredForwardBufferDuration = url.pathExtension == "m3u8" ? 3 : 5
+        item.preferredForwardBufferDuration = standby ? 1 : 3
         item.canUseNetworkResourcesForLiveStreamingWhilePaused = false
       }
       let player = AVPlayer(playerItem: item)
@@ -226,7 +230,7 @@ private final class MoviePlayback: ObservableObject, PlaybackOwner {
       preparingPlayer = player
       // HLS/live media can have no finite duration. The item, not duration metadata,
       // determines readiness. Closing or switching lines cancels this wait.
-      try await Self.awaitReady(item)
+      try await awaitReady(item)
       try Task.checkCancellation()
       guard identity == generation else { throw CancellationError() }
       let end = NextEngine.playbackSeconds(item.duration.seconds).flatMap { $0 > 0 ? $0 : nil }
@@ -243,10 +247,6 @@ private final class MoviePlayback: ObservableObject, PlaybackOwner {
         guard identity == generation else { throw CancellationError() }
         if !reached && initialOffsetMS != nil { throw SourceFailure.Timeout }
         if item.status == .failed { throw item.error ?? SourceFailure.Network }
-      }
-      if recording == nil && library != nil, !ErokoBudget.constrained,
-         end != nil, item.preferredForwardBufferDuration > 0 {
-        item.preferredForwardBufferDuration = 12
       }
       let start = NextEngine.playbackSeconds(player.currentTime().seconds, duration: end) ?? 0
       self.session = session
@@ -271,6 +271,11 @@ private final class MoviePlayback: ObservableObject, PlaybackOwner {
         Task { @MainActor [weak self, weak player] in
           guard let self, let player, self.player === player else { return }
           let waiting = player.timeControlStatus == .waitingToPlayAtSpecifiedRate
+          if player.timeControlStatus == .playing, !self.standby, !ErokoBudget.constrained,
+             let item = player.currentItem, item.preferredForwardBufferDuration > 0,
+             item.preferredForwardBufferDuration < 12, item.duration.seconds.isFinite, item.duration.seconds > 0 {
+            item.preferredForwardBufferDuration = 12
+          }
           self.buffering = waiting
           self.waitingSince = waiting ? (self.waitingSince ?? ProcessInfo.processInfo.systemUptime) : nil
           if player.timeControlStatus == .paused {
@@ -307,14 +312,39 @@ private final class MoviePlayback: ObservableObject, PlaybackOwner {
     }
   }
 
-  static func awaitReady(_ item: AVPlayerItem) async throws {
-    let deadline = ProcessInfo.processInfo.systemUptime + 30
-    while item.status == .unknown {
+  // The initial observation closes the race with an item that became ready while attaching.
+  // Finishing the stream is idempotent even if timeout, cancellation and KVO arrive together.
+  private func awaitReady(_ item: AVPlayerItem) async throws {
+    if item.status == .unknown {
+      let (events, signal) = AsyncStream<Void>.makeStream()
+      readiness = signal
+      // Some AVFoundation versions notify without a bridged newValue for the status enum.
+      let observer = item.observe(\.status, options: [.initial, .new]) { current, _ in
+        if current.status != .unknown { signal.finish() }
+      }
+      let timer = Task {
+        try await Task.sleep(for: .seconds(30))
+        signal.finish()
+      }
+      defer {
+        timer.cancel()
+        observer.invalidate()
+        if preparingPlayer?.currentItem === item { readiness = nil }
+      }
+      for await _ in events {}
       try Task.checkCancellation()
-      guard ProcessInfo.processInfo.systemUptime < deadline else { throw SourceFailure.Timeout }
-      try await Task.sleep(nanoseconds: 80_000_000)
+      guard preparingPlayer?.currentItem === item else { throw CancellationError() }
+      if item.status == .unknown { throw SourceFailure.Timeout }
     }
     guard item.status == .readyToPlay else { throw item.error ?? SourceFailure.Network }
+  }
+
+  func setStandby(_ value: Bool) {
+    guard standby != value else { return }
+    standby = value
+    if let item = player?.currentItem ?? preparingPlayer?.currentItem, item.preferredForwardBufferDuration > 0 {
+      item.preferredForwardBufferDuration = value ? 1 : 3
+    }
   }
 
   static func resumeTime(duration: Int64?, saved: Int64?, exactMS: Int64?) -> CMTime {
@@ -425,9 +455,10 @@ private final class MoviePlayback: ObservableObject, PlaybackOwner {
         if case SourceFailure.ConfirmationRequired = error,
            let session, let playbackLibrary, let key {
           let generation = identity
-          Task { [weak self] in
+          confirmationTask?.cancel()
+          confirmationTask = Task { [weak self] in
             let page = try? await session.playbackConfirmation(playbackLibrary, source: key.source)
-            if self?.identity == generation { self?.confirmation = page }
+            if !Task.isCancelled, self?.identity == generation { self?.confirmation = page }
           }
         }
       }
@@ -445,7 +476,10 @@ private final class MoviePlayback: ObservableObject, PlaybackOwner {
     itemObservation = nil
     buffering = false
     waitingSince = nil
+    confirmationTask?.cancel()
+    confirmationTask = nil
     cancelPreparation()
+    player?.currentItem?.cancelPendingSeeks()
     player?.replaceCurrentItem(with: nil)
     player = nil
     web = nil
@@ -468,6 +502,8 @@ private final class MoviePlayback: ObservableObject, PlaybackOwner {
   }
 
   private func cancelPreparation() {
+    readiness?.finish()
+    readiness = nil
     preparingPlayer?.currentItem?.cancelPendingSeeks()
     preparingPlayer?.replaceCurrentItem(with: nil)
     preparingAsset?.cancelLoading()
@@ -483,82 +519,154 @@ enum ShortCachePlan {
     guard let requested else{return order.first}
     return order.contains(requested) ? requested:nil
   }
-  static func keys(_ order:[String], focus:String, recent:[String], preload:Int, retained:Int)->[String] {
-    guard let i=order.firstIndex(of:focus) else{return []}
-    let ahead=order.dropFirst(i+1).prefix(max(0,min(20,preload)))
-    let previous=recent.filter{$0 != focus && order.contains($0)}.prefix(max(0,min(5,retained)))
-    var seen=Set<String>()
-    return ([focus]+ahead+previous).filter{seen.insert($0).inserted}
-  }
 }
 
-@MainActor private final class ShortMovieDeck:ObservableObject {
-  @Published var current:MoviePlayback?
-  @Published var registerFailed=false
-  private var playingID:String?
-  var currentID: String? { playingID }
-  private var recent=[String]()
-  private var slots=[String:MoviePlayback]()
-  private var loads=[String:Task<Void,Never>]()
-  private var work:Task<Void,Never>?
-  private var generation=UUID()
-  func reset(){
-    generation=UUID();work?.cancel();work=nil
-    for loader in loads.values{loader.cancel()};loads=[:]
-    for slot in slots.values{slot.close()};slots=[:];playingID=nil;recent=[];current=nil
+@MainActor @Observable private final class ShortMovieDeck {
+  private(set) var current: MoviePlayback?
+  private(set) var registerFailed = false
+  private(set) var registered = false
+  private(set) var currentID: String?
+  @ObservationIgnored private var recent = [String]()
+  @ObservationIgnored private var upcoming = [SiteWork]()
+  @ObservationIgnored private var slots = [String: MoviePlayback]()
+  @ObservationIgnored private var loads = [String: Task<Void, Never>]()
+  @ObservationIgnored private var work: Task<Void, Never>?
+  @ObservationIgnored private var warmup: Task<Void, Never>?
+  @ObservationIgnored private var observation: NSKeyValueObservation?
+  @ObservationIgnored private var generation = UUID()
+
+  private func discard(_ id: String) {
+    loads.removeValue(forKey: id)?.cancel()
+    slots.removeValue(forKey: id)?.close()
   }
-  func focus(_ rows:[SiteWork],id:String,preload:Int,retained:Int,session:ProgressSession,
-             library:SourceLibrary,site:InstalledSite,incognito:Bool,play:Bool,force:Bool=false){
-    guard let chosen=rows.first(where:{$0.id==id}) else{return}
-    let old=playingID
-    let needsRegistration = old != id || force || registerFailed || (current?.player == nil && current?.web == nil)
-    if old != id || force {
-      if let old,let previous=slots[old]{previous.interrupt();previous.setIncognito(true)}
+
+  private func stopWarmup() {
+    warmup?.cancel()
+    warmup = nil
+    for id in Array(loads.keys) where id != currentID { discard(id) }
+  }
+
+  func trim() {
+    stopWarmup()
+    upcoming = []
+    for id in Array(slots.keys) where id != currentID { discard(id) }
+  }
+
+  func reset() {
+    generation = UUID()
+    observation?.invalidate()
+    observation = nil
+    work?.cancel()
+    work = nil
+    currentID = nil
+    trim()
+    current = nil
+    recent = []
+    registered = false
+    registerFailed = false
+  }
+
+  // A warm slot is promoted in place, even if its request is still in progress.
+  // Only focus() can register history or take a slot out of private mode.
+  private func prepare(_ row: SiteWork, slot: MoviePlayback, site: InstalledSite, library: SourceLibrary) async {
+    if let pending = loads[row.id] { await pending.value }
+    else if slot.player == nil && slot.web == nil && !slot.failed {
+      let episode = row.singleChapterId.flatMap { $0.isEmpty ? nil : $0 } ?? "_"
+      let pending = Task {
+        await slot.load(key: ChapterKey(source: site.key, workId: row.id, chapterId: episode),
+                        title: row.title, incognito: true, library: library, bundle: nil,
+                        recording: nil, line: nil, playlistPermission: nil)
+      }
+      loads[row.id] = pending
+      await pending.value
     }
-    if force {loads[id]?.cancel();loads[id]=nil;slots.removeValue(forKey:id)?.close()}
-    playingID=id;recent.removeAll{$0==id};recent.insert(id,at:0)
-    recent=Array(recent.prefix(retained+1))
-    let wanted=ShortCachePlan.keys(rows.map(\.id),focus:id,recent:recent,preload:preload,retained:retained)
-    for key in Array(slots.keys) where !wanted.contains(key) {
-      loads.removeValue(forKey:key)?.cancel();slots.removeValue(forKey:key)?.close()
+    if !Task.isCancelled, slots[row.id] === slot { loads[row.id] = nil }
+  }
+
+  private func scheduleWarmup(_ player: AVPlayer, site: InstalledSite, library: SourceLibrary) {
+    guard !ErokoBudget.constrained else { trim(); return }
+    guard player.timeControlStatus == .playing else { stopWarmup(); return }
+    guard warmup == nil, upcoming.contains(where: { slots[$0.id] == nil }) else { return }
+    warmup = Task { [weak self, weak player] in
+      // Fast flicks should not start new streams. Never compete with a buffering foreground player.
+      do { try await Task.sleep(for: .milliseconds(300)) } catch { return }
+      guard let self, let player else { return }
+      defer { if !Task.isCancelled { self.warmup = nil } }
+      while !Task.isCancelled, self.current?.player === player, player.timeControlStatus == .playing,
+            !ErokoBudget.constrained, let row = self.upcoming.first(where: { self.slots[$0.id] == nil }) {
+        let slot = MoviePlayback()
+        slot.setStandby(true)
+        self.slots[row.id] = slot
+        await self.prepare(row, slot: slot, site: site, library: library)
+        guard !Task.isCancelled, self.slots[row.id] === slot else { return }
+        if slot.failed || slot.web != nil { self.discard(row.id); return }
+      }
     }
-    let ticket=UUID();generation=ticket;work?.cancel()
-    // Store the focused slot immediately, before the first suspension.
-    if slots[id]==nil{slots[id]=MoviePlayback()}
-    current=slots[id];registerFailed=false
-    work=Task { [weak self] in
-      guard let self else{return}
-      for key in wanted {
-        guard !Task.isCancelled,self.generation==ticket,let row=rows.first(where:{$0.id==key}) else{return}
-        let slot=self.slots[key] ?? MoviePlayback();self.slots[key]=slot
-        if key==id && needsRegistration {
-          // Registration is only for a foreground, actually selected item. Never register preload neighbors.
-          do {_ = try await session.openSiteWork(library,site:site,item:chosen,incognito:incognito)}
-          catch {if !Task.isCancelled && self.generation==ticket {self.registerFailed=true};return}
-          guard !Task.isCancelled,self.generation==ticket else{return}
+  }
+
+  func focus(_ rows: [SiteWork], id: String, preload: Int, retained: Int, session: ProgressSession,
+             library: SourceLibrary, site: InstalledSite, incognito: Bool, play: Bool, force: Bool = false) {
+    guard let plan = ShortMoviePlan(rows: rows, focus: id, recent: recent, preload: preload,
+                                   retained: retained, constrained: ErokoBudget.constrained) else { return }
+    let changed = currentID != id || force || registerFailed
+    if changed {
+      observation?.invalidate()
+      observation = nil
+      current?.interrupt()
+      current?.setIncognito(true)
+      current?.setStandby(true)
+      work?.cancel()
+      currentID = id
+      stopWarmup()
+      if force || slots[id]?.failed == true { discard(id) }
+    }
+    recent.removeAll { $0 == id }
+    recent.insert(id, at: 0)
+    recent = Array(recent.prefix(6))
+    upcoming = plan.upcoming
+    for key in Array(slots.keys) where !plan.keep.contains(key) { discard(key) }
+    // Pagination/settings changes only adjust the window. Preserve play/pause intent,
+    // the in-flight registration and the active progress checkpoint.
+    guard changed else {
+      if registered, let player = current?.player { scheduleWarmup(player, site: site, library: library) }
+      return
+    }
+    let ticket = UUID()
+    generation = ticket
+    let slot = slots[id] ?? MoviePlayback()
+    slots[id] = slot
+    slot.setStandby(false)
+    current = slot
+    registerFailed = false
+    registered = false
+    let chosen = plan.selected
+    work = Task { [weak self] in
+      guard !Task.isCancelled, let self, self.generation == ticket else { return }
+      do { _ = try await session.openSiteWork(library, site: site, item: chosen, incognito: incognito) }
+      catch {
+        if !Task.isCancelled, self.generation == ticket {
+          self.discard(id)
+          self.registerFailed = true
         }
-        if slot.player==nil && slot.web==nil && !slot.failed {
-          let pending:Task<Void,Never>
-          if let ongoing=self.loads[key]{pending=ongoing}
-          else {
-            let episode=row.singleChapterId.flatMap{$0.isEmpty ? nil : $0} ?? "_"
-            pending=Task{await slot.load(key:ChapterKey(source:site.key,workId:row.id,chapterId:episode),
-              title:row.title,incognito:true,library:library,bundle:nil,recording:nil,line:nil,playlistPermission:nil)}
-            self.loads[key]=pending
-          }
-          await pending.value
-          guard !Task.isCancelled,self.generation==ticket else{return}
-          self.loads[key]=nil
+        return
+      }
+      guard !Task.isCancelled, self.generation == ticket else { return }
+      self.registered = true
+      await self.prepare(chosen, slot: slot, site: site, library: library)
+      guard !Task.isCancelled, self.generation == ticket else { return }
+      slot.setIncognito(incognito)
+      guard let player = slot.player, !slot.failed else { return }
+      self.observation = player.observe(\.timeControlStatus, options: [.initial, .new]) { [weak self] player, _ in
+        Task { @MainActor [weak self, weak player] in
+          guard let self, let player, self.generation == ticket, self.current?.player === player else { return }
+          self.scheduleWarmup(player, site: site, library: library)
         }
-        if key==id {
-          slot.setIncognito(incognito)
-          if play && needsRegistration, let player = slot.player {
-            #if os(iOS)
-            MovieAudioMix.apply(to: player)
-            #endif
-            player.play()
-          }
-        }
+      }
+      if play {
+        #if os(iOS)
+        MovieAudioMix.apply(to: player)
+        #endif
+        player.play()
       }
     }
   }
@@ -595,7 +703,8 @@ enum ShortCachePlan {
 }
 
 @MainActor private struct ShortMovieSurface:View {
-  @ObservedObject var playback:MoviePlayback
+  let playback: MoviePlayback
+  let registered: Bool
   @Binding var autoPrompted: Bool
   let tr:(String)->String
   let retry:()->Void
@@ -612,14 +721,24 @@ enum ShortCachePlan {
   }
   var body:some View {
     Group {
-      if let player=playback.player,!playback.failed {
+      if !registered { ProgressView() }
+      else if let player=playback.player,!playback.failed {
         // Only the visible slot owns interactive controls.
         surface(player).accessibilityIdentifier("short-native-player")
           #if os(macOS)
           .overlay { if playback.buffering { ProgressView().padding(14).parkGlass().allowsHitTesting(false) } }
           #endif
-          .onReceive(NotificationCenter.default.publisher(for: .AVPlayerItemFailedToPlayToEndTime, object: player.currentItem)) { _ in playback.streamFailed() }
-          .task {while !Task.isCancelled {do{try await Task.sleep(nanoseconds:2_000_000_000)}catch{return};playback.tick()}}
+          .onReceive(NotificationCenter.default.publisher(for: .AVPlayerItemFailedToPlayToEndTime, object: player.currentItem)) { event in
+            guard playback.player === player, let item = event.object as? AVPlayerItem, player.currentItem === item else { return }
+            playback.streamFailed()
+          }
+          .task(id: ObjectIdentifier(player)) {
+            while !Task.isCancelled {
+              do { try await Task.sleep(for: .seconds(2)) } catch { return }
+              guard playback.player === player else { return }
+              playback.tick()
+            }
+          }
           .onReceive(NotificationCenter.default.publisher(for:.AVPlayerItemDidPlayToEndTime)){event in
             guard let item=event.object as? AVPlayerItem,item===player.currentItem else{return}
             playback.checkpoint()
@@ -650,8 +769,8 @@ enum ShortCachePlan {
   let load:(Int,String?,Bool,ManualRead?) async throws->SiteWorkPage
   @Environment(\.scenePhase) private var phase
   @Environment(\.privacyObscured) private var obscured
-  @StateObject private var deck=ShortMovieDeck()
-  @StateObject private var prompt=SitePrompt()
+  @State private var deck=ShortMovieDeck()
+  @State private var prompt=SitePrompt()
   @State private var rows:[SiteWork]=[]
   @State private var focus:String?
   @State private var wanted:String?
@@ -696,7 +815,7 @@ enum ShortCachePlan {
         if deck.registerFailed {Button(tr("重试")){updateDeck(force:true)}}
         else if let slot=deck.current {
           GeometryReader { area in
-            ShortMovieSurface(playback:slot,autoPrompted:$autoPrompted,tr:tr,retry:{updateDeck(force:true)})
+            ShortMovieSurface(playback:slot,registered:deck.registered,autoPrompted:$autoPrompted,tr:tr,retry:{updateDeck(force:true)})
               .id(focus)
               .frame(maxWidth: .infinity, maxHeight: .infinity)
               .contentShape(Rectangle())
@@ -755,6 +874,11 @@ enum ShortCachePlan {
     }
     .onChange(of:phase){ visibilityChanged()}
     .onChange(of:obscured){ visibilityChanged()}
+    #if os(iOS)
+    .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
+      deck.trim()
+    }
+    #endif
     .onChange(of:incognito){ let play=deck.current?.player?.timeControlStatus != .paused;deck.reset();updateDeck(play:play)}
     .onDisappear {
       guard deck.current?.presentingFullScreen != true else { return }
@@ -866,7 +990,7 @@ enum ShortCachePlan {
   }
 }
 
-@MainActor private final class MovieChat: ObservableObject {
+@MainActor @Observable private final class MovieChat {
   struct Configuration: Equatable {
     let player: ObjectIdentifier
     let key: ChapterKey
@@ -878,14 +1002,14 @@ enum ShortCachePlan {
     let retry: Int
   }
   enum Status { case idle, connecting, connected, failed }
-  @Published private(set) var area: DanmakuArea?
+  private(set) var area: DanmakuArea?
   private(set) var configuredKey: ChapterKey?
-  @Published private(set) var status = Status.idle
-  @Published private(set) var saving = false
-  @Published private(set) var saveFailed = false
-  @Published private(set) var revision = 0
-  private var generation = UUID()
-  var queue = DanmakuQueue()
+  private(set) var status = Status.idle
+  private(set) var saving = false
+  private(set) var saveFailed = false
+  private(set) var revision = 0
+  @ObservationIgnored private var generation = UUID()
+  @ObservationIgnored var queue = DanmakuQueue()
 
   func configure(_ library: SourceLibrary, session: ProgressSession, key: ChapterKey) async {
     if configuredKey != key {
@@ -949,7 +1073,7 @@ enum ShortCachePlan {
 }
 
 @MainActor private struct MovieChatControls: View {
-  @ObservedObject var chat: MovieChat
+  let chat: MovieChat
   let session: ProgressSession
   @Binding var enabled: Bool
   let tr: (String) -> String
@@ -991,7 +1115,7 @@ enum ShortCachePlan {
 }
 
 @MainActor private struct MovieChatCanvas: View {
-  @ObservedObject var chat: MovieChat
+  let chat: MovieChat
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @ScaledMetric private var fontSize: CGFloat = 15
   @State private var flights: [DanmakuQueue.Flight] = []
@@ -1092,8 +1216,8 @@ struct MovieReader: View {
   @State private var savingVoiceBackground = false
   @State private var voiceBackgroundError = false
   @State private var autoPrompted = false
-  @StateObject private var playback = MoviePlayback()
-  @StateObject private var chat = MovieChat()
+  @State private var playback = MoviePlayback()
+  @State private var chat = MovieChat()
   @State private var chatEnabled = true
   @State private var chatRetry = 0
   @State private var retry = 0
@@ -1171,7 +1295,7 @@ struct MovieReader: View {
         TransportIcon(symbol: "forward.end.fill")
       }.accessibilityLabel(Text(tr("下一集"))).disabled(playlistNext == nil)
     }.buttonStyle(.plain).disabled(transitioned)
-      .padding(.horizontal, 6).nextTransportPanel(16)
+      .padding(.horizontal, 6).parkGlass(radius: 22)
       .frame(maxWidth: 660).padding(.horizontal, ParkGap.page).padding(.bottom, 8)
   }
 
@@ -1196,19 +1320,23 @@ struct MovieReader: View {
            let session = playback.session, playback.player != nil, !playback.failed {
           MovieChatControls(chat: chat, session: session, enabled: $chatEnabled, tr: tr, retry: { chatRetry += 1 })
         }
-        if playback.options.count > 1, let selected = playback.selectedLine {
+        let lines = playback.options
+        if lines.count > 1, let selected = playback.selectedLine, lines.indices.contains(selected) {
           Menu {
-            ForEach(playback.options.indices, id: \.self) { index in
-              Button(playback.options[index].label) {
-                guard selected != index, !changing else { return }
-                let choice = MoviePlayback.Line(index: index, label: playback.options[index].label)
+            ForEach(lines.indices, id: \.self) { index in
+              Button(lines[index].label) {
+                guard selected != index, !changing, playback.options.indices.contains(index),
+                      playback.options[index].label == lines[index].label else { return }
+                let choice = MoviePlayback.Line(index: index, label: lines[index].label)
                 changing = true
                 let shouldPlay = playback.failed || playback.player?.timeControlStatus != .paused
                 let seconds = playback.player?.currentTime().seconds
+                let generation = playback.identity
                 playback.interrupt()
+                let saved = playback.checkpoint()
                 Task {
                   defer { changing = false }
-                  if await playback.checkpoint()?.value != false {
+                  if await saved?.value != false, generation == playback.identity {
                     resumeAfterSwitch = shouldPlay
                     switchOffset = seconds.flatMap { $0.isFinite && $0 > 0 && $0 < 315576000 ? Int64($0 * 1000) : nil }
                     line = choice
@@ -1220,7 +1348,7 @@ struct MovieReader: View {
           } label: {
             HStack(spacing: 5) {
               Image(systemName: "slider.horizontal.3")
-              Text(playback.options[selected].label).lineLimit(1).frame(maxWidth: 84)
+              Text(lines[selected].label).lineLimit(1).frame(maxWidth: 84)
             }.frame(minHeight: 36)
           }.parkSecondary().disabled(changing)
         }
@@ -1302,8 +1430,10 @@ struct MovieReader: View {
       }
     }
     .task(id: playback.player) {
-      while !Task.isCancelled && playback.player != nil && !playback.failed {
-        do { try await Task.sleep(nanoseconds: 3_000_000_000) } catch { return }
+      guard let active = playback.player else { return }
+      while !Task.isCancelled && !playback.failed {
+        do { try await Task.sleep(for: .seconds(3)) } catch { return }
+        guard playback.player === active else { return }
         playback.tick()
       }
     }
@@ -1493,7 +1623,7 @@ struct MovieReader: View {
               .disabled(transitioned || phase != .active || obscured)
             }.padding(.horizontal, compact ? 12 : 16).padding(.vertical, 14).nextTransportPanel(24)
             VStack(spacing: 0) {
-              audioActions(player)
+              audioActions(player).padding(.horizontal, 10).parkGlass(radius: 22)
               Divider().padding(.vertical, 5)
               Toggle(isOn: Binding(get: { voiceBackground && !incognito }, set: { setVoiceBackground($0) })) {
                 Label(tr("后台播放"), systemImage: "headphones").font(.subheadline.weight(.medium))
@@ -1751,10 +1881,10 @@ struct MovieReader: View {
         }
         HStack(spacing: 0) {
           Button { previous?() } label: { ParkControlIcon(symbol: "backward.end.fill") }
-            .disabled(previous == nil).accessibilityLabel(Text(tr("上一集")))
+            .parkRoundButton().disabled(previous == nil).accessibilityLabel(Text(tr("上一集")))
           Spacer(minLength: 0)
           Button { seek(player.currentTime().seconds - 15, limit: limit) } label: { ParkControlIcon(symbol: "gobackward.15") }
-            .disabled(limit == 0).accessibilityLabel(Text("− " + Self.intervalDescription)).accessibilityIdentifier("voice-rewind")
+            .parkRoundButton().disabled(limit == 0).accessibilityLabel(Text("− " + Self.intervalDescription)).accessibilityIdentifier("voice-rewind")
           Spacer(minLength: 0)
           Button {
             if player.timeControlStatus == .paused {
@@ -1763,20 +1893,20 @@ struct MovieReader: View {
             } else { player.pause() }
           } label: {
             ZStack {
-              Circle().fill(NextTheme.accent)
               if buffering { ProgressView().tint(.white) }
               else {
                 Image(systemName: paused ? "play.fill" : "pause.fill").font(.system(size: 27, weight: .bold))
                   .foregroundStyle(.white).offset(x: paused ? 1.5 : 0)
               }
             }.frame(width: 68, height: 68).contentShape(Circle())
+              .parkGlass(in: Circle(), interactive: true, tint: NextTheme.accent)
           }.accessibilityLabel(Text(tr(paused ? "播放" : "暂停"))).accessibilityIdentifier("voice-toggle")
           Spacer(minLength: 0)
           Button { seek(player.currentTime().seconds + 15, limit: limit) } label: { ParkControlIcon(symbol: "goforward.15") }
-            .disabled(limit == 0).accessibilityLabel(Text("+ " + Self.intervalDescription)).accessibilityIdentifier("voice-forward")
+            .parkRoundButton().disabled(limit == 0).accessibilityLabel(Text("+ " + Self.intervalDescription)).accessibilityIdentifier("voice-forward")
           Spacer(minLength: 0)
           Button { next?() } label: { ParkControlIcon(symbol: "forward.end.fill") }
-            .disabled(next == nil).accessibilityLabel(Text(tr("下一集")))
+            .parkRoundButton().disabled(next == nil).accessibilityLabel(Text(tr("下一集")))
         }.buttonStyle(.plain)
       }
     }

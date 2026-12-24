@@ -26,10 +26,17 @@ struct Partition {
     verified_agents: HashMap<url::Origin, http::HeaderValue>,
     jar: CookieStore,
     generation: CancellationToken,
+    browser_epoch: u64,
     directory: Option<PathBuf>,
     reload: bool,
 }
 impl Partition {
+    fn renew_generation(&mut self) {
+        self.generation.cancel();
+        self.generation = CancellationToken::new();
+        self.browser_epoch += 1;
+    }
+
     fn commit(&mut self, jar: CookieStore) -> Result<(), Error> {
         if let Some(directory) = &self.directory {
             self.reload = true;
@@ -131,12 +138,30 @@ pub struct SiteWindow {
     session: Session,
     domains: Vec<String>,
     verification: Option<Url>,
+    browser_partition: Option<String>,
+    manual_read: std::sync::Weak<crate::ReadScope>,
     proxy: Option<String>,
     epoch: CancellationToken,
     login: bool,
     snapshot: Mutex<CookieStore>,
 }
 impl SiteWindow {
+    pub fn with_browser_partition(mut self, digest: &str, scope: &Arc<crate::ReadScope>) -> Self {
+        self.browser_partition = self.verification.as_ref().and_then(|url| {
+            self.session
+                .browser_partition(digest, url)
+                .filter(|key| scope.offered_partition(url, key))
+        });
+        if self.browser_partition.is_some() {
+            self.manual_read = Arc::downgrade(scope);
+        }
+        self
+    }
+
+    pub fn browser_partition(&self) -> Option<&str> {
+        self.browser_partition.as_deref().filter(|_| self.active())
+    }
+
     /// Only a credential-free HTTP(S) endpoint can be represented by the web view.
     pub fn with_transport(mut self, transport: &crate::Transport) -> Self {
         self.proxy = transport
@@ -218,7 +243,11 @@ impl SiteWindow {
             return Err(Error::Blocked);
         }
         let ua = http::HeaderValue::from_str(user_agent).map_err(|_| Error::Blocked)?;
-        self.finish(url, cookies, Some(ua))
+        self.finish(url, cookies, Some(ua))?;
+        if let (Some(scope), Some(key)) = (self.manual_read.upgrade(), self.browser_partition()) {
+            scope.confirm_partition(url, key);
+        }
+        Ok(())
     }
 
     fn finish(
@@ -293,6 +322,28 @@ pub struct Session {
     pub(crate) user_agent: Option<http::HeaderValue>,
 }
 impl Session {
+    /// An in-process key for a temporary WebKit store. Never derive it from
+    /// cookies, account data, a URL path, or filesystem locations.
+    pub fn browser_partition(&self, digest: &str, target: &Url) -> Option<String> {
+        use sha2::{Digest, Sha256};
+        if self.purpose != Purpose::Source
+            || !self.request_headers.is_empty()
+            || self.user_agent.is_some()
+            || digest.len() != 64
+            || !digest.bytes().all(|b| b.is_ascii_hexdigit())
+            || !crate::public_https(target)
+        {
+            return None;
+        }
+        let epoch = self.part.lock().ok()?.browser_epoch;
+        let key = format!(
+            "{}:{epoch}:{digest}:{}",
+            self.id,
+            target.origin().ascii_serialization()
+        );
+        Some(format!("{:x}", Sha256::digest(key)))
+    }
+
     /// Keep the same explicit override and per-origin fallback as native requests.
     pub fn browser_user_agent(&self, url: &Url) -> Result<Option<String>, Error> {
         let agent = match &self.user_agent {
@@ -311,6 +362,19 @@ impl Session {
         }
         let state = self.lock()?;
         Ok(seed_entries(&state.jar, domains, None))
+    }
+
+    /// Limit a credentialed image web view to cookies applicable to its origin.
+    pub fn browser_seed_for_origin(
+        &self,
+        domains: &[String],
+        origin: &Url,
+    ) -> Result<Vec<(String, String)>, Error> {
+        crate::authorize(origin, domains)?;
+        if !self.purpose.credentials() || !crate::public_https(origin) {
+            return Err(Error::Blocked);
+        }
+        Ok(seed_entries(&self.lock()?.jar, domains, Some(origin)))
     }
 
     /// 把无界面浏览器获得的站点 Cookie 与 UA 同步回隔离分区，供原生请求与会话驱逐后的复用。
@@ -366,6 +430,8 @@ impl Session {
             session: self.clone(),
             domains,
             verification: None,
+            browser_partition: None,
+            manual_read: std::sync::Weak::new(),
             proxy: None,
             epoch: state.generation.clone(),
             login,
@@ -502,8 +568,7 @@ impl Session {
     pub fn clear(&self) -> Result<(), Error> {
         let mut state = self.lock()?;
         state.verified_agents.clear();
-        state.generation.cancel();
-        state.generation = CancellationToken::new();
+        state.renew_generation();
         state.commit(CookieStore::default())
     }
 
@@ -511,16 +576,14 @@ impl Session {
     /// established by the login just completed in this partition.
     pub fn login_completed(&self) -> Result<(), Error> {
         let mut state = self.lock()?;
-        state.generation.cancel();
-        state.generation = CancellationToken::new();
+        state.renew_generation();
         Ok(())
     }
 
     pub fn invalidate(&self) -> Result<(), Error> {
         let mut state = self.part.lock().map_err(|_| Error::Storage)?;
         state.verified_agents.clear();
-        state.generation.cancel();
-        state.generation = CancellationToken::new();
+        state.renew_generation();
         state.reload = state.directory.is_some();
         Ok(())
     }
@@ -528,8 +591,7 @@ impl Session {
         let mut state = self.lock()?;
         if state.checkpoint != checkpoint {
             state.verified_agents.clear();
-            state.generation.cancel();
-            state.generation = CancellationToken::new();
+            state.renew_generation();
             state.reload = state.directory.is_some();
             state.checkpoint = checkpoint;
         }
@@ -608,8 +670,7 @@ impl Session {
         }
         let mut state = self.lock()?;
         state.verified_agents.remove(&url.origin());
-        state.generation.cancel();
-        state.generation = CancellationToken::new();
+        state.renew_generation();
         let keep = state
             .jar
             .iter_unexpired()
@@ -756,6 +817,7 @@ impl Sessions {
                 checkpoint: None,
                 jar,
                 generation: CancellationToken::new(),
+                browser_epoch: 0,
                 directory,
                 reload: false,
             })),
@@ -769,6 +831,86 @@ impl Sessions {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn browser_partition_is_bound_to_owner_origin_installation_and_epoch() {
+        park_storage::privacy::install(vec![7; 32]).unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let sessions = Sessions::new(root.path());
+        let session = sessions.partition("demo", Purpose::Source).unwrap();
+        let page = Url::parse("https://example.com/demo").unwrap();
+        let digest = "a".repeat(64);
+        let key = session.browser_partition(&digest, &page).unwrap();
+        let domains = vec!["example.com".to_owned()];
+        let trace = crate::ReadScope::observe();
+        trace
+            .browser_read(&page, &http::Method::GET, false, &session)
+            .unwrap();
+        trace.note_listing_challenge(&page, Some(&key));
+        let ticket = Arc::new(trace.replay(&page).unwrap());
+        let login = session
+            .site_window(domains.clone(), true)
+            .unwrap()
+            .with_browser_partition(&digest, &ticket);
+        let wrong = page.join("?other").unwrap();
+        for (url, hash) in [(&wrong, digest.clone()), (&page, "b".repeat(64))] {
+            assert!(session
+                .verification_window(url, domains.clone())
+                .unwrap()
+                .with_browser_partition(&hash, &ticket)
+                .browser_partition()
+                .is_none());
+        }
+        let grant = session
+            .verification_window(&page, domains)
+            .unwrap()
+            .with_browser_partition(&digest, &ticket);
+        assert!(login.browser_partition().is_none());
+        assert_eq!(grant.browser_partition(), Some(key.as_str()));
+        assert!(grant.finish_verification(&page, &[], "").is_err());
+        assert!(!ticket.take_verified_partition(&page, &key));
+        grant.finish_verification(&page, &[], "Demo-UA").unwrap();
+        assert!(!ticket.take_verified_partition(&wrong, &key));
+        assert!(!ticket.take_verified_partition(&page, "other"));
+        assert!(ticket.take_verified_partition(&page, &key));
+        assert!(!ticket.take_verified_partition(&page, &key));
+        assert!(!ticket.stage_verified_listing(&page, "duplicate".into()));
+        assert_eq!(
+            session
+                .browser_partition(&digest, &page.join("/42").unwrap())
+                .unwrap(),
+            key
+        );
+        let sibling = Url::parse("https://www.example.com/demo").unwrap();
+        assert_ne!(session.browser_partition(&digest, &sibling).unwrap(), key);
+        assert_ne!(
+            session.browser_partition(&"b".repeat(64), &page).unwrap(),
+            key
+        );
+        assert_ne!(
+            sessions
+                .partition("other", Purpose::Source)
+                .unwrap()
+                .browser_partition(&digest, &page)
+                .unwrap(),
+            key
+        );
+        assert!(sessions
+            .partition("demo", Purpose::Media)
+            .unwrap()
+            .browser_partition(&digest, &page)
+            .is_none());
+        let mut headers = HeaderMap::new();
+        headers.insert("x-demo", http::HeaderValue::from_static("demo"));
+        assert!(session
+            .clone()
+            .with_request_headers(headers)
+            .browser_partition(&digest, &page)
+            .is_none());
+        session.login_completed().unwrap();
+        assert!(grant.browser_partition().is_none());
+        assert_ne!(session.browser_partition(&digest, &page).unwrap(), key);
+    }
+
     #[test]
     fn one_owner_shares_a_partition_across_competing_first_requests() {
         let root = tempfile::tempdir().unwrap();

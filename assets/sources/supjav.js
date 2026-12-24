@@ -9,13 +9,14 @@ Park.register({
     "ru": {"JAV 视频，支持热门、搜索与多线路播放": "JAV: популярное, поиск и воспроизведение с нескольких серверов", "中文字幕": "Китайские субтитры", "无码": "Без цензуры", "此影片没有可解析的播放线路": "Для этого видео нет доступного сервера", "播放线路暂不可用": "Серверы воспроизведения временно недоступны"},
     "ar": {"JAV 视频，支持热门、搜索与多线路播放": "فيديوهات JAV مع قوائم شائعة وبحث وتشغيل من عدة خوادم", "中文字幕": "ترجمة صينية", "无码": "غير خاضع للرقابة", "此影片没有可解析的播放线路": "لا يوجد خادم تشغيل متاح لهذا الفيديو", "播放线路暂不可用": "خوادم التشغيل غير متاحة مؤقتًا"},
   },
-  key: 'supjav', name: 'SupJav', version: '0.0.15', minAppVersion: '0.9.2', type: 'video', category: 'jav', color: '#F59E0B',
+  key: 'supjav', name: 'SupJav', version: '0.0.16', minAppVersion: '0.9.2', type: 'video', category: 'jav', color: '#F59E0B',
   description: 'JAV 视频，支持热门、搜索与多线路播放',
   homepage: 'https://supjav.com', domains: ['supjav.com', 'lk1.supremejav.com'], language: 'zh',
   network: {mode: 'browser', origin: 'https://supjav.com', vpnHint: true},
   // 各线路的播放页与 CDN 都会更换主机，媒体按本次解析结果授权。
   media: {mode: 'native', scope: 'session', origin: 'https://supjav.com'},
   imageHeaders: {Referer: 'https://supjav.com/'},
+  imageNetwork: {mode: 'browser', origin: 'https://supjav.com', domains: ['supjav.com']},
   linkPatterns: ['supjav\\.com/(?:(?:zh|en|ja)/)?([0-9]{1,12})\\.html(?:[?#]|$)'],
   idPattern: '^[0-9]{1,12}$', idExample: '455086',
   rankings: [{key: 'today-hot', label: '今日热门', category: 'jav', section: 'site', metric: '站内热门', feed: 'today-hot'},
@@ -121,13 +122,25 @@ Park.register({
     }
     return items;
   },
-  cards(doc) {
+  cover(img, base, ...fallbacks) {
+    const candidates = ['data-original', 'data-src', 'data-lazy-src', 'src'].map(name => img?.getAttribute(name));
+    for (const value of [...candidates, ...fallbacks]) {
+      const raw = typeof value === 'string' ? value.trim() : '';
+      if (!raw || /^[?#]/.test(raw) || !/[/.]/.test(raw)) continue;
+      const url = Park.url.parse(raw, base);
+      if (!url || /(?:\/|\.html?|\/(?:blank|placeholder|spacer|transparent|loading|pixel|lazy|no[-_]?image)\.(?:png|gif|webp|jpe?g|svg))$/i.test(url.pathname)) continue;
+      return url.href;
+    }
+    return '';
+  },
+  cards(doc, base = this.BASE) {
     const items = [];
     for (const card of doc.querySelectorAll('div.post')) {
       const a = card.querySelector('h3 a[href]'), img = card.querySelector('img.thumb');
-      const m = a && /^https:\/\/supjav\.com\/(?:zh\/)?([0-9]{1,12})\.html$/.exec(a.getAttribute('href') || '');
-      const title = Park.html.text(a), cover = img && (img.getAttribute('data-original') || img.getAttribute('src'));
-      if (!m || !title || !/^https:\/\//.test(cover || '') || items.some(i => i.id === m[1])) continue;
+      const link = Park.url.parse(a?.getAttribute('href'), base);
+      const m = link?.origin === this.BASE && /^\/(?:zh\/)?([0-9]{1,12})\.html$/.exec(link.pathname);
+      const title = Park.html.text(a), cover = this.cover(img, base);
+      if (!m || !title || !cover || items.some(i => i.id === m[1])) continue;
       items.push({id: m[1], title, cover, coverAspect: 320/216, ...this.identity(title)});
     }
     return items;
@@ -137,13 +150,14 @@ Park.register({
     // Use the canonical URL directly. The one read after manual verification
     // rejects redirects, including the site's trailing-slash redirect.
     const base = path.replace(/\/$/, '');
-    const {doc} = await this.getPage(page > 1 ? base + '/page/' + page : base, params);
+    const pagePath = page > 1 ? base + '/page/' + page : base;
+    const {doc} = await this.getPage(pagePath, params);
     let totalPages = page;
     for (const a of doc.querySelectorAll('.pagination a[href], .wp-pagenavi a[href]')) {
       const m = /\/page\/(\d+)(?:\/|[?#]|$)/.exec(a.getAttribute('href') || '');
       if (m) totalPages = Math.max(totalPages, Number(m[1]));
     }
-    return {items: this.cards(doc), page, totalPages, hasNext: page < totalPages};
+    return {items: this.cards(doc, this.BASE + pagePath), page, totalPages, hasNext: page < totalPages};
   },
   async feed(key, req) {
     if (key === 'categories') return this.categoryFeed(req);
@@ -160,12 +174,15 @@ Park.register({
     if (!keyword) return {items: [], page: 1, totalPages: 1, hasNext: false};
     return this.listing('/zh', req, {s: keyword});
   },
-  async detail(id) {
+  async detail(id, preview) {
     id = this.validId(id);
-    const {doc} = await this.getPage('/zh/' + id + '.html');
+    const path = '/zh/' + id + '.html', url = this.BASE + path;
+    const {doc} = await this.getPage(path);
     const title = Park.html.text(doc.querySelector('.archive-title h1'));
     if (!title) throw Park.error('NOT_FOUND', '影片不存在');
     const img = doc.querySelector('.video-wrap img.img') || doc.querySelector('img.img');
+    const cover = this.cover(img, url, doc.querySelector('meta[property="og:image"]')?.getAttribute('content'),
+      String(preview?.id) === id ? preview.cover : '');
     const tags = [], authors = [];
     for (const a of doc.querySelectorAll('.post-meta .tags a[href], .post-meta .cats a[href]')) {
       const m = /^https:\/\/supjav\.com(\/zh\/(?:category|tag)\/[a-zA-Z0-9_%+-]+(?:\/[a-zA-Z0-9_%+-]+)?\/?$)/.exec(a.getAttribute('href') || '');
@@ -178,9 +195,9 @@ Park.register({
     // 分段影片按 CD 顺序给出各自的线路组。
     const parts = doc.querySelectorAll('.cd-server').length;
     const chapters = parts > 1 ? Array.from({length: Math.min(parts, 99)}, (_, i) => ({id: String(i + 1), title: 'CD ' + (i + 1)})) : null;
-    return {id, title, cover: img ? img.getAttribute('src') : '', coverAspect: 16/9, url: this.BASE + '/zh/' + id + '.html', authors, chapters,
+    return {id, title, cover, coverAspect: 16/9, url, authors, chapters,
       ...this.identity(title, editionTags), variants: this.variants(doc, id, title),
-      tags: tags.length ? [{namespace: 'tag', label: '标签', tags}] : [], related: this.cards(doc).filter(i => i.id !== id)};
+      tags: tags.length ? [{namespace: 'tag', label: '标签', tags}] : [], related: this.cards(doc, url).filter(i => i.id !== id)};
   },
   packedMedia(html) {
     if (html.length > 4 * 1024 * 1024) throw Park.error('PARSE', '影片页面过大');

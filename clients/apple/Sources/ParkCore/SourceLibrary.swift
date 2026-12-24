@@ -11,7 +11,13 @@ public final class SourceLibrary: BundledScripts, @unchecked Sendable {
   let resources: URL
   private let cache: URL
   private let lock = NSLock()
-  private var active: (directory: URL, proxy: String, service: SourceService)?
+  private var active: (directory: URL, proxy: String, service: SourceService, browser: AppleSourceBrowser?)?
+
+  fileprivate func browser(for directory: URL) -> AppleSourceBrowser? {
+    lock.lock()
+    defer { lock.unlock() }
+    return active?.directory == directory ? active?.browser : nil
+  }
 
   public init(resources: URL, cache: URL) {
     self.resources = resources
@@ -62,7 +68,8 @@ public final class SourceLibrary: BundledScripts, @unchecked Sendable {
     let index = try String(
       contentsOf: resources.appendingPathComponent("index.json"), encoding: .utf8)
     let service: SourceService
-    if let browser = AppleSourceBrowser(proxy: proxy) {
+    let browser = AppleSourceBrowser(proxy: proxy)
+    if let browser {
       service = try SourceService.newWithBrowser(
         support: directory.path, cacheDirectory: cache.path, polyfills: script, proxy: proxy,
         systemRoots: [], browser: browser)
@@ -72,7 +79,7 @@ public final class SourceLibrary: BundledScripts, @unchecked Sendable {
         systemRoots: [])
     }
     try service.syncBundledPlugins(index: index, assets: self, app: Self.pluginHostVersion, request: request)
-    active = (directory, proxy, service)
+    active = (directory, proxy, service, browser)
     return service
   }
 }
@@ -416,6 +423,22 @@ public struct SiteWork: Decodable, Identifiable, Sendable {
   public fileprivate(set) var recommendations: [SiteWork] = []
   public fileprivate(set) var commentURL: String?
   public let cover: String?
+  /// Only the same work's poster and a standalone preview may replace a
+  /// missing detail cover. Contact sheets need cropping by the reader.
+  public func coverAddresses(source: String, preview: SiteWork?) -> [String] {
+    let same = preview?.id == id && preview?.listingSource == source
+    let first = thumbnails?.first
+    let standalone = first?.offsetX == nil && first?.offsetY == nil && first?.width == nil && first?.height == nil
+    var addresses: [String] = []
+    for candidate in [cover, same ? preview?.cover : nil, standalone ? first?.url : nil] {
+      guard let value = candidate?.trimmingCharacters(in: .whitespacesAndNewlines),
+            !value.isEmpty, !addresses.contains(value), let url = URL(string: value),
+            url.scheme?.lowercased() == "https", url.host?.isEmpty == false,
+            url.user == nil, url.password == nil, (url.port ?? 443) == 443 else { continue }
+      addresses.append(value)
+    }
+    return addresses
+  }
   private let tagGroups: [SiteWorkTag]?
   public var tags: [String]? {
     tagGroups?.flatMap { group in group.entries.map { group.namespace.isEmpty ? $0.name : group.namespace + ":" + $0.name } }
@@ -472,6 +495,17 @@ public struct SiteWork: Decodable, Identifiable, Sendable {
   public var postLocked: Bool { postBody?.locked == true }
   public var hasPostPreviews: Bool { postBody?.hasPreviews == true }
   public func videoAttachment(_ id: String) -> Data? { postBody?.videos[id] }
+
+  static func listing(_ fields: [String: Any], source: String, ranking: Bool = false) throws -> SiteWork {
+    let bytes = try JSONSerialization.data(withJSONObject: fields)
+    var work = try JSONDecoder().decode(SiteWork.self, from: bytes)
+    work.listingSource = source
+    work.listingData = bytes
+    work.isListingPost = fields["presentation"] as? String == "post"
+      && (fields["media"] is [Any] || fields["text"] is String || fields["locked"] as? Bool == true)
+    if ranking { work.rankFields = SiteWork.RankFields(fields) }
+    return work
+  }
 
   func listingField(_ name: String) -> Any? {
     guard let listingData, let row = try? JSONSerialization.jsonObject(with: listingData) as? [String: Any] else { return nil }
@@ -1196,14 +1230,7 @@ extension ProgressSession {
     let rawSections = listing["sections"] as? [[String: Any]]
     guard rows != nil || rawSections != nil else { throw SiteReadError.malformed }
     func decodeWork(_ fields: [String: Any]) throws -> SiteWork {
-      let bytes = try JSONSerialization.data(withJSONObject: fields)
-      var work = try JSONDecoder().decode(SiteWork.self, from: bytes)
-      work.listingSource = sourceKey
-      work.listingData = bytes
-      work.isListingPost = fields["presentation"] as? String == "post"
-        && (fields["media"] is [Any] || fields["text"] is String || fields["locked"] as? Bool == true)
-      if ranking { work.rankFields = SiteWork.RankFields(fields) }
-      return work
+      try SiteWork.listing(fields, source: sourceKey, ranking: ranking)
     }
     let topItems = try (rows ?? []).map(decodeWork)
     var decodedSections: [(id: String, title: String, items: [SiteWork])] = []
@@ -1376,6 +1403,23 @@ extension ProgressSession {
       let file = try resource.originalFile(directory: FileManager.default.temporaryDirectory.path)
       return try withExtendedLifetime(file) { try Data(contentsOf: URL(fileURLWithPath: file.path())) }
     }
+  }
+
+  public func pendingImageVisit(_ library: SourceLibrary, source: String, address: String) async -> ImageHostVisit? {
+    guard let url = URL(string: address), let browser = library.browser(for: directory) else { return nil }
+    return await browser.imageVisit(source: source, url: url)
+  }
+
+  public func imageVerification(_ library: SourceLibrary, source: String, address: String) async throws
+    -> SiteImageVerification
+  {
+    guard let url = URL(string: address) else { throw SiteReadError.malformed }
+    if let image = await pendingImageVisit(library, source: source, address: address) { return .external(image) }
+    let page = try await playbackConfirmation(library, source: source)
+    guard let origin = URL(string: page.url), SitePagePolicy.verification(origin).permits(url) else {
+      throw SourceFailure.ConfirmationRequired
+    }
+    return .site(page)
   }
 
   public func siteImage(_ library: SourceLibrary, site: String, address: String) async throws

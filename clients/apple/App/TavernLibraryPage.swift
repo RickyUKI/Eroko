@@ -76,8 +76,7 @@ struct TavernRow: View {
                 Spacer(minLength: 0)
                 Image(systemName: "plus").font(.system(size: 15, weight: .bold)).foregroundStyle(tint)
             }.padding(14).frame(maxWidth: .infinity, minHeight: 84)
-                .background(tint.opacity(0.11), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-                .contentShape(Rectangle())
+                .contentShape(Rectangle()).parkGlass(radius: 20, interactive: true)
         }.buttonStyle(.plain).accessibilityLabel(tr("新建") + " " + name)
             .accessibilityIdentifier("tavern-new-" + kind)
     }
@@ -163,30 +162,31 @@ struct TavernRow: View {
     }
 }
 
-@MainActor private final class LocalCardDraft: ObservableObject {
+@MainActor @Observable private final class LocalCardDraft {
     let session: ProgressSession
     let target: TavernTarget
     let incognito: Bool
     let key: String
-    @Published var content: String {
+    var content: String {
         didSet { parsed = nil }
     }
     // The same JSON document backs every editor field. Decode it once per
     // edit instead of parsing the whole card for each binding and row.
-    private var parsed: [String: Any]?
+    @ObservationIgnored private var parsed: [String: Any]?
     var root: [String: Any] {
+        let content = self.content // Observe the document even when it is already parsed.
         if let parsed { return parsed }
         let object = (try? JSONSerialization.jsonObject(with: Data(content.utf8))) as? [String: Any] ?? [:]
         parsed = object
         return object
     }
-    @Published var recovered: Bool
-    @Published var failure: String?
-    @Published var previewBase: String?
-    @Published private(set) var pending = false
-    private var previous: String?
-    private var written: String
-    private var worker: Task<Void, Never>?
+    var recovered: Bool
+    var failure: String?
+    var previewBase: String?
+    private(set) var pending = false
+    @ObservationIgnored private var previous: String?
+    @ObservationIgnored private var written: String
+    @ObservationIgnored private var worker: Task<Void, Never>?
 
     init(session: ProgressSession, target: TavernTarget, incognito: Bool, initial: TavernEditor) {
         self.session = session
@@ -282,7 +282,7 @@ struct TavernRow: View {
 }
 
 @MainActor private struct TavernEditorForm: View {
-    @ObservedObject var draft: LocalCardDraft
+    let draft: LocalCardDraft
     let tr: (String) -> String
     let close: () -> Void
     let reload: () -> Void

@@ -413,6 +413,10 @@ impl SourceCatalog {
         };
         let require_account =
             manifest["account"]["required"] == true && !method.starts_with("account.");
+        let mut call = call;
+        if !source.sha256.is_empty() && call.read_scope.is_some() {
+            call.installed_digest = Some(Arc::from(digest.as_str()));
+        }
         let result = self
             .warm
             .invoke(spec, &open, method, args, require_account, &call)?;
@@ -744,6 +748,214 @@ mod tests {
             "{} sites: serial {serial:?}, batch {cold:?}, cached {warm:?}",
             actual.len()
         );
+    }
+
+    #[derive(Default)]
+    struct Gate(Mutex<Vec<Value>>, std::sync::atomic::AtomicBool);
+    impl BrowserTransport for Gate {
+        fn request(&self, _: &str, input: Value, _: &Invocation) -> Result<Value, Error> {
+            let result = match input["playbackWork"].as_str() {
+                Some(work @ ("ordinary" | "handoff")) => serde_json::json!({
+                    "status":200, "url":input["url"], "bodyBase64":"T0s=",
+                    "verifiedPlayback":work == "handoff"
+                }),
+                _ => {
+                    serde_json::json!({"status":403, "url":input["url"], "confirmationRequired":true, "bodyBase64":""})
+                }
+            };
+            self.0.lock().unwrap().push(input);
+            if self.1.swap(false, std::sync::atomic::Ordering::Relaxed) {
+                return Err(Error::Connection);
+            }
+            Ok(result)
+        }
+    }
+    fn challenge_catalog(
+        root: &Path,
+        key: &str,
+        script: &str,
+    ) -> (SourceCatalog, String, Arc<Gate>) {
+        park_storage::privacy::install(vec![7; 32]).unwrap();
+        let digest = format!("{:x}", Sha256::digest(script.as_bytes()));
+        fs::create_dir_all(root.join("sources")).unwrap();
+        fs::write(root.join(format!("sources/{key}.js")), script).unwrap();
+        fs::write(
+            root.join("sources.json"),
+            serde_json::json!({"sources":[{"key":key,"enabled":true,"sha256":digest}]}).to_string(),
+        )
+        .unwrap();
+        let gate = Arc::new(Gate::default());
+        let mut catalog = test_catalog(root);
+        catalog.browser = Some(gate.clone());
+        (catalog, digest, gate)
+    }
+
+    #[test]
+    fn browser_callback_identity_comes_from_the_original_invocation() {
+        let directory = tempfile::tempdir().unwrap();
+        let script = r#"Park.register({
+            key:'demo', name:'Demo', version:'0.0.1', homepage:'https://example.com/',
+            domains:['example.com', 'example.org'], network:{mode:'auto'},
+            feeds:[{key:'browser',label:'Browser'},{key:'auto',label:'Auto'}],
+            async feed(mode) {return this.http.get('https://example.com/42', {mode})},
+            async detail(id) {return this.http.get(
+                id==='api' ? 'https://api.example.com/42' : id==='external' ? 'https://example.org/42' : 'https://example.com/42', {
+                mode:'browser',
+                detailWork:'forged', playbackWork:'forged', browserPartition:'forged', verifiedPartition:'forged',
+                headers:id==='custom' ? {'X-Demo':'demo'} :
+                    id==='legacy' ? {'User-Agent':'Mozilla/5.0', Referer:'https://example.com/'} : {}
+            })},
+            async videos() {return this.http.get('https://example.com/42', {mode:'browser',playbackWork:'forged'})}
+        });"#;
+        let (catalog, digest, gate) = challenge_catalog(directory.path(), "demo", script);
+        let page = url::Url::parse("https://example.com/42").unwrap();
+        let window = catalog
+            .manual_read_window("demo", &digest, &page, &call())
+            .unwrap();
+        assert!(window.browser_partition().is_none());
+        let read = |method, work: &str, scope: Arc<park_net::ReadScope>| {
+            catalog
+                .invoke(
+                    "demo",
+                    method,
+                    &[work.into()],
+                    call().with_read_scope(scope),
+                )
+                .unwrap();
+            let mut calls = gate.0.lock().unwrap();
+            assert_eq!(calls.len(), 1, "{method} {work}");
+            calls.pop().unwrap()
+        };
+        let detail = Arc::new(park_net::ReadScope::observe());
+        let payload = read("detail", "42", detail.clone());
+        let ticket = Arc::new(detail.replay(&page).unwrap());
+        let grant = window.with_browser_partition(&digest, &ticket);
+        let key = grant.browser_partition().unwrap();
+        assert_eq!(payload["browserPartition"], key);
+        assert!(payload["verifiedPartition"].is_null());
+        assert_eq!(payload["detailWork"], "42");
+        assert!(payload["playbackWork"].is_null());
+        let api = read("detail", "api", Arc::new(park_net::ReadScope::observe()));
+        assert_ne!(api["browserPartition"].as_str().unwrap(), key);
+        grant.finish_verification(&page, &[], "Demo-UA").unwrap();
+        let retry = read("detail", "42", ticket.clone());
+        assert_eq!(retry["verifiedPartition"], key);
+        assert_eq!(retry["syncVerifiedSession"], true);
+        assert_eq!(retry["redirect"], "error");
+        for flag in [
+            "allowChallenge",
+            "allowConfirmation",
+            "allowDocument",
+            "foregroundRecovery",
+        ] {
+            assert_eq!(retry[flag], false);
+        }
+        for field in ["browserPartition", "detailWork", "playbackWork"] {
+            assert!(retry[field].is_null());
+        }
+        // Simulate the browser leg of a failed auto request. The next auto
+        // invocation must use just one verified GET, even on 403 or disconnect.
+        for offline in [false, true] {
+            let trace = Arc::new(park_net::ReadScope::observe());
+            read("feed", "browser", trace.clone());
+            let resume = Arc::new(trace.replay(&page).unwrap());
+            catalog
+                .manual_read_window("demo", &digest, &page, &call())
+                .unwrap()
+                .with_browser_partition(&digest, &resume)
+                .finish_verification(&page, &[], "Demo-UA")
+                .unwrap();
+            assert!(resume.has_verified_read(&page, key));
+            gate.1.store(offline, std::sync::atomic::Ordering::Relaxed);
+            let auto = read("feed", "auto", resume);
+            assert_eq!(auto["verifiedPartition"], key);
+            assert!(auto["browserPartition"].is_null());
+        }
+        let playback = Arc::new(park_net::ReadScope::observe_single_get());
+        let payload = read("videos", "42", playback.clone());
+        assert_eq!(payload["browserPartition"], key);
+        assert_eq!(payload["playbackWork"], "42");
+        assert!(payload["detailWork"].is_null());
+        assert!(playback.playback_challenge(&page));
+        assert!(!playback.playback_challenge(&page.join("/43").unwrap()));
+        // A missing first HLS playlist may refresh an ordinary URL. It must
+        // not reopen a consumed player selection, or disable a later retry.
+        for (work, refresh) in [("ordinary", true), ("handoff", false), ("ordinary", true)] {
+            let trace = Arc::new(park_net::ReadScope::observe_single_get());
+            read("videos", work, trace.clone());
+            assert_eq!(trace.replay(&page).is_some(), refresh);
+        }
+        for payload in [
+            read("detail", "42", ticket),
+            read("videos", "42", Arc::new(playback.replay(&page).unwrap())),
+            read("detail", "custom", Arc::new(park_net::ReadScope::observe())),
+            read("detail", "legacy", Arc::new(park_net::ReadScope::observe())),
+            read(
+                "detail",
+                "external",
+                Arc::new(park_net::ReadScope::observe()),
+            ),
+        ] {
+            assert!(payload["browserPartition"].is_null());
+            assert!(payload["verifiedPartition"].is_null());
+            assert!(payload["detailWork"].is_null());
+            assert!(payload["playbackWork"].is_null());
+        }
+    }
+
+    #[test]
+    fn iwara_uses_the_api_origin_for_detail_and_playback() {
+        let directory = tempfile::tempdir().unwrap();
+        let (catalog, digest, gate) = challenge_catalog(
+            directory.path(),
+            "iwara",
+            include_str!("../../../assets/sources/iwara.js"),
+        );
+        let page = url::Url::parse("https://api.iwara.tv/video/12345678").unwrap();
+        let web = url::Url::parse("https://www.iwara.tv/video/12345678").unwrap();
+        let window = |target| {
+            catalog
+                .manual_read_window("iwara", &digest, target, &call())
+                .unwrap()
+        };
+        let read = |method, scope| {
+            catalog
+                .invoke(
+                    "iwara",
+                    method,
+                    &["12345678".into()],
+                    call().with_read_scope(scope),
+                )
+                .unwrap();
+            gate.0.lock().unwrap().pop().unwrap()
+        };
+        let trace = Arc::new(park_net::ReadScope::observe());
+        let detail = read("detail", trace.clone());
+        assert_eq!(detail["url"], page.as_str());
+        assert_eq!(detail["origin"], "https://api.iwara.tv/");
+        assert_eq!(detail["detailWork"], "12345678");
+        assert!(trace.replay(&web).is_none());
+        let ticket = Arc::new(trace.replay(&page).unwrap());
+        assert!(ticket.can_stage_verified_listing(&page));
+        assert!(!ticket.can_stage_verified_listing(&web));
+        assert!(window(&web)
+            .with_browser_partition(&digest, &ticket)
+            .browser_partition()
+            .is_none());
+        let grant = window(&page).with_browser_partition(&digest, &ticket);
+        let key = grant.browser_partition().unwrap();
+        assert_eq!(detail["browserPartition"], key);
+        grant.finish_verification(&page, &[], "Demo-UA").unwrap();
+        let retry = read("detail", ticket);
+        assert_eq!(retry["verifiedPartition"], key);
+        assert!(retry["browserPartition"].is_null() && retry["detailWork"].is_null());
+        let trace = Arc::new(park_net::ReadScope::observe_single_get());
+        let video = read("videos", trace.clone());
+        assert_eq!(video["url"], page.as_str());
+        assert_eq!(video["playbackWork"], "12345678");
+        assert_eq!(video["browserPartition"], key);
+        assert!(trace.playback_challenge(&page));
+        assert!(!trace.playback_challenge(&web));
     }
 
     #[test]

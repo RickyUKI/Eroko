@@ -211,7 +211,7 @@ private struct MissingRestoredSite:Identifiable {
     let session: ProgressSession
     let tr: (String) -> String
     let didRestore: () async -> Void
-    @EnvironmentObject private var downloads: DownloadQueue
+    @Environment(DownloadQueue.self) private var downloads
     @State private var open = false
     @State private var creating = false
     @State private var picking = false
@@ -538,7 +538,7 @@ extension Notification.Name {
 @MainActor private struct AppleStorageSettings: View {
     let session: ProgressSession
     let tr: (String) -> String
-    @EnvironmentObject private var downloads: DownloadQueue
+    @Environment(DownloadQueue.self) private var downloads
     @State private var confirming = false
     @State private var choosingSite = false
     @State private var sites: [ProgressSession.ManagedSite] = []

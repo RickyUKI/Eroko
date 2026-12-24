@@ -5,15 +5,15 @@ import UIKit
 import Photos
 #endif
 
-@MainActor final class BroadcastRecorder: ObservableObject {
+@MainActor @Observable final class BroadcastRecorder {
   private struct Job {
     let task: Task<Void, Never>
     var stopping = false
   }
 
-  @Published private var jobs: [LibraryWorkID: Job] = [:]
-  @Published private(set) var failures: Set<LibraryWorkID> = []
-  @Published private(set) var revision = 0
+  private var jobs: [LibraryWorkID: Job] = [:]
+  private(set) var failures: Set<LibraryWorkID> = []
+  private(set) var revision = 0
   var isBusy: Bool { !jobs.isEmpty }
   func contains(_ id: LibraryWorkID) -> Bool { jobs[id] != nil }
   func isStopping(_ id: LibraryWorkID) -> Bool { jobs[id]?.stopping == true }
@@ -33,6 +33,7 @@ import Photos
         try Task.checkCancellation()
         let opened = try await ProgressSession.openApplicationLibrary()
         session = opened
+        try Task.checkCancellation()
         try await opened.captureBroadcast(library, work: work)
       } catch {
         if !Task.isCancelled { failures.insert(id) }
@@ -143,7 +144,7 @@ private struct RecordingCatalog {
     guard liveLocale != nil else { return nil }
     return { liveSites = true }
   }
-  @EnvironmentObject private var recorder: BroadcastRecorder
+  @Environment(BroadcastRecorder.self) private var recorder
   @Environment(\.sizeCategory) private var textSize: ContentSizeCategory
   @State private var catalog: RecordingCatalog?
   @State private var query = ""

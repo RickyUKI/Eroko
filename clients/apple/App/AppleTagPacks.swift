@@ -1,10 +1,10 @@
 import ParkCore
 import SwiftUI
 
-@MainActor private final class TagGuideSession: ObservableObject {
+@MainActor @Observable private final class TagGuideSession {
   static let shared = TagGuideSession()
-  @Published var available = Set<TagPackKey>()
-  @Published var deferred = Set<String>()
+  var available = Set<TagPackKey>()
+  var deferred = Set<String>()
   var showing: UUID?
 }
 
@@ -14,7 +14,7 @@ import SwiftUI
   let key: TagPackKey
   let name: String
   let tr: (String) -> String
-  @ObservedObject private var guides = TagGuideSession.shared
+  private let guides = TagGuideSession.shared
   @State private var owner = UUID()
   @State private var offered = false
   @State private var bundled = false

@@ -76,9 +76,7 @@ private actor VisibleTranslations {
     }
 }
 
-// Retain ObservableObject for existing ownership via @StateObject; SwiftUI
-// observes the individual fields read by each new view through Observation.
-@MainActor @Observable final class TranslationPage: ObservableObject {
+@MainActor @Observable final class TranslationPage {
     fileprivate let translations = VisibleTranslations()
     var override: Bool?
     private(set) var revision = 0

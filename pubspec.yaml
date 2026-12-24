@@ -2,7 +2,7 @@ name: eroko
 description: "Eroko - pluggable multi-source comic, video, novel & game client"
 publish_to: 'none'
 
-version: 0.10.5+102
+version: 0.10.6+103
 # 插件 minAppVersion 沿用上游宿主的版本序列，独立于 Eroko 的发行版本。
 plugin_host_version: 0.17.2
 

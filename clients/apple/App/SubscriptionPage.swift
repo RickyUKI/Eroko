@@ -109,7 +109,7 @@ import Observation
   @State private var destination: OpenedUpdate?
   @State private var content:SubscriptionUpdates.Target?
   @State private var joined=false
-  @StateObject private var prompt = SitePrompt()
+  @State private var prompt = SitePrompt()
   #if os(iOS)
     @ObservedObject private var scheduler = SubscriptionScheduler.shared
   #endif
@@ -470,7 +470,7 @@ import Observation
   @State private var error: String?
   @State private var revision = 0
   @State private var loadedRevision: Int?
-  @StateObject private var prompt = SitePrompt()
+  @State private var prompt = SitePrompt()
 
   var body: some View {
     ParkPush(isPresented: target != nil, back: { target = nil }) {
@@ -532,7 +532,7 @@ import Observation
   @State private var query:DetailSearchTag?
   @State private var error:String?
   @State private var retry=0
-  @StateObject private var prompt=SitePrompt()
+  @State private var prompt=SitePrompt()
   var body:some View{
     Group{
       if let site,dimension=="work"{
@@ -564,7 +564,7 @@ import Observation
   let incognito:Bool
   let tr:(String)->String
   let close:()->Void
-  @StateObject private var prompt=SitePrompt()
+  @State private var prompt=SitePrompt()
   @State private var rows:[SubscriptionPostSummary]=[]
   @State private var cursor:String?
   @State private var visited=Set<String>()
@@ -589,7 +589,7 @@ import Observation
   private struct Clip{let owner,title,id:String; let attachment:Data?}
   private var clips:[Clip]{rows.filter{!hidePreview || !$0.onlyPreview}.flatMap{r in r.videoIDs.map{Clip(owner:r.id,title:r.title,id:$0,attachment:r.videoAttachments[$0])}}}
   @State private var loadedRetry: Int?
-  @StateObject private var clipPrompt = SitePrompt()
+  @State private var clipPrompt = SitePrompt()
   private var showingContent: Bool { post != nil || shorts || album != nil }
 
   private func closeContent() {

@@ -18,7 +18,7 @@ private struct AlbumGroup: Identifiable {
     let incognito: Bool
     let tr: (String) -> String
     let close: () -> Void
-    @StateObject private var prompt = SitePrompt()
+    @State private var prompt = SitePrompt()
     @State private var album = SiteAlbum()
     @State private var groups: [AlbumGroup] = []
     @State private var expanded = Set<String>()

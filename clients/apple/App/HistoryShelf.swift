@@ -54,7 +54,7 @@ import SwiftUI
     let session: ProgressSession
     let tr: (String)->String
     @Environment(\.dismiss) private var dismiss
-    @StateObject private var prompt = SitePrompt()
+    @State private var prompt = SitePrompt()
     @State private var authors: [String]?
     @State private var chosen: String?
     @State private var failed = false
@@ -119,7 +119,7 @@ import SwiftUI
     @State private var choosing = false
     @State private var folderError = false
     @State private var reload = 0
-    @StateObject private var folderPrompt = SitePrompt()
+    @State private var folderPrompt = SitePrompt()
     var body: some View {
         VStack(spacing: 0) {
             ParkTitleBar(backTitle: tr("完成"), title: tr("原站互动"), back: { dismiss() })
@@ -285,8 +285,8 @@ import SwiftUI
     @State private var error: String?
     @Binding var login: Bool
     @State private var reloadAfterLogin = false
-    @StateObject private var prompt = SitePrompt()
-    @StateObject private var translationPage = TranslationPage()
+    @State private var prompt = SitePrompt()
+    @State private var translationPage = TranslationPage()
 
     var body: some View {
         VStack {
@@ -435,7 +435,7 @@ private struct HistoryDay: Identifiable {
 /// History has a wider visibility policy than the continue-reading strip.
 /// Keep the last committed snapshot during refresh; never use a position
 /// from another visit to resume or delete a newer record.
-@MainActor private final class HistoryIndex: ObservableObject {
+@MainActor @Observable private final class HistoryIndex {
     struct Snapshot {
         var works: [LibraryWork] = []
         var cards: [LibraryWorkID: WorkCardHistory] = [:]
@@ -444,16 +444,16 @@ private struct HistoryDay: Identifiable {
         var availableDomains: Set<String> = []
     }
 
-    @Published private(set) var snapshot = Snapshot()
-    @Published private(set) var days: [HistoryDay] = []
-    @Published private(set) var grid = false
-    @Published private(set) var loading = true
-    @Published private(set) var failed = false
+    private(set) var snapshot = Snapshot()
+    private(set) var days: [HistoryDay] = []
+    private(set) var grid = false
+    private(set) var loading = true
+    private(set) var failed = false
     private(set) var sources: [String] = []
     private(set) var filtered: [LibraryWork] = []
     private(set) var ids: Set<LibraryWorkID> = []
-    private var generation = 0
-    private var layoutGeneration = 0
+    @ObservationIgnored private var generation = 0
+    @ObservationIgnored private var layoutGeneration = 0
 
     func refresh(_ session: ProgressSession) async -> Bool {
         generation &+= 1
@@ -536,7 +536,7 @@ private struct HistoryDay: Identifiable {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.sizeCategory) private var size
     @Environment(\.colorScheme) private var scheme
-    @StateObject private var history = HistoryIndex()
+    @State private var history = HistoryIndex()
     @State private var scope: Scope
     @State private var source: String?
     @State private var query = ""
@@ -739,7 +739,7 @@ private struct HistoryDay: Identifiable {
                 selected = HistoryVisible.toggleAll(history.ids, selected: selected)
             } label: {
                 Text(tr(HistoryVisible.all(history.ids, selected: selected) ? "取消全选" : "全选"))
-                    .frame(minWidth: 44, minHeight: 44)
+                    .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
             }.disabled(history.ids.isEmpty)
             Spacer(minLength: 0)
             Text(tr("已选择 {value0} 项").replacingOccurrences(of: "{value0}", with: String(selected.count)))
@@ -848,9 +848,9 @@ private struct HistoryDay: Identifiable {
                 Button(action: open) {
                     Image(systemName: work.media == "video" || work.media == "voice" ? "play.fill" : "arrow.forward")
                         .font(.system(size: 17, weight: .semibold)).frame(width: 44, height: 44)
-                        .foregroundStyle(NextTheme.tint(scheme)).background(NextTheme.tint(scheme).opacity(0.12), in: Circle())
+                        .foregroundStyle(NextTheme.tint(scheme))
                         .contentShape(Circle())
-                }.buttonStyle(.plain).accessibilityLabel(Text(tr("继续") + " " + work.title))
+                }.parkRoundButton().accessibilityLabel(Text(tr("继续") + " " + work.title))
             }
         }
         .padding(15).frame(maxWidth: .infinity, alignment: .leading)

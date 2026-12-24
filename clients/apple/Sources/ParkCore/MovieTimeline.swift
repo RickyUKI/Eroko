@@ -57,3 +57,26 @@ public struct MovieTimeline: Equatable, Sendable {
     }
   }
 }
+
+/// Only upcoming items may start a new load. Recently visited items can stay in
+/// memory, but scrolling back must not fetch a discarded item speculatively.
+public struct ShortMoviePlan<Row: Identifiable> where Row.ID == String {
+  public let selected: Row
+  public let upcoming: [Row]
+  public let keep: Set<String>
+
+  public init?(rows: [Row], focus: String, recent: [String], preload: Int, retained: Int, constrained: Bool) {
+    guard let index = rows.firstIndex(where: { $0.id == focus }) else { return nil }
+    selected = rows[index]
+    var ids: Set<String> = [focus]
+    let limit = constrained ? 0 : min(20, max(0, preload))
+    upcoming = rows.dropFirst(index + 1).prefix(limit).filter { ids.insert($0.id).inserted }
+    if !constrained {
+      for id in recent.lazy.filter({ $0 != focus }).prefix(min(5, max(0, retained)))
+          where rows.contains(where: { $0.id == id }) {
+        ids.insert(id)
+      }
+    }
+    keep = ids
+  }
+}

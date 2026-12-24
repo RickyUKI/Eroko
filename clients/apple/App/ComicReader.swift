@@ -222,6 +222,65 @@ struct ReaderCanvasGestures: ViewModifier {
     }
 }
 
+private struct ReaderImageContext: Sendable {
+    let source: String
+    let library: SourceLibrary
+    let previews: [SiteThumbnail]
+}
+
+private struct ReaderImageKey: EnvironmentKey {
+    static let defaultValue: ReaderImageContext? = nil
+}
+
+private extension EnvironmentValues {
+    var readerImages: ReaderImageContext? {
+        get { self[ReaderImageKey.self] }
+        set { self[ReaderImageKey.self] = newValue }
+    }
+}
+
+// Only a failed visible page can offer a visit. Never prompt from prefetch,
+// or use a different page's URL just because its host happens to match.
+@MainActor private struct ComicImageRetry: View {
+    let session: ProgressSession
+    let index: Int32
+    let tr: (String) -> String
+    let retry: () -> Void
+    @Environment(\.readerImages) private var context
+    @Environment(\.privacyObscured) private var obscured
+    @State private var gate: ImageHostVisit?
+    @State private var showing = false
+
+    var body: some View {
+        Group {
+            if let gate, gate.active {
+                Button {
+                    if gate.active { showing = true } else { retry() }
+                } label: { Label(tr("去确认"), systemImage: "checkmark.shield") }
+                    .sheet(isPresented: $showing) {
+                        SiteVisit(image: gate, tr: tr) { success in
+                            showing = false
+                            if success, let context { ParkArtwork.shared.verified(source: context.source) }
+                        }.opacity(obscured ? 0 : 1).accessibilityHidden(obscured)
+                    }
+            } else {
+                Button(tr("重试"), action: retry)
+            }
+        }
+        .onChange(of: obscured) { _, value in if value { showing = false } }
+        .onChange(of: ParkArtwork.shared.revision) { showing = false; gate = nil }
+        .onChange(of: context.map { ParkArtwork.shared.verificationID($0.source) }) { retry() }
+        .task(id: index) {
+            gate = nil
+            guard let context, context.previews.indices.contains(Int(index)) else { return }
+            let item = context.previews[Int(index)]
+            guard item.index == nil || item.index == Int(index) else { return }
+            let visit = await session.pendingImageVisit(context.library, source: context.source, address: item.url)
+            if !Task.isCancelled { gate = visit }
+        }
+    }
+}
+
 @MainActor struct PageReader: View {
     let incognito:Bool
     let tr:(String)->String
@@ -232,6 +291,7 @@ struct ReaderCanvasGestures: ViewModifier {
     let back: () -> Void
     var library:SourceLibrary? = nil
     var initialPage: Int? = nil
+    var imagePreviews: [SiteThumbnail] = []
     var changeChapter: ((ChapterKey) -> Void)?
     @State private var images: ChapterImages?
     @State private var image: CGImage?
@@ -240,6 +300,7 @@ struct ReaderCanvasGestures: ViewModifier {
     @State private var sliderPage: Double?
     @State private var requested: Int32?
     @State private var retry = 0
+    @State private var failedIndex: Int32 = 0
     @State private var busy = true
     @State private var failed = false
 
@@ -253,7 +314,7 @@ struct ReaderCanvasGestures: ViewModifier {
     @State private var showAppearance = false
     @State private var orientationBeforeAppearance: String?
     @State private var controlsVisible = true
-    @StateObject private var display = ReaderDisplayActivity()
+    @State private var display = ReaderDisplayActivity()
     #if os(iOS)
     @State private var orientationDenied = false
     #endif
@@ -335,7 +396,7 @@ struct ReaderCanvasGestures: ViewModifier {
                 VStack(spacing: 16) {
                     Image(systemName: "photo.badge.exclamationmark").font(.largeTitle).foregroundStyle(.secondary)
                     Text(tr("加载失败")).font(.headline)
-                    Button(tr("重试")) { retry += 1 }.parkPrimary()
+                    ComicImageRetry(session: session, index: failedIndex, tr: tr) { retry += 1 }.parkPrimary()
                 }.frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if readingSettings?.effective == .vertical, let images, count > 0 {
                 ComicPageStrip(session: session, images: images, appearance: appearance, count: count, aspects: pageAspects,
@@ -405,6 +466,7 @@ struct ReaderCanvasGestures: ViewModifier {
             } else { ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity) }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .environment(\.readerImages, library.map { ReaderImageContext(source: key.source, library: $0, previews: imagePreviews) })
         .parkEdgeBack(enabled: showBack && !controlsVisible && !failed, back)
         .overlay(alignment: .top) {
             if controlsVisible || failed {
@@ -693,6 +755,7 @@ struct ReaderCanvasGestures: ViewModifier {
             let pixels: CGImage?
             if vertical { pixels = nil }
             else {
+                failedIndex = index
                 let asset = try await session.pageImage(chapter, index: index, crop: appearance?.crop == true)
                 pixels = try await decodedPage(asset, maxSize: 4096)
             }
@@ -924,7 +987,7 @@ private struct ComicContentTop: PreferenceKey {
     var body: some View {
         Group {
             if let pixels { ReaderArtwork(image: pixels, appearance: appearance) }
-            else if failed { Button(tr("重试")) { attempt += 1 } }
+            else if failed { ComicImageRetry(session: session, index: index, tr: tr) { attempt += 1 } }
             else { ProgressView() }
         }.task(id: "\(index)-\(attempt)-\(appearance?.crop == true)-\(fitWidth ?? 0)") {
             failed = false

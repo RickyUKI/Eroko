@@ -11,9 +11,11 @@ extension Notification.Name {
   static let parkSiteOrderChanged = Notification.Name("ParkSiteOrderChanged")
 }
 
-@MainActor final class SiteDisplayOrder: ObservableObject {
-  @Published private(set) var elapsed: [String: TimeInterval] = [:]
-  @Published private(set) var measured = false
+@MainActor @Observable final class SiteDisplayOrder {
+  private(set) var elapsed: [String: TimeInterval] = [:]
+  private(set) var measured = false
+  private(set) var revision = 0
+  @ObservationIgnored private var generation = 0
 
   func ordered(_ sites: [InstalledSite]) -> [InstalledSite] {
     guard measured else { return sites }
@@ -23,15 +25,25 @@ extension Notification.Name {
     }.map(\.element)
   }
 
-  func clear() { elapsed = [:]; measured = false }
+  func clear() {
+    generation &+= 1
+    guard measured else { return }
+    elapsed = [:]
+    measured = false
+    revision &+= 1
+  }
 
   func measure(_ session: ProgressSession, library: SourceLibrary) async throws {
+    generation &+= 1
+    let request = generation
     let sites = try await session.sites(library).filter { $0.unavailable != true && $0.entryFeed != nil }
+    try Task.checkCancellation()
+    guard request == generation else { return }
     var result: [String: TimeInterval] = [:]
     await withTaskGroup(of: (String, TimeInterval?).self) { group in
       var remaining = sites.makeIterator()
       func submit(_ site: InstalledSite) {
-        group.addTask {
+        _ = group.addTaskUnlessCancelled {
           let start = ProcessInfo.processInfo.systemUptime
           let elapsed = await withTaskGroup(of: TimeInterval?.self) { probe in
             probe.addTask {
@@ -50,13 +62,16 @@ extension Notification.Name {
       }
       for _ in 0..<6 { if let site = remaining.next() { submit(site) } }
       while let (id, time) = await group.next() {
+        guard request == generation, !Task.isCancelled else { group.cancelAll(); break }
         if let time { result[id] = time }
         if !Task.isCancelled, let site = remaining.next() { submit(site) }
       }
     }
     try Task.checkCancellation()
+    guard request == generation else { return }
     elapsed = result
     measured = true
+    revision &+= 1
   }
 }
 
@@ -71,7 +86,7 @@ enum InstalledSources {
 }
 
 @MainActor struct SourceDirectory: View {
-  @EnvironmentObject private var displayOrder: SiteDisplayOrder
+  @Environment(SiteDisplayOrder.self) private var displayOrder
   let session: ProgressSession
   let locale: String
   let incognito: Bool
@@ -305,7 +320,7 @@ struct DiscoveryTab: View {
   let domain:String?
   let tr: (String) -> String
   let back: () -> Void
-  @StateObject private var prompt = SitePrompt()
+  @State private var prompt = SitePrompt()
   @State private var reference: ChartReference?
   @State private var failure: String?
   @State private var attempt = 0
@@ -579,7 +594,7 @@ struct DiscoveryTab: View {
   @State private var failure:String?
   @State private var notice:String?
   @State private var copied:String?
-  @StateObject private var prompt=SitePrompt()
+  @State private var prompt=SitePrompt()
 
   var body:some View {
     Group {
@@ -610,7 +625,7 @@ struct DiscoveryTab: View {
               Divider()
             }
           } else { ProgressView() }
-        }.padding(16).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 20))
+        }.erokoPanel()
          .task(id:expanded ? attempt : -1){
           guard expanded,rows==nil else{return}
           do{
@@ -758,7 +773,9 @@ struct DiscoveryTab: View {
 }
 
 @MainActor struct SiteOrderView: View {
-  @EnvironmentObject private var displayOrder: SiteDisplayOrder
+  @Environment(SiteDisplayOrder.self) private var displayOrder
+  @Environment(\.colorScheme) private var scheme
+  @Environment(\.dynamicTypeSize) private var typeSize
   let session: ProgressSession
   let library: SourceLibrary
   let locale: String
@@ -774,12 +791,10 @@ struct DiscoveryTab: View {
   @State private var selecting = false
   @State private var selected = Set<String>()
   @State private var removing = false
-  @State private var updates: [ProgressSession.SiteUpdate] = []
-  private enum UpdateStatus {
-    case checking, current, partial, unavailable(String)
-  }
-  @State private var updateStatus: UpdateStatus?
-  @State private var checkRequest = 0
+  private typealias Updates = SiteUpdateModel<ProgressSession.SiteUpdate>
+  @State private var updater = Updates()
+  private var updates: [ProgressSession.SiteUpdate] { updater.updates }
+  private var checking: Bool { updater.checking }
   @State private var adding = false
   @State private var address = ""
   @State private var repository: [ProgressSession.RepositorySite] = []
@@ -788,14 +803,29 @@ struct DiscoveryTab: View {
   @State private var autoCheck = false
   @State private var pendingUpdate: ProgressSession.SiteUpdate?
 
-  private var checking: Bool {
-    if case .checking = updateStatus { return true }
-    return false
-  }
-
   private var chosen: [ProgressSession.ManagedSite] { rows.filter { selected.contains($0.id) } }
   private var removable: [ProgressSession.ManagedSite] { chosen.filter(\.thirdParty) }
   private var linkKeys: [String] { repository.filter { $0.linkVersion != nil }.compactMap(\.key) }
+
+  private func actionLabel(_ title: String, symbol: String, icon: Bool) -> some View {
+    HStack(spacing: 5) {
+      if icon { Image(systemName: symbol).foregroundStyle(NextTheme.tint(scheme)).accessibilityHidden(true) }
+      Text(tr(title)).foregroundStyle(.primary)
+    }.font(.subheadline.weight(.semibold)).fixedSize(horizontal: true, vertical: true)
+      .padding(.horizontal, 8).padding(.vertical, 6)
+      .frame(maxWidth: .infinity).parkFilterPill(active: false)
+  }
+
+  private func managementActions(icons: Bool) -> some View {
+    HStack(spacing: 9) {
+      Button { selecting = true } label: { actionLabel("批量操作", symbol: "checklist", icon: icons) }
+        .disabled(rows.isEmpty)
+      Button { adding = true } label: { actionLabel("添加站点", symbol: "plus", icon: icons) }
+      Button { checkUpdates() } label: {
+        actionLabel("检查更新", symbol: "arrow.triangle.2.circlepath", icon: icons)
+      }.accessibilityIdentifier("sites-check-updates")
+    }.buttonStyle(.plain)
+  }
 
   @ViewBuilder private var actions: some View {
     if selecting {
@@ -819,10 +849,12 @@ struct DiscoveryTab: View {
         }.disabled(selected.isEmpty)
       }
     } else {
-      ParkFlowLayout(spacing: 8, lineSpacing: 6) {
-        Button(tr("批量操作")) { selecting = true }.disabled(rows.isEmpty)
-        Button(tr("添加站点")) { adding = true }
-        Button(tr("检查更新")) { checkRequest += 1 }.accessibilityIdentifier("sites-check-updates")
+      ViewThatFits(in: .horizontal) {
+        managementActions(icons: true)
+        managementActions(icons: false)
+        ScrollView(.horizontal, showsIndicators: false) {
+          managementActions(icons: true).fixedSize()
+        }.scrollClipDisabled()
       }
     }
     if !updates.isEmpty && !selecting {
@@ -830,7 +862,51 @@ struct DiscoveryTab: View {
     }
   }
 
-  private func statusRow(_ status: UpdateStatus) -> some View {
+  private func managedRow(_ row: ProgressSession.ManagedSite, index: Int) -> some View {
+    let layout = typeSize.isAccessibilitySize
+      ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+      : AnyLayout(HStackLayout(spacing: 8))
+    return layout {
+      HStack(spacing: 12) {
+        ParkSiteAvatar(key: row.id, name: row.name, brandColor: nil, size: 32)
+        VStack(alignment: .leading, spacing: 4) {
+          Text(row.name).font(.body.weight(.medium)).fixedSize(horizontal: false, vertical: true)
+          if let elapsed = displayOrder.elapsed[row.id] {
+            Text("\(Int((elapsed * 1000).rounded())) ms").font(.footnote.monospacedDigit()).foregroundStyle(.secondary)
+          }
+          if !row.enabled { Text(tr("未启用")).font(.footnote).foregroundStyle(.secondary) }
+        }
+        Spacer(minLength: 0)
+      }
+      HStack(spacing: 10) {
+        if typeSize.isAccessibilitySize {
+          Text(tr("启用")).font(.subheadline)
+          Spacer(minLength: 0)
+        }
+        Toggle(tr("启用"), isOn: Binding(get: { row.enabled }, set: { enabled in
+          Task { await update {
+            try await session.setSiteEnabled(library, key: row.id, enabled: enabled)
+            displayOrder.clear()
+            NotificationCenter.default.post(name: .parkSiteOrderChanged, object: nil)
+          } }
+        })).labelsHidden().accessibilityLabel(tr("启用") + " " + row.name)
+          .accessibilityIdentifier("site-enabled:" + row.id)
+        Menu {
+          Button { editingSite = row } label: { Label(tr("站点设置"), systemImage: "gearshape") }
+            .accessibilityIdentifier("managed-options:" + row.id)
+          Button { move(index, -1) } label: { Label(tr("上移"), systemImage: "arrow.up") }
+            .disabled(index == 0)
+          Button { move(index, 1) } label: { Label(tr("下移"), systemImage: "arrow.down") }
+            .disabled(index + 1 == rows.count).accessibilityIdentifier("site-down:" + row.id)
+        } label: {
+          Image(systemName: "ellipsis.circle").font(.title3).frame(width: 44, height: 44)
+            .contentShape(Rectangle())
+        }.buttonStyle(.borderless).tint(NextTheme.tint(scheme)).accessibilityLabel(tr("更多") + " " + row.name)
+      }
+    }.frame(minHeight: 48).disabled(measuring)
+  }
+
+  private func statusRow(_ status: Updates.Status) -> some View {
     HStack(spacing: 12) {
       Group {
         switch status {
@@ -850,7 +926,7 @@ struct DiscoveryTab: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityIdentifier("sites-update-status")
       if case .unavailable = status {
-        Button(tr("重试")) { checkRequest += 1 }.buttonStyle(.borderless)
+        Button(tr("重试")) { checkUpdates() }.buttonStyle(.borderless)
       }
     }.frame(minHeight: 40).accessibilityElement(children: .contain)
   }
@@ -882,9 +958,16 @@ struct DiscoveryTab: View {
             .parkRoundButton().accessibilityLabel(tr("更多")).disabled(measuring || checking)
         }
       }.parkHeader()
-      VStack(alignment: .leading, spacing: 8) { actions }
-        .parkSecondary().disabled(measuring || checking)
-        .padding(.horizontal, ParkGap.page).padding(.vertical, 4)
+      ParkGlassGroup {
+        if checking {
+          Button { updater.cancel() } label: {
+            Label(tr("取消"), systemImage: "xmark.circle")
+          }.parkSecondary().accessibilityIdentifier("sites-cancel-check")
+        } else {
+          VStack(alignment: .leading, spacing: 8) { actions }
+            .parkSecondary().disabled(measuring)
+        }
+      }.tint(NextTheme.tint(scheme)).padding(.horizontal, ParkGap.page).padding(.vertical, 4)
       if measuring {
         HStack(spacing: 12) {
           ProgressView()
@@ -896,7 +979,7 @@ struct DiscoveryTab: View {
       List {
         if !selecting {
           Section {
-            if let updateStatus { statusRow(updateStatus) }
+            if let status = updater.status { statusRow(status) }
             Toggle(isOn: Binding(get: { autoCheck }, set: { value in
               Task { await update {
                 try await session.setPrivacyPreference("autoSourceUpdates", enabled: value)
@@ -905,7 +988,7 @@ struct DiscoveryTab: View {
             })) {
               HStack(spacing: 12) {
                 Image(systemName: "arrow.triangle.2.circlepath").font(.title3.weight(.medium))
-                  .foregroundStyle(NextTheme.accent).frame(width: 32).accessibilityHidden(true)
+                  .foregroundStyle(NextTheme.tint(scheme)).frame(width: 32).accessibilityHidden(true)
                 Text(tr("自动检查"))
               }
             }.disabled(measuring)
@@ -921,7 +1004,7 @@ struct DiscoveryTab: View {
                       try await session.linkSites(library, address: url, keys: linkKeys)
                       repository = []
                     }
-                    if !failed { checkRequest += 1 }
+                    if !failed { checkUpdates() }
                   }
                 }
               }
@@ -940,43 +1023,17 @@ struct DiscoveryTab: View {
               if value { selected.insert(row.id) } else { selected.remove(row.id) }
             }))
           } else {
-            HStack(spacing: 12) {
-              ParkSiteAvatar(key: row.id, name: row.name, brandColor: nil, size: 32)
-              VStack(alignment: .leading, spacing: 4) {
-                Text(row.name).font(.body.weight(.medium)).fixedSize(horizontal: false, vertical: true)
-                if let elapsed = displayOrder.elapsed[row.id] {
-                  Text("\(Int((elapsed * 1000).rounded())) ms").font(.footnote.monospacedDigit()).foregroundStyle(.secondary)
-                }
-                if !row.enabled { Text(tr("未启用")).font(.footnote).foregroundStyle(.secondary) }
-              }
-              Spacer(minLength: 0)
-              Toggle(tr("启用"), isOn: Binding(get: { row.enabled }, set: { enabled in
-                Task { await update {
-                  try await session.setSiteEnabled(library, key: row.id, enabled: enabled)
-                  displayOrder.clear()
-                  NotificationCenter.default.post(name: .parkSiteOrderChanged, object: nil)
-                } }
-              })).labelsHidden().accessibilityLabel(tr("启用") + " " + row.name)
-                .accessibilityIdentifier("site-enabled:" + row.id)
-              Menu {
-                Button { editingSite = row } label: { Label(tr("站点设置"), systemImage: "gearshape") }
-                  .accessibilityIdentifier("managed-options:" + row.id)
-                Button { move(index, -1) } label: { Label(tr("上移"), systemImage: "arrow.up") }
-                  .disabled(index == 0)
-                Button { move(index, 1) } label: { Label(tr("下移"), systemImage: "arrow.down") }
-                  .disabled(index + 1 == rows.count).accessibilityIdentifier("site-down:" + row.id)
-              } label: {
-                Image(systemName: "ellipsis.circle").font(.title3).frame(width: 44, height: 44)
-                  .contentShape(Rectangle())
-              }.buttonStyle(.borderless).accessibilityLabel(tr("更多") + " " + row.name)
-            }.frame(minHeight: 48).disabled(measuring)
+            managedRow(row, index: index)
           }
         }
       }.parkInsetList().contentMargins(.top, 8, for: .scrollContent).disabled(checking)
-    }.parkCanvas(ParkTone.iris).disabled(busy && !checking)
-    .task(id: checkRequest) {
-      if checkRequest > 0 { await checkUpdates() }
-    }
+        .refreshable {
+          guard !busy, !selecting, !measuring, !checking else { return }
+          checkUpdates()
+          await updater.waitForCheck()
+        }
+    }.parkCanvas(ParkTone.iris).disabled(busy)
+    .onDisappear { updater.cancel() }
     .sheet(item: $editingSite) { site in
       SiteSettingsPage(session: session, library: library, managed: site, locale: locale, tr: tr)
         .id(site.id)
@@ -988,7 +1045,7 @@ struct DiscoveryTab: View {
       await update {}
       if let settings = try? await session.privacySettings() {
         autoCheck = settings.autoSourceUpdates == true
-        if autoCheck { await checkUpdates() }
+        if autoCheck, !Task.isCancelled, !busy, !measuring, !selecting { checkUpdates() }
       }
     }
     .alert(tr("添加站点"), isPresented: $adding) {
@@ -1047,8 +1104,7 @@ struct DiscoveryTab: View {
   private func changed() {
     displayOrder.clear()
     NotificationCenter.default.post(name: .parkSiteOrderChanged, object: nil)
-    updates.removeAll()
-    updateStatus = nil
+    updater.invalidate()
   }
 
   private func edit(_ action: String, _ category: String? = nil) {
@@ -1061,32 +1117,17 @@ struct DiscoveryTab: View {
     } }
   }
 
-  private func checkUpdates() async {
-    guard !busy else { return }
-    busy = true
-    defer { busy = false }
-    updateStatus = .checking
-    do {
-      let result = try await session.siteUpdates(library)
-      try Task.checkCancellation()
-      updates = result.0
-      updateStatus = result.1 ? .partial : (updates.isEmpty ? .current : nil)
-    } catch {
-      updateStatus = Task.isCancelled ? nil : .unavailable(siteMessage(error))
-    }
+  private func checkUpdates() {
+    updater.check(load: { [session, library] in try await session.siteUpdates(library) }, message: siteMessage)
   }
 
   private func install(_ items: [ProgressSession.SiteUpdate]) async {
     await update {
-      updateStatus = nil
-      for item in items {
-        try Task.checkCancellation()
-        do {
-          try await session.installUpdate(library, update: item)
-          updates.removeAll { $0.id == item.id }
-          displayOrder.clear()
-          NotificationCenter.default.post(name: .parkSiteOrderChanged, object: nil)
-        } catch { updateStatus = .partial }
+      try await updater.install(items) { item in
+        try await session.installUpdate(library, update: item)
+      } changed: { ids in
+        displayOrder.clear()
+        NotificationCenter.default.post(name: .parkHomeSiteVisibilityChanged, object: ids)
       }
     }
   }
@@ -1102,7 +1143,7 @@ struct DiscoveryTab: View {
   }
 
   private func update(_ change: () async throws -> Void) async {
-    guard !busy else { return }
+    guard !busy, !checking else { return }
     busy = true
     defer { busy = false }
     do {
