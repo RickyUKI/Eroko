@@ -1,6 +1,15 @@
 # Eroko 工程与验证说明
 
-2026 年 12 月 23 日。Eroko 基于 [twobirdsfly/Hentai-Park](https://github.com/twobirdsfly/Hentai-Park) 重构，沿用 [AGPL-3.0-only](../LICENSE)。功能按模块重构，保留原项目协议与数据兼容层。详见[修改和署名](../NOTICE.md)。
+2026 年 12 月 24 日。Eroko 基于 [twobirdsfly/Hentai-Park](https://github.com/twobirdsfly/Hentai-Park) 重构，沿用 [AGPL-3.0-only](../LICENSE)。功能按模块重构，保留原项目协议与数据兼容层。详见[修改和署名](../NOTICE.md)。
+
+## 独立站点更新
+
+主分支的站点管理从 [Eroko Sources](https://github.com/RickyUKI/Eroko-Sources) 获取更新。已发布的 0.10.5 安装包仍使用原地址，首次切换需安装包含此改动的客户端。打开「自动检查」后，进入站点管理会检查可用版本，用户确认后安装。覆盖安装时同步包内插件的流程独立运行。
+
+- [公共契约](../assets/public-contract.json) 中的 `officialRepositories.sourcesBase` 指定站点仓库。常规站点、反搜和资料分别读取 `sources`、`reverse-search`、`metadata` 分支的 `index.json`。官方站点只接受该仓库中以完整提交号固定的脚本，并校验插件标识、版本、兼容性和 SHA-256。用户添加的来源和标签翻译仍沿用各自的地址。
+- 在独立仓库按[选择性合并指南](https://github.com/RickyUKI/Eroko-Sources/blob/main/docs/UPSTREAM.md)逐站预览并审阅上游改动。由维护者显式发布索引，原项目推送不会触发自动同步。
+- 此次内置快照与独立仓库的[首版插件](https://github.com/RickyUKI/Eroko-Sources/tree/3a509d06b80c328c0ddbf1e5d7272f5e83fbfb14/assets/sources)一致。以后构建客户端时，对照已发布的脚本与清单同步需要内置的站点，同版本脚本应保持相同字节。不要将客户端主仓的提交号写到独立仓库的索引中。
+- yande.re 在站内和发现预览默认按编号降序展示最新上传，保留官网排序和最高评分。MyFans 默认打开日榜，仍可选择周榜或精选。
 
 ## 0.10.5 · 构建 102
 

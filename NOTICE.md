@@ -2,12 +2,13 @@
 
 **Eroko 基于 [twobirdsfly/Hentai-Park](https://github.com/twobirdsfly/Hentai-Park) 重构。** 原项目版权归 HentaiPark 贡献者及相应权利人所有。Eroko 为独立维护的衍生项目。原有版权、许可与免责声明均予以保留。
 
-- 修改者为 [RickyUKI](https://github.com/RickyUKI) 和 Eroko 贡献者，修改日期为 2026 年 12 月 16 日至 23 日。
+- 修改者为 [RickyUKI](https://github.com/RickyUKI) 和 Eroko 贡献者，修改日期为 2026 年 12 月 16 日至 24 日。
 - 基于标识为 0.17.2（构建 93）的本地源码快照。该快照含有本地修改，与上游同名标签存在差异。保留[原始项目说明](README.upstream.md)、[核心文件摘要](tools/eroko-upstream.json)和[第三方许可声明](docs/licenses/README.md)。
 - 本项目整体根据 [GNU Affero General Public License 第 3 版](LICENSE)（SPDX 标识 `AGPL-3.0-only`）发布。可依照该许可证使用、研究、修改及再分发。在适用法律允许的范围内，本软件不提供任何担保。具体权利、义务和责任限制以许可证原文为准。
 
 ## 本次修改
 
+- 2026 年 12 月 24 日将站点、反搜与资料插件的更新迁至 [Eroko Sources](https://github.com/RickyUKI/Eroko-Sources)，保留第三方来源和标签翻译地址。更新 yande.re 与 MyFans 的默认列表及筛选。
 - 2026 年 12 月 23 日修复 MGStage 移动端榜单加载、原站确认和旧版作品链接的兼容问题。
 - 2026 年 12 月 23 日重写 iOS 视频控制界面、音量和时间轴交互及全屏切换，使用系统导航栈按层展示内容，让返回转场跟随拖动，支持中途取消。
 - 2026 年 12 月 23 日调整 iOS 图片阅读器的缩放与拖动，增加原生视频和部分网页视频的播放手势，修复全屏切换时的播放中断，并为自定义页面加入边缘滑动返回。

@@ -238,9 +238,46 @@ function myfansFixture(resolve, status = 200) {
   return {...myfans, http: {async get(url, options) {
     assert.equal(options.params.sexual_orientation, 'woman');
     assert.equal(new URL(url).origin, 'https://api.myfans.jp');
-    return {status, ok: status === 200, json: () => resolve(new URL(url).pathname)};
+    return {status, ok: status === 200, json: () => resolve(new URL(url).pathname, options.params)};
   }}};
 }
+
+test('MyFans opens the daily overall ranking and continues on the matching second page', async () => {
+  assert.equal(myfansManifest.defaultFeed, 'ranking');
+  assert.deepEqual(myfansManifest.feeds.map(f => f.key), ['ranking', 'recommend']);
+  assert.deepEqual(Object.fromEntries(myfansManifest.feeds[0].options.map(o => [o.key, o.default])),
+    {category: 'all', term: 'daily'});
+  const rows = Array.from({length: 11}, (_, i) => ({
+    ...sample, id: postID.slice(0, -2) + String(i + 1).padStart(2, '0')
+  }));
+  const source = myfansFixture((path, params) => {
+    assert.equal(params.term, 'daily');
+    if (path === '/api/ranking/posts') {
+      assert.equal(params.all_posts_limit, 10);
+      return [{genre: {key: 'f-demo'}, data: [rows[10]]}, {genre: {key: 'all'}, data: rows.slice(0, 10)}];
+    }
+    assert.equal(path, '/api/ranking/posts/all');
+    assert.equal(params.page, 2);
+    return {data: [rows[10]], pagination: {next: null}};
+  });
+  const first = await source.feed(myfansManifest.defaultFeed);
+  assert.equal(first.cursor, '2');
+  const second = await source.feed(myfansManifest.defaultFeed, {cursor: first.cursor});
+  assert.deepEqual([...first.items, ...second.items].map(p => p.id), rows.map(p => p.id));
+  assert.equal(second.hasNext, false);
+});
+
+test('MyFans keeps the full selection available and respects the end of the feed', async () => {
+  const rows = Array.from({length: 6}, (_, i) => ({...sample, id: postID.slice(0, -1) + (i + 1)}));
+  const source = myfansFixture((path, params) => {
+    assert.equal(path, '/api/stream/posts/pick');
+    assert.equal(params.per_page, 10);
+    return {data: rows, pagination: {next: null}};
+  });
+  const page = await source.feed('recommend');
+  assert.deepEqual(page.items.map(p => p.id), rows.map(p => p.id));
+  assert.equal(page.hasNext, false);
+});
 
 test('MyFans resolves posts by UUID without needing a feed, and renews the public trial on playback', async () => {
   assert.equal(myfansManifest.capabilities.detail, true);
@@ -356,27 +393,54 @@ function indexFixture(order, next = false) {
     (next ? '<a rel="next" href="/post?page=2">Next</a>' : '');
 }
 
-test('yande.re uses the site index order, with all ratings and no order:id', async () => {
+test('yande.re defaults both discovery and browsing to newest uploads across ratings', async () => {
   const {manifest, def} = yande;
   const feed = manifest.feeds.find(f => f.key === manifest.defaultFeed);
   const options = Object.fromEntries(feed.options.map(o => [o.key, o.default]));
-  assert.deepEqual(options, {rating: '', sort: 'date'});
+  assert.deepEqual(options, {rating: '', sort: 'latest'});
+  const sorts = feed.options.find(o => o.key === 'sort').values;
+  assert.deepEqual(sorts, [
+    {value: 'latest', label: '最新上传'}, {value: 'date', label: '官网排序'}, {value: 'score', label: '最高评分'},
+  ]);
+  for (const translations of Object.values(manifest.i18n)) {
+    assert.ok(sorts.every(o => translations[o.label]));
+  }
+  const rows = Array.from({length: 23}, (_, i) => ({
+    id: 100 - i, created_at: 1700000000 - i, rating: i % 2 ? 's' : 'q', is_held: i === 1,
+    preview_url: 'https://example.org/preview.jpg', file_url: 'https://example.org/sample.jpg',
+  }));
+  const source = {...def, api: async ({page, tags, limit}) => {
+    assert.equal(tags, 'order:id_desc');
+    assert.equal(limit, 20);
+    return rows.slice((page - 1) * limit, page * limit);
+  }};
+  for (const req of [{}, {options}, {options: {sort: ''}}]) {
+    const first = await source.feed(feed.key, req);
+    assert.deepEqual(first.items.map(p => p.id), rows.slice(0, 20).map(p => String(p.id)));
+    assert.equal(first.hasNext, true);
+  }
+  const second = await source.feed(feed.key, {options, page: 2});
+  assert.deepEqual(second.items.map(p => p.id), ['80', '79', '78']);
+  assert.equal(second.hasNext, false);
+});
+
+test('yande.re preserves the website order and pagination for the existing date option', async () => {
+  const {manifest, def} = yande;
+  const options = {rating: '', sort: 'date'};
   const requests = [];
   const source = {...def, http: {async get(url, {params}) {
     assert.equal(url, 'https://yande.re/post');
     requests.push(params);
     return {ok: true, body: params.page ? indexFixture([42, 44]) : indexFixture([81, 53, 54], true)};
   }}};
-  for (const req of [{}, {options, page: 1}]) {
-    const page = await source.feed(feed.key, req);
-    assert.deepEqual(page.items.map(x => x.id), ['81', '53', '54']);
-    assert.ok(page.items.every(x => x.uploaded));
-    assert.equal(page.hasNext, true);
-  }
-  const second = await source.feed(feed.key, {options, page: 2});
+  const page = await source.feed(manifest.defaultFeed, {options, page: 1});
+  assert.deepEqual(page.items.map(x => x.id), ['81', '53', '54']);
+  assert.ok(page.items.every(x => x.uploaded));
+  assert.equal(page.hasNext, true);
+  const second = await source.feed(manifest.defaultFeed, {options, page: 2});
   assert.deepEqual(second.items.map(x => x.id), ['42', '44']);
   assert.equal(second.hasNext, false);
-  assert.deepEqual(requests, [{}, {}, {page: 2}]);
+  assert.deepEqual(requests, [{}, {page: 2}]);
 });
 
 test('yande.re honors explicit rating, score limits and search overrides', async () => {
@@ -388,11 +452,19 @@ test('yande.re honors explicit rating, score limits and search overrides', async
   assert.deepEqual(await source.search({keyword: 'demo order:id rating:safe', filters: {sort: 'date'}}),
     {page: 1, tags: 'demo rating:safe'});
   await source.feed('popular', {options: {sort: 'score', rating: 'safe'}});
+  const queries = [];
+  const custom = {...def, api: async params => { queries.push(params.tags); return []; }};
+  await custom.feed('popular', {options: {rating: 'safe'}, common: {score: {min: 2}}});
+  await custom.search({keyword: 'demo order:score', filters: {sort: 'latest'}});
+  await custom.search({keyword: 'demo order:score'});
+  assert.deepEqual(queries, ['rating:safe order:id_desc score:2..', 'demo order:id_desc', 'demo order:score']);
+  await assert.rejects(source.feed('popular', {options: {sort: 'unknown'}}), errorCode('CONFIG'));
   await assert.rejects(source.feed('popular', {options: {rating: 'unknown'}}), errorCode('CONFIG'));
 });
 
 test('yande.re distinguishes empty pages from broken listing data', async () => {
-  const read = body => ({...yande.def, http: {get: async () => ({ok: true, body})}}).feed('popular', {});
+  const read = body => ({...yande.def, http: {get: async () => ({ok: true, body})}})
+    .feed('popular', {options: {sort: 'date'}});
   const empty = await read('<div id="post-list">Nobody here but us chickens!</div>');
   assert.deepEqual(empty, {items: [], page: 1, hasNext: false});
   await assert.rejects(read('<html>Redirecting</html>'), errorCode('PARSE'));

@@ -52,7 +52,8 @@ public static class PublicContract
 ${contract.languages.map((l) => `        new(${q(l.id)}, ${q(l.name)}, ${q(l.translationId)}),`).join('\n')}
     ];
 
-    public const string OfficialRepositoryBase = ${q(contract.officialRepositories.base)};
+    public const string OfficialRepositoryBase = ${q(contract.officialRepositories.sourcesBase)};
+    public const string OfficialTagTranslationsBase = ${q(contract.officialRepositories.base)};
     public static IReadOnlyList<string> OfficialChannels { get; } = [${arr(contract.officialRepositories.channels)}];
     public const string OfficialTagTranslationsChannel = ${q(contract.officialRepositories.tagTranslations)};
 }

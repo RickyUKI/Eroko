@@ -2,8 +2,6 @@ import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 
 const { officialRepositories } = JSON.parse(await readFile(new URL('../assets/public-contract.json', import.meta.url), 'utf8'));
-// 旧版客户端只识别改名前的索引条目前缀。新客户端在校验后使用当前仓库下载。
-const rawBase = officialRepositories.legacyBase;
 const matches = (pattern, value) => typeof value === 'string' && pattern.exec(value)?.[0] === value;
 export const isSourceKey = value => matches(/^[A-Za-z0-9_-]+$/, value) && value.length <= 100 && value !== '_app';
 export const isSha256 = value => matches(/^[a-fA-F0-9]{64}$/, value);
@@ -33,5 +31,7 @@ export function officialAssetUrl(commit, relative) {
   if (!matches(/^assets\/(sources\/[A-Za-z0-9_-]+\.js|tag_translations\/[A-Za-z0-9_-]+\/[A-Za-z-]+\.json)$/, relative)) {
     throw new Error('官方资产路径无效');
   }
+  // Only translation indexes use the legacy prefix for upstream clients.
+  const rawBase = relative.startsWith('assets/sources/') ? officialRepositories.sourcesBase : officialRepositories.legacyBase;
   return `${rawBase}/${commit}/${relative}`;
 }

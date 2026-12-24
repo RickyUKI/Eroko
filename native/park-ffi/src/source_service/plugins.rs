@@ -16,14 +16,10 @@ pub(super) static CONTRACT: LazyLock<Value> =
 fn api() -> u64 {
     CONTRACT["sourceProtocol"]["apiVersion"].as_u64().unwrap()
 }
-pub(super) fn base() -> &'static str {
-    CONTRACT["officialRepositories"]["base"].as_str().unwrap()
-}
-/// 账号改名前已发布的官方索引仍带旧地址；识别时兼容旧前缀，下载一律改用当前地址。
-pub(super) fn official_rest(raw: &str) -> Option<&str> {
-    raw.strip_prefix(base())
-        .or_else(|| raw.strip_prefix(CONTRACT["officialRepositories"]["legacyBase"].as_str()?))
-        .and_then(|s| s.strip_prefix('/'))
+fn sources_base() -> &'static str {
+    CONTRACT["officialRepositories"]["sourcesBase"]
+        .as_str()
+        .unwrap()
 }
 fn value<'a>(row: &'a Value, field: &str) -> Result<&'a str> {
     row[field].as_str().ok_or(SourceFailure::Unsupported)
@@ -124,7 +120,7 @@ fn valid_entry(row: &Value, channel: &str) -> bool {
     let Some(raw) = row["url"].as_str() else {
         return false;
     };
-    let Some(rest) = official_rest(raw) else {
+    let Some(rest) = raw.strip_prefix(sources_base()).and_then(|s| s.strip_prefix('/')) else {
         return false;
     };
     let Some((commit, path)) = rest.split_once('/') else {
@@ -477,7 +473,7 @@ impl SourceService {
             .filter_map(Value::as_str)
         {
             let bytes = match self.repository_bytes(
-                &format!("{}/{channel}/index.json", base()),
+                &format!("{}/{channel}/index.json", sources_base()),
                 true,
                 &request,
             ) {
@@ -507,11 +503,7 @@ impl SourceService {
                     incomplete = true;
                     continue;
                 }
-                let mut row = row.clone();
-                if let Some(rest) = row["url"].as_str().and_then(official_rest) {
-                    row["url"] = json!(format!("{}/{rest}", base()));
-                }
-                entries.insert(key.to_owned(), row);
+                entries.insert(key.to_owned(), row.clone());
             }
         }
         let list = self.catalog.management(&budget(&request))?;
@@ -790,6 +782,29 @@ impl SourceService {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn official_plugins_only_accept_pinned_eroko_source_urls() {
+        let base = "https://raw.githubusercontent.com/RickyUKI/Eroko-Sources";
+        let commit = "a".repeat(40);
+        let mut row = json!({
+            "key": "demo", "name": "Demo", "version": "1.0.0", "minAppVersion": "0.10.5",
+            "apiVersion": api(), "sha256": "b".repeat(64),
+            "url": format!("{base}/{commit}/assets/sources/demo.js")
+        });
+        assert!(valid_entry(&row, "sources"));
+        for invalid in [
+            format!("https://raw.githubusercontent.com/twobirdsfly/Hentai-Park/{commit}/assets/sources/demo.js"),
+            format!("https://raw.githubusercontent.com/drdon1234/Hentai-Park/{commit}/assets/sources/demo.js"),
+            format!("{base}-other/{commit}/assets/sources/demo.js"),
+            format!("{base}/main/assets/sources/demo.js"),
+            format!("{base}/{commit}/assets/sources/other.js"),
+        ] {
+            row["url"] = json!(invalid);
+            assert!(!valid_entry(&row, "sources"));
+        }
+    }
+
     #[test]
     fn preview_reuses_only_the_direct_candidate_and_respects_the_batch_limit() {
         let mut budget = 4;

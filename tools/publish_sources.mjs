@@ -260,7 +260,7 @@ export async function generateIndex({ root = defaultRoot, commit, previousIndex,
       sha256: digest, apiVersion: runtimeApi, minAppVersion: manifest.minAppVersion,
     });
   }
-  const name = channel === 'metadata' ? 'HentaiPark Metadata' : channel === 'reverse-search' ? 'HentaiPark Reverse Search' : index.name;
+  const name = channel === 'metadata' ? 'Eroko Metadata' : channel === 'reverse-search' ? 'Eroko Reverse Search' : 'Eroko Sources';
   return { name, apiVersion: runtimeApi, sources };
 }
 

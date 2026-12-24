@@ -44,7 +44,7 @@ Al iniciar sesión manualmente en PicACG (哔咔漫画), la aplicación conserva
 | Recursos de juegos | KUN Galgame · GalgameX · 次元茶馆 · Juegos Shuishi |
 | Juegos en línea | itch.io · Gamcore |
 
-En Eroko para iOS, las novedades de yande.re siguen el orden y la paginación de la [web](https://yande.re/post). Las vistas previas y la lista del sitio incluyen todas las clasificaciones de forma predeterminada. Los filtros guardados se mantienen dentro del sitio. Si hay actualizaciones de sitios integrados, revisa y confirma las versiones en Descubrir.
+En Eroko para iOS, tanto la vista previa de yande.re en Explorar como la lista del sitio muestran por defecto todas las clasificaciones en «Últimas subidas» (ID de publicación en orden descendente). Elige «Orden del sitio» para seguir el orden y la paginación de la [web](https://yande.re/post) o «Mayor puntuación» para ver primero las publicaciones mejor valoradas. Los filtros guardados siguen aplicándose dentro del sitio.
 
 Puedes abrir publicaciones de myfans.jp desde las listas, las búsquedas, las clasificaciones o los favoritos. Las vistas previas públicas están identificadas. El sitio original controla el acceso al contenido completo.
 

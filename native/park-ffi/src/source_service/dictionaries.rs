@@ -1,12 +1,20 @@
-use super::{
-    plugins::{base, official_rest, CONTRACT},
-    *,
-};
+use super::{plugins::CONTRACT, *};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 
 const LIMIT: usize = 8 * 1024 * 1024;
+
+fn base() -> &'static str {
+    CONTRACT["officialRepositories"]["base"].as_str().unwrap()
+}
+
+// Only translation packs retain compatibility with the upstream account rename.
+fn official_rest(raw: &str) -> Option<&str> {
+    raw.strip_prefix(base())
+        .or_else(|| raw.strip_prefix(CONTRACT["officialRepositories"]["legacyBase"].as_str()?))
+        .and_then(|s| s.strip_prefix('/'))
+}
 
 #[derive(Deserialize)]
 struct Entry {

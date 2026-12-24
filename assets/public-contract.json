@@ -29,6 +29,7 @@
     {"id": "ar", "name": "العربية", "translationId": "ar"}
   ],
   "officialRepositories": {
+    "sourcesBase": "https://raw.githubusercontent.com/RickyUKI/Eroko-Sources",
     "base": "https://raw.githubusercontent.com/twobirdsfly/Hentai-Park",
     "legacyBase": "https://raw.githubusercontent.com/drdon1234/Hentai-Park",
     "channels": ["sources", "reverse-search", "metadata"],

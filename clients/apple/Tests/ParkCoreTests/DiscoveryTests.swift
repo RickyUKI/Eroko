@@ -91,9 +91,11 @@ final class DiscoveryTests: XCTestCase {
   @MainActor
   func testYandereDefaultsIncludeAllRatingsAndKeepExplicitPreset() async throws {
     let manifest = """
-      {"key":"yandere","feeds":[{"key":"popular","label":"最新","options":[
+      {"key":"yandere","feeds":[{"key":"popular","label":"最新上传","options":[
         {"key":"rating","default":"","values":[{"value":"","label":"全部"},{"value":"safe","label":"Safe"}]},
-        {"key":"sort","default":"date","values":[{"value":"score","label":"评分"},{"value":"date","label":"最新"}]}
+        {"key":"sort","default":"latest","values":[
+          {"value":"latest","label":"最新上传"},{"value":"date","label":"官网排序"},{"value":"score","label":"最高评分"}
+        ]}
       ]}]}
       """
     let catalog = try SiteBrowseOptions(manifest: manifest, locale: "zh")
@@ -101,14 +103,16 @@ final class DiscoveryTests: XCTestCase {
     let options = try XCTUnwrap(catalog.feeds.first?.options)
     XCTAssertNil(preferred, "The site's own defaults already specify latest and all ratings")
     let defaults = SiteBrowseOptions.defaults(options, feed: "popular", preferred: preferred)
-    XCTAssertEqual(defaults, ["rating": .text(""), "sort": .text("date")])
-    let preset = SiteFilterPreset(filters: ["rating": .text("safe"), "sort": .text("score")], common: [:], dates: nil)
-    let restored = try await preset.restored(source: "yandere", feed: "popular", keyword: "",
-                                              definitions: options, preferred: preferred) { _ in
-      XCTFail("Static choices do not need a network request")
-      return []
+    XCTAssertEqual(defaults, ["rating": .text(""), "sort": .text("latest")])
+    for sort in ["date", "score"] {
+      let preset = SiteFilterPreset(filters: ["rating": .text("safe"), "sort": .text(sort)], common: [:], dates: nil)
+      let restored = try await preset.restored(source: "yandere", feed: "popular", keyword: "",
+                                               definitions: options, preferred: preferred) { _ in
+        XCTFail("Static choices do not need a network request")
+        return []
+      }
+      XCTAssertEqual(restored, preset.filters)
     }
-    XCTAssertEqual(restored, preset.filters)
     XCTAssertEqual(SiteBrowseOptions.defaults(options, feed: "popular", preferred: preferred), defaults)
   }
 

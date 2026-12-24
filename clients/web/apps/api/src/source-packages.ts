@@ -2,14 +2,12 @@ import {mkdir,writeFile,unlink} from 'node:fs/promises';
 import {join,resolve} from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {gunzipSync,inflateSync,brotliDecompressSync} from 'node:zlib';
-import {fetchPinnedResource,permissionChanges,sha256,type SourceHost,type SourceRegistryRecord} from '@hentai-park/source-host';
+import {fetchPinnedResource,permissionChanges,sha256,type SourceHost} from '@hentai-park/source-host';
 import {isSourceKey,type PluginManifest,sourceContract} from '@hentai-park/source-contract';
 import {officialRepositories} from '@hentai-park/domain-model';
+import {compareRelease,isReleaseVersion} from './tag-packs.js';
 const fail=(code:string,statusCode=400)=>Object.assign(new Error('Source package '+code),{code,statusCode,publicError:true,retryable:false});
-const officialBase=officialRepositories.base;
-// 账号改名前发布的官方索引与已安装记录仍带旧地址：识别时兼容，下载一律改用当前地址。
-const legacyBase=officialRepositories.legacyBase;
-const currentUrl=(value:string)=>value.startsWith(legacyBase+'/')?officialBase+value.slice(legacyBase.length):value;
+const officialBase=officialRepositories.sourcesBase;
 const officialIndexes=officialRepositories.channels.map(channel=>officialBase+'/'+channel+'/index.json');
 export interface RepositoryEntry {key:string;name:string;version:string;url:string;sha256:string;apiVersion:number;minAppVersion:string;rankingOnly?:boolean;reverseSearchOnly?:boolean;metadataOnly?:boolean;}
 interface Candidate {id:string;path:string;manifest:PluginManifest;sha256:string;url:string;repository?:string;official:boolean;expires:number;currentVersion:string|null;currentSha256:string|null;}
@@ -23,7 +21,7 @@ export function parseSourceRepository(raw:unknown,official=false):{entries:Repos
     const key=value&&typeof value==='object'&&typeof value.key==='string'?value.key:'#'+position;
     if(seen.has(key)){entries.delete(key);failures[key]='DUPLICATE_SOURCE';continue;}seen.add(key);
     try{if(!value||typeof value!=='object'||Array.isArray(value)||!isSourceKey(value.key)||typeof value.name!=='string'||!value.name.trim()||value.name.length>256||!release(value.version)||!release(value.minAppVersion)||typeof value.sha256!=='string'||!/^[a-f0-9]{64}$/i.test(value.sha256)||!Number.isInteger(value.apiVersion)||value.apiVersion<1||['rankingOnly','reverseSearchOnly','metadataOnly'].some(flag=>value[flag]!==undefined&&typeof value[flag]!=='boolean')||['rankingOnly','reverseSearchOnly','metadataOnly'].filter(flag=>value[flag]===true).length>1)throw fail('INVALID_MANIFEST');
-      const entry={key:value.key,name:value.name,version:value.version,url:official?currentUrl(publicUrl(value.url)):publicUrl(value.url),sha256:value.sha256.toLowerCase(),apiVersion:value.apiVersion,minAppVersion:value.minAppVersion,...(value.rankingOnly?{rankingOnly:true}:{}),...(value.reverseSearchOnly?{reverseSearchOnly:true}:{}),...(value.metadataOnly?{metadataOnly:true}:{})};if(official&&!officialAsset(entry))throw fail('BLOCKED');entries.set(key,entry);
+      const entry={key:value.key,name:value.name,version:value.version,url:publicUrl(value.url),sha256:value.sha256.toLowerCase(),apiVersion:value.apiVersion,minAppVersion:value.minAppVersion,...(value.rankingOnly?{rankingOnly:true}:{}),...(value.reverseSearchOnly?{reverseSearchOnly:true}:{}),...(value.metadataOnly?{metadataOnly:true}:{})};if(official&&!officialAsset(entry))throw fail('BLOCKED');entries.set(key,entry);
     }catch{failures[key]='INVALID_ENTRY';}
   }
   return {entries:[...entries.values()],failures};
@@ -44,11 +42,23 @@ export class SourcePackages {
   }
   private view(item:Candidate){const current=this.host.registry.get(item.manifest.key);return {candidateId:item.id,source:item.manifest.key,manifest:item.manifest,version:item.manifest.version,sha256:item.sha256,url:item.url,expiresAt:item.expires,currentVersion:item.currentVersion,currentSha256:item.currentSha256,permissions:permissionChanges(current?.manifest,item.manifest),official:item.official};}
   async install(input:{source:string;candidateId:string;expectedSha256:string;expectedVersion:string;expectedCurrentVersion:string|null;confirmed:boolean;expectedCurrentSha256?:string|null}){await this.prune();if(input.confirmed!==true)throw fail('CONFIRM_REQUIRED',409);const item=this.candidates.get(input.candidateId);if(!item)throw fail('NOT_FOUND',404);if(this.installs.has(item.manifest.key))throw fail('CONFLICT',409);const work=(async()=>{const current=this.host.registry.get(item.manifest.key);if(input.source!==item.manifest.key||input.expectedSha256!==item.sha256||input.expectedVersion!==item.manifest.version||input.expectedCurrentVersion!==item.currentVersion||(current?.version??null)!==item.currentVersion||(current?.sha256??null)!==item.currentSha256||input.expectedCurrentSha256!==undefined&&input.expectedCurrentSha256!==item.currentSha256)throw fail('CONFLICT',409);await this.host.install(item.manifest.key,item.path,item.manifest,item.sha256,{url:item.url,repository:item.repository,official:item.official});this.candidates.delete(item.id);await unlink(item.path).catch(()=>{});return {source:item.manifest.key,version:item.manifest.version,sha256:item.sha256,status:'completed'};})();this.installs.set(item.manifest.key,work);try{return await work;}finally{this.installs.delete(item.manifest.key);}}
-  async repository(url:string,signal?:AbortSignal,official=false){const canonical=official?currentUrl(publicUrl(url)):publicUrl(url);if(official&&!officialIndexes.includes(canonical))throw fail('BLOCKED',403);const bytes=await this.bytes(canonical,signal,2*1024*1024);let raw:unknown;try{raw=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes));}catch{throw fail('PARSE');}const parsed=parseSourceRepository(raw,official);if(official){const channel=officialIndexes.indexOf(canonical);parsed.entries=parsed.entries.filter(entry=>{if(entry.rankingOnly||Boolean(entry.reverseSearchOnly)!==(channel===1)||Boolean(entry.metadataOnly)!==(channel===2)){parsed.failures[entry.key]='WRONG_CHANNEL';return false;}return true;});}return {url:canonical,...parsed};}
+  async repository(url:string,signal?:AbortSignal,official=false){const canonical=publicUrl(url);if(official&&!officialIndexes.includes(canonical))throw fail('BLOCKED',403);const bytes=await this.bytes(canonical,signal,2*1024*1024);let raw:unknown;try{raw=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes));}catch{throw fail('PARSE');}const parsed=parseSourceRepository(raw,official);if(official){const channel=officialIndexes.indexOf(canonical);parsed.entries=parsed.entries.filter(entry=>{if(entry.rankingOnly||Boolean(entry.reverseSearchOnly)!==(channel===1)||Boolean(entry.metadataOnly)!==(channel===2)){parsed.failures[entry.key]='WRONG_CHANNEL';return false;}return true;});}return {url:canonical,...parsed};}
   async previewRepository(url:string,key:string,signal?:AbortSignal,official=false){const index=await this.repository(url,signal,official),entry=index.entries.find(value=>value.key===key);if(!entry)throw fail('NOT_FOUND',404);return this.preview({url:entry.url,sha256:entry.sha256,entry,repository:index.url,official},signal);}
   async checkOfficial(signal?:AbortSignal){const entries=new Map<string,RepositoryEntry>(),failures:Record<string,string>={},duplicates=new Set<string>();for(const [channel,url]of officialIndexes.entries()){try{const result=await this.repository(url,signal,true);Object.assign(failures,result.failures);for(const entry of result.entries){if(duplicates.has(entry.key)||entries.has(entry.key)){entries.delete(entry.key);duplicates.add(entry.key);failures[entry.key]='DUPLICATE_SOURCE';continue;}if(entry.rankingOnly||Boolean(entry.reverseSearchOnly)!==(channel===1)||Boolean(entry.metadataOnly)!==(channel===2)){failures[entry.key]='WRONG_CHANNEL';continue;}entries.set(entry.key,entry);}}catch{failures[url]='REPOSITORY_UNAVAILABLE';}}
-    const complete=Object.keys(failures).length===0;return {complete,failures,updates:[...entries.values()].filter(entry=>{const current=this.host.registry.get(entry.key);return current&&current.version!==entry.version&&current.origin?.official!==false;}).map(entry=>({entry,currentVersion:this.host.registry.get(entry.key)!.version})),withdrawn:complete?this.host.registry.list().filter(current=>current.origin?.official===true&&!entries.has(current.source)).map(current=>({source:current.source,version:current.version})):[]};
+    const complete=Object.keys(failures).length===0;return {complete,failures,updates:[...entries.values()].filter(entry=>{const current=this.host.registry.get(entry.key);return current&&current.origin?.official!==false&&isReleaseVersion(current.version)&&isReleaseVersion(entry.version)&&compareRelease(entry.version,current.version)>0;}).map(entry=>({entry,currentVersion:this.host.registry.get(entry.key)!.version})),withdrawn:complete?this.host.registry.list().filter(current=>current.origin?.official===true&&!entries.has(current.source)).map(current=>({source:current.source,version:current.version})):[]};
   }
-  async checkSource(source:string,signal?:AbortSignal,expectedSha256?:string){const record=this.host.registry.get(source);if(!record)throw fail('NOT_FOUND',404);const origin:SourceRegistryRecord['origin']=record.origin;if(!origin?.url)throw fail('UNSUPPORTED',422);if(origin.repository)return this.previewRepository(origin.repository,source,signal,origin.official===true);return this.preview({url:origin.url,sha256:expectedSha256},signal);}
+  async checkSource(source:string,signal?:AbortSignal,expectedSha256?:string){
+    const record=this.host.registry.get(source);
+    if(!record)throw fail('NOT_FOUND',404);
+    const origin=record.origin;
+    if(!origin || origin.official===true){
+      // Bundled and pre-migration official records always use Eroko's current channel.
+      const channel=record.manifest.metadataOnly?'metadata':record.manifest.reverseSearchOnly?'reverse-search':'sources';
+      return this.previewRepository(officialBase+'/'+channel+'/index.json',source,signal,true);
+    }
+    if(!origin.url)throw fail('UNSUPPORTED',422);
+    if(origin.repository)return this.previewRepository(origin.repository,source,signal,false);
+    return this.preview({url:origin.url,sha256:expectedSha256},signal);
+  }
   async close(){for(const item of this.candidates.values())await unlink(item.path).catch(()=>{});this.candidates.clear();}
 }

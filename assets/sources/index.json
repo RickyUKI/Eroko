@@ -196,7 +196,7 @@
     {
       "key": "yandere",
       "name": "yande.re",
-      "version": "0.0.12",
+      "version": "0.0.13",
       "type": "comic",
       "category": "illustration",
       "file": "yandere.js",
@@ -696,7 +696,7 @@
     {
       "key": "myfans",
       "name": "myfans.jp",
-      "version": "0.0.14",
+      "version": "0.0.15",
       "type": "comic",
       "category": "other",
       "file": "myfans.js",

@@ -197,7 +197,7 @@ internal sealed class DictionarySettings : ContentControl
     }
     private static async Task<DictionaryIndex> FetchIndex(CancellationToken ct)
     {
-        var url = new Uri($"{PublicContract.OfficialRepositoryBase}/{PublicContract.OfficialTagTranslationsChannel}/index.json");
+        var url = new Uri($"{PublicContract.OfficialTagTranslationsBase}/{PublicContract.OfficialTagTranslationsChannel}/index.json");
         var bytes = await AppHost.Instance.Http.DownloadBytesValidatedAsync(url,null,8*1024*1024,ct,followRedirects:false);
         var index = DictionaryIndex.Parse(bytes);
         try {

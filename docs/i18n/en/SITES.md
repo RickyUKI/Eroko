@@ -44,7 +44,7 @@ When you sign in to PicACG (哔咔漫画) manually, the app keeps a session toke
 | Game resources | KUN Galgame · GalgameX · 次元茶馆 · Shuishi Games |
 | Online games | itch.io · Gamcore |
 
-In Eroko for iOS, Latest on yande.re follows the order and pagination of the [website](https://yande.re/post). Discovery previews and the site list include all ratings by default. Filters you save still apply inside the site. After upgrading, use the bundled site update in Discover to review and confirm any pending versions.
+In Eroko for iOS, the yande.re preview in Discover and the site list show all content ratings by default. Both use **Latest uploads**, which sorts posts by descending ID. Choose **Site order** to match the order and pagination of the [website](https://yande.re/post), or **Highest score** to see top-rated posts first. Filters you save still apply inside the site.
 
 Open individual myfans.jp posts from feeds, search results, rankings or favorites. Public previews are labeled. The original site controls access to full content.
 

@@ -1,19 +1,31 @@
-/* yande.re：最新按官网索引顺序，其余使用 Moebooru JSON API，所有图片请求带站点 Referer。 */
+/* yande.re：最新上传按作品编号倒序，官网排序沿用 /post 的展示顺序。 */
+const yandereSorts = [
+  {value: 'latest', label: '最新上传'},
+  {value: 'date', label: '官网排序'}, // 兼容旧版保存的官网列表预设。
+  {value: 'score', label: '最高评分'},
+];
+
 Park.register({
   i18n: {
-    "zh-Hant": {"成人插画图库，支持评分排序、搜索与原图": "成人插畫圖庫，支援評分排序、搜尋與原圖"}, ja: {"成人插画图库，支持评分排序、搜索与原图": "成人イラストギャラリー。評価順・検索・原寸画像に対応"}, ko: {"成人插画图库，支持评分排序、搜索与原图": "성인 일러스트 갤러리, 점수순 정렬·검색·원본 이미지 지원"}, en: {"成人插画图库，支持评分排序、搜索与原图": "Adult illustration gallery with score sorting, search and originals"}, es: {"成人插画图库，支持评分排序、搜索与原图": "Galería de ilustraciones para adultos con puntuación, búsqueda y originales"}, ru: {"成人插画图库，支持评分排序、搜索与原图": "Галерея иллюстраций для взрослых с рейтингом, поиском и оригиналами"}, ar: {"成人插画图库，支持评分排序、搜索与原图": "معرض رسوم للبالغين مع الترتيب والبحث والصور الأصلية"},
+    "zh-Hant": {"成人插画图库，支持评分排序、搜索与原图": "成人插畫圖庫，支援評分排序、搜尋與原圖", "最新上传": "最新上傳", "官网排序": "官網排序", "最高评分": "最高評分"},
+    ja: {"成人插画图库，支持评分排序、搜索与原图": "成人イラストギャラリー。評価順・検索・原寸画像に対応", "最新上传": "新着順", "官网排序": "公式サイト順", "最高评分": "評価の高い順"},
+    ko: {"成人插画图库，支持评分排序、搜索与原图": "성인 일러스트 갤러리, 점수순 정렬·검색·원본 이미지 지원", "最新上传": "최신 업로드", "官网排序": "공식 사이트 순서", "最高评分": "높은 평점순"},
+    en: {"成人插画图库，支持评分排序、搜索与原图": "Adult illustration gallery with score sorting, search and originals", "最新上传": "Latest uploads", "官网排序": "Site order", "最高评分": "Highest score"},
+    es: {"成人插画图库，支持评分排序、搜索与原图": "Galería de ilustraciones para adultos con puntuación, búsqueda y originales", "最新上传": "Últimas subidas", "官网排序": "Orden del sitio", "最高评分": "Mayor puntuación"},
+    ru: {"成人插画图库，支持评分排序、搜索与原图": "Галерея иллюстраций для взрослых с рейтингом, поиском и оригиналами", "最新上传": "Новые загрузки", "官网排序": "Порядок сайта", "最高评分": "По рейтингу"},
+    ar: {"成人插画图库，支持评分排序、搜索与原图": "معرض رسوم للبالغين مع الترتيب والبحث والصور الأصلية", "最新上传": "أحدث الرفع", "官网排序": "ترتيب الموقع", "最高评分": "الأعلى تقييمًا"},
   },
-  key: 'yandere', name: 'yande.re', version: '0.0.12', minAppVersion: '0.10.5', type: 'comic', category: 'illustration', language: 'en', color: '#6b7ea8',
+  key: 'yandere', name: 'yande.re', version: '0.0.13', minAppVersion: '0.10.5', type: 'comic', category: 'illustration', language: 'en', color: '#6b7ea8',
   homepage: 'https://yande.re/', description: '成人插画图库，支持评分排序、搜索与原图', domains: ['yande.re'], network: {mode: 'native', vpnHint: true},
   imageHeaders: {Referer: 'https://yande.re/'},
-  idPattern: '^\\d{1,12}$', defaultFeed: 'popular', feeds: [{key: 'popular', label: '最新', commonFilters: {score: {range: true}}, options: [
+  idPattern: '^\\d{1,12}$', defaultFeed: 'popular', feeds: [{key: 'popular', label: '最新上传', commonFilters: {score: {range: true}}, options: [
     {key: 'rating', label: '站点分级', default: '', values: [{value: '', label: '全部'}, {value: 'safe', label: 'Safe'}, {value: 'questionable', label: 'Questionable'}, {value: 'explicit', label: 'Explicit'}]},
-    {key: 'sort', label: '排序', default: 'date', values: [{value: 'score', label: '评分'}, {value: 'date', label: '最新'}]},
+    {key: 'sort', label: '排序', default: 'latest', values: yandereSorts},
   ]}],
   searchCommonFilters: {score: {range: true}},
   searchFilters: [
     {key: 'rating', label: '站点分级', default: '', values: [{value: '', label: '全部'}, {value: 'safe', label: 'Safe'}, {value: 'questionable', label: 'Questionable'}, {value: 'explicit', label: 'Explicit'}]},
-    {key: 'sort', label: '排序', default: '', values: [{value: '', label: '默认'}, {value: 'score', label: '评分'}, {value: 'date', label: '最新'}]},
+    {key: 'sort', label: '排序', default: '', values: [{value: '', label: '默认'}, ...yandereSorts]},
   ],
   async searchSuggestions(keyword) {
     const match = /^(.*\s)?(-?)([^\s:]+)$/.exec(String(keyword || ''));
@@ -81,12 +93,14 @@ Park.register({
   },
   async listing(req = {}, feed = false) {
     const options = feed ? req.options : req.filters;
-    const rating = String(options?.rating ?? ''), sort = String(options?.sort ?? (feed ? 'date' : ''));
-    if (!['', 'safe', 'questionable', 'explicit'].includes(rating) || !['', 'score', 'date'].includes(sort)) throw Park.error('CONFIG', '筛选参数无效');
+    const rating = String(options?.rating ?? '');
+    const sort = String(options?.sort ?? '') || (feed ? 'latest' : '');
+    if (!['', 'safe', 'questionable', 'explicit'].includes(rating) || (sort && !yandereSorts.some(o => o.value === sort))) throw Park.error('CONFIG', '筛选参数无效');
     let words = String(feed ? '' : req.keyword || '').trim().split(/\s+/).filter(Boolean);
     if (rating) words = words.filter(w => !/^-?rating:/i.test(w));
     if (sort) words = words.filter(w => !/^-?order:/i.test(w));
     if (rating) words.push('rating:' + rating);
+    if (sort === 'latest') words.push('order:id_desc');
     if (sort === 'score') words.push('order:score');
     const score = req.common?.score;
     if (score && (score.min !== undefined || score.max !== undefined)) {
@@ -94,7 +108,7 @@ Park.register({
       words.push('score:' + (score.min ?? '') + '..' + (score.max ?? ''));
     }
     const page = Math.max(1, Math.floor(Number(req.page) || 1));
-    if (sort === 'date' || (feed && !sort)) return this.indexPage(page, words.join(' '));
+    if (sort === 'date') return this.indexPage(page, words.join(' '));
     const rows = await this.api({limit: 20, tags: words.join(' '), page});
     return {items: rows.map(x => this.item(x)).filter(Boolean), page, hasNext: rows.length >= 20};
   },
