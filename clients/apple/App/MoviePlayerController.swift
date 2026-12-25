@@ -73,30 +73,75 @@ import UIKit
 @MainActor private final class MovieScreen: UIViewController {
   override var prefersStatusBarHidden: Bool { true }
   override var prefersHomeIndicatorAutoHidden: Bool { true }
-  let orientation = ReaderSceneOrientation.Monitor()
+  private let orientation = ReaderSceneOrientation.Monitor()
+  private var initialOrientation: UIInterfaceOrientationMask?
+  private var pendingResize: ((UIViewControllerTransitionCoordinator?) -> Void)?
+  private var resizeTimeout: Task<Void, Never>?
 
   override func viewDidLoad() {
     super.viewDidLoad()
-    view.backgroundColor = .black
+    // The inline video remains visible through this host until it is in the same window.
+    view.backgroundColor = .clear
+    view.isOpaque = false
     orientation.isUserInteractionEnabled = false
+    orientation.report = { [weak self] denied in
+      guard let self, denied else { return }
+      // A later tap must be able to request the same orientation again.
+      self.orientation.preferred = "auto"
+      self.orientation.release(restoring: nil)
+      self.resolveResize(nil)
+    }
     view.addSubview(orientation)
   }
 
-  private var initialOrientation: UIInterfaceOrientationMask?
-
-  func adapt(to size: CGSize) {
-    guard let scene = view.window?.windowScene, scene.traitCollection.userInterfaceIdiom == .phone else { return }
-    initialOrientation = scene.interfaceOrientation.isLandscape ? .landscape : .portrait
-    if size.width > size.height && scene.interfaceOrientation.isPortrait { rotate() }
+  override func viewWillTransition(to size: CGSize, with coordinator: UIViewControllerTransitionCoordinator) {
+    super.viewWillTransition(to: size, with: coordinator)
+    resolveResize(coordinator)
   }
 
-  func restoreOrientation() {
-    let scene = view.window?.windowScene
-    let wasChanged = orientation.requestedOrientations != nil
-    orientation.release()
-    if let scene, let initialOrientation, wasChanged {
-      scene.requestGeometryUpdate(.iOS(interfaceOrientations: initialOrientation)) { _ in }
+  private func resolveResize(_ coordinator: UIViewControllerTransitionCoordinator?) {
+    resizeTimeout?.cancel()
+    resizeTimeout = nil
+    let action = pendingResize
+    pendingResize = nil
+    action?(coordinator)
+  }
+
+  func align(entering: Bool, videoSize: CGSize,
+             animate: @escaping (UIViewControllerTransitionCoordinator?) -> Void) {
+    guard let scene = view.window?.windowScene else { animate(nil); return }
+    let current: UIInterfaceOrientationMask = scene.interfaceOrientation.isLandscape ? .landscape : .portrait
+    let needsRotation: Bool
+    if entering {
+      initialOrientation = current
+      needsRotation = scene.traitCollection.userInterfaceIdiom == .phone
+        && current == .portrait && videoSize.width > videoSize.height
+    } else {
+      needsRotation = orientation.requestedOrientations != nil && initialOrientation != current
     }
+    if needsRotation {
+      pendingResize = animate
+      // Geometry requests may be ignored in a constrained window. Never wait for
+      // a rotation that doesn't start. A real transition takes over immediately.
+      resizeTimeout = Task { [weak self] in
+        do { try await Task.sleep(for: .milliseconds(150)) } catch { return }
+        self?.resolveResize(nil)
+      }
+    }
+    if !entering { restoreOrientation() }
+    else if needsRotation { rotate() }
+    if !needsRotation { animate(nil) }
+  }
+
+  private func restoreOrientation() {
+    orientation.preferred = "auto"
+    orientation.release(restoring: initialOrientation)
+  }
+
+  func cancelTransition() {
+    pendingResize = nil
+    resolveResize(nil)
+    restoreOrientation()
   }
 
   func rotate() {
@@ -327,23 +372,24 @@ import UIKit
     overlay = nil
     picture.isHidden = true
     if let screen {
-      screen.restoreOrientation()
-      screen.dismiss(animated: false)
       self.screen = nil
+      switching = false
+      screen.cancelTransition()
+      screen.dismiss(animated: false)
       fullScreenChanged?(false)
     }
     fullScreenChanged = nil
   }
 
-  private func moveStage(to owner: UIViewController) {
+  private func moveStage(to owner: UIViewController, frame: CGRect? = nil) {
     if stage.parent != nil {
       stage.willMove(toParent: nil)
       picture.removeFromSuperview()
       stage.removeFromParent()
     }
     owner.addChild(stage)
-    picture.frame = owner.view.bounds
-    picture.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+    picture.frame = frame ?? owner.view.bounds
+    picture.autoresizingMask = frame == nil ? [.flexibleWidth, .flexibleHeight] : []
     owner.view.addSubview(picture)
     stage.didMove(toParent: owner)
   }
@@ -351,37 +397,92 @@ import UIKit
   @objc private func toggleScreen() {
     guard !switching, enabled, player != nil, scrub == nil else { return }
     if let screen {
-      switching = true
-      screen.restoreOrientation()
-      screen.dismiss(animated: !UIAccessibility.isReduceMotionEnabled) { [weak self, weak screen] in
-        guard let self, self.screen === screen, self.player != nil else { return }
-        self.moveStage(to: self)
-        self.screen = nil
-        self.switching = false
-        self.fullScreenChanged?(false)
-        self.relabel()
-        self.setShown(true)
-      }
+      guard screen.transitionCoordinator == nil else { return }
+      beginSwitch()
+      resizeStage(in: screen, entering: false)
     } else {
-      guard view.window != nil, presentedViewController == nil else { return }
+      guard view.window != nil, presentedViewController == nil, !isBeingDismissed,
+            transitionCoordinator == nil, pip?.isPictureInPictureActive != true else { return }
       let destination = MovieScreen()
       destination.modalPresentationStyle = .overFullScreen
-      destination.modalTransitionStyle = .crossDissolve
-      switching = true
+      destination.modalPresentationCapturesStatusBarAppearance = true
+      beginSwitch()
       screen = destination
       fullScreenChanged?(true)
-      moveStage(to: destination)
-      relabel()
-      present(destination, animated: !UIAccessibility.isReduceMotionEnabled) { [weak self] in
-        guard let self, let screen = self.screen else { return }
-        screen.adapt(to: self.player?.currentItem?.presentationSize ?? .zero)
-        self.switching = false
-        self.setShown(true)
+      present(destination, animated: false) { [weak self, weak destination] in
+        guard let self, let destination, self.screen === destination else { return }
+        guard let window = self.view.window, destination.view.window === window else {
+          destination.dismiss(animated: false)
+          self.finishSwitch(fullscreen: false)
+          return
+        }
+        UIView.performWithoutAnimation {
+          let origin = self.picture.convert(self.picture.bounds, to: destination.view)
+          self.moveStage(to: destination, frame: origin)
+          self.relabel()
+          self.picture.layoutIfNeeded()
+        }
+        self.resizeStage(in: destination, entering: true)
+      }
+      if destination.presentingViewController == nil, screen === destination {
+        finishSwitch(fullscreen: false)
       }
     }
   }
 
+  private func beginSwitch() {
+    switching = true
+    hideJob?.cancel()
+    picture.isUserInteractionEnabled = false
+  }
+
+  private func resizeStage(in host: MovieScreen, entering: Bool) {
+    picture.autoresizingMask = []
+    host.align(entering: entering, videoSize: player?.currentItem?.presentationSize ?? .zero) {
+      [weak self, weak host] coordinator in
+      guard let self, let host, self.screen === host else { return }
+      // Only the backdrop fades. The live layer stays opaque and moves with UIKit's rotation.
+      let resize = {
+        host.view.backgroundColor = entering ? .black : .clear
+        self.picture.frame = entering ? host.view.bounds : self.view.convert(self.view.bounds, to: host.view)
+        self.picture.layoutIfNeeded()
+      }
+      let finish = { [weak self, weak host] in
+        guard let self, let host, self.screen === host, self.switching else { return }
+        if entering {
+          self.picture.frame = host.view.bounds
+          self.picture.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+          self.finishSwitch(fullscreen: true)
+        } else {
+          // Restore the live image before removing the now transparent host.
+          UIView.performWithoutAnimation { self.moveStage(to: self) }
+          host.dismiss(animated: false) { [weak self, weak host] in
+            guard let self, let host, self.screen === host else { return }
+            self.finishSwitch(fullscreen: false)
+          }
+        }
+      }
+      if let coordinator, coordinator.animate(alongsideTransition: { _ in resize() },
+                                              completion: { _ in finish() }) { return }
+      UIView.animate(withDuration: UIAccessibility.isReduceMotionEnabled ? 0 : 0.28,
+                     delay: 0, options: [.beginFromCurrentState, .curveEaseInOut],
+                     animations: resize, completion: { _ in finish() })
+    }
+  }
+
+  private func finishSwitch(fullscreen: Bool) {
+    if !fullscreen {
+      screen = nil
+      fullScreenChanged?(false)
+      relabel()
+    }
+    switching = false
+    picture.isUserInteractionEnabled = true
+    if enabled { setShown(true) }
+  }
+
   @objc private func rotate() {
+    guard !switching, screen?.transitionCoordinator == nil else { return }
     screen?.rotate()
     scheduleHide()
   }

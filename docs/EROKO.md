@@ -40,12 +40,24 @@
 
 ## 独立站点更新
 
-从 0.10.6 起，站点管理从 [Eroko Sources](https://github.com/RickyUKI/Eroko-Sources) 获取更新。0.10.5 及更早版本仍使用原地址，首次切换需要更新客户端。打开「自动检查」后，进入站点管理会检查可用版本，用户确认后安装。覆盖安装时同步包内插件的流程独立运行。
+从 0.10.7 起，客户端和[站点源码](../assets/sources)都在 Eroko 的 `main` 分支维护。三个发布分支各自提供 `index.json`。在「站点管理」开启「自动检查」后，每次进入该页会检查新版，确认后安装。内置和线上版本相同时不会提示更新。
+
+| 内容 | 发布分支 | 更新索引 |
+| --- | --- | --- |
+| 常规站点 | [sources](https://github.com/RickyUKI/Eroko/tree/sources) | [index.json](https://raw.githubusercontent.com/RickyUKI/Eroko/sources/index.json) |
+| 独立反搜 | [reverse-search](https://github.com/RickyUKI/Eroko/tree/reverse-search) | [index.json](https://raw.githubusercontent.com/RickyUKI/Eroko/reverse-search/index.json) |
+| 资料和排行榜 | [metadata](https://github.com/RickyUKI/Eroko/tree/metadata) | [index.json](https://raw.githubusercontent.com/RickyUKI/Eroko/metadata/index.json) |
+
+0.10.6 仍读取 [Eroko Sources](https://github.com/RickyUKI/Eroko-Sources) 的旧快照，更早版本继续读取原地址。请覆盖安装 0.10.7 或更新版本切换到新分支。已安装的官方站点沿用原标识和版本参与检查，无需删除或重新添加。
 
 - [公共契约](../assets/public-contract.json) 中的 `officialRepositories.sourcesBase` 指定站点仓库。常规站点、反搜和资料分别读取 `sources`、`reverse-search`、`metadata` 分支的 `index.json`。官方站点只接受该仓库中以完整提交号固定的脚本，并校验插件标识、版本、兼容性和 SHA-256。用户添加的来源和标签翻译仍沿用各自的地址。
-- 在独立仓库按[选择性合并指南](https://github.com/RickyUKI/Eroko-Sources/blob/main/docs/UPSTREAM.md)逐站预览并审阅上游改动。由维护者显式发布索引，原项目推送不会触发自动同步。
-- 站点更新迁移时的内置快照与独立仓库的[首版插件](https://github.com/RickyUKI/Eroko-Sources/tree/3a509d06b80c328c0ddbf1e5d7272f5e83fbfb14/assets/sources)一致。以后构建客户端时，对照已发布的脚本与清单同步需要内置的站点，同版本脚本应保持相同字节。不要将客户端主仓的提交号写到独立仓库的索引中。
+- 维护者可[选择性合并并发布站点](UPSTREAM.md)。只推送 `main` 不会替换已发布的插件。发布兼容插件时无需提高客户端版本或制作 IPA。
 - yande.re 在站内和发现预览默认按编号降序展示最新上传，保留官网排序和最高评分。MyFans 默认打开日榜，仍可选择周榜或精选。
+
+## 0.10.7 · 构建 104
+
+- 站点更新迁入同一仓库的三个分支。迁移时的 102 个内置插件与 0.10.6 一致，保留原有的插件兼容版本要求。
+- iOS 播放器进出全屏时复用播放画面，随系统旋转和缩放。横屏和竖屏的返回按钮统一使用向左箭头。
 
 ## 0.10.6 · 构建 103
 

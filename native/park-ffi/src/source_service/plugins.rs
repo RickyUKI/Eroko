@@ -785,7 +785,7 @@ mod tests {
 
     #[test]
     fn official_plugins_only_accept_pinned_eroko_source_urls() {
-        let base = "https://raw.githubusercontent.com/RickyUKI/Eroko-Sources";
+        let base = "https://raw.githubusercontent.com/RickyUKI/Eroko";
         let commit = "a".repeat(40);
         let mut row = json!({
             "key": "demo", "name": "Demo", "version": "1.0.0", "minAppVersion": "0.10.5",
@@ -794,6 +794,7 @@ mod tests {
         });
         assert!(valid_entry(&row, "sources"));
         for invalid in [
+            format!("{base}-Sources/{commit}/assets/sources/demo.js"),
             format!("https://raw.githubusercontent.com/twobirdsfly/Hentai-Park/{commit}/assets/sources/demo.js"),
             format!("https://raw.githubusercontent.com/drdon1234/Hentai-Park/{commit}/assets/sources/demo.js"),
             format!("{base}-other/{commit}/assets/sources/demo.js"),

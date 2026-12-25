@@ -8,9 +8,9 @@ public sealed record LanguageSpec(string Id, string Name, string TranslationId);
 
 public static class PublicContract
 {
-    public const string AppVersion = "0.10.5";
+    public const string AppVersion = "0.10.7";
     public const string PluginHostVersion = "0.17.2";
-    public const int BuildNumber = 102;
+    public const int BuildNumber = 104;
     public const int ApiVersion = 2;
 
     public static IReadOnlyList<string> SourceTypes { get; } = ["comic", "video", "voice", "novel", "tavern", "game", "article"];
@@ -37,7 +37,7 @@ public static class PublicContract
         new("ar", "العربية", "ar"),
     ];
 
-    public const string OfficialRepositoryBase = "https://raw.githubusercontent.com/RickyUKI/Eroko-Sources";
+    public const string OfficialRepositoryBase = "https://raw.githubusercontent.com/RickyUKI/Eroko";
     public const string OfficialTagTranslationsBase = "https://raw.githubusercontent.com/twobirdsfly/Hentai-Park";
     public static IReadOnlyList<string> OfficialChannels { get; } = ["sources", "reverse-search", "metadata"];
     public const string OfficialTagTranslationsChannel = "tag-translations";

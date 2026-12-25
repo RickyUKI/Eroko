@@ -55,6 +55,8 @@ open clients/apple/Eroko.xcodeproj
 
 ## 单独更新上游核心
 
+仅需更新个别站点时，请使用[按站点合并上游更新](UPSTREAM.md)中的工具。下面的整合流程也会处理其他站点和核心代码。
+
 `tools/merge_core.py` 仅处理 Cargo 清单、锁文件、native 下共享模块、tools/park-bindgen 和 assets/sources。排除 Eroko 独立引擎、Apple UI、签名、用户书库和生成物。基线是重构时使用的本地上游快照，文件摘要记录在 tools/eroko-upstream.json。选定可信上游版本后，可先运行只读检查。
 
 ```sh

@@ -141,6 +141,9 @@ struct ReaderTaps: ViewModifier {
             } else { UIViewController.attemptRotationToDeviceOrientation() }
         }
         func release() {
+            release(restoring: Self.systemMask(scene))
+        }
+        func release(restoring mask: UIInterfaceOrientationMask?) {
             guard let scene, Self.owners.object(forKey: scene) === self else { requestedOrientations = nil; return }
             Self.owners.removeObject(forKey: scene);requestedOrientations = nil;revision += 1
             geometryRejected = false
@@ -148,7 +151,7 @@ struct ReaderTaps: ViewModifier {
             notify(false, attempt: revision)
             if #available(iOS 16, *) {
                 invalidate()
-                scene.requestGeometryUpdate(.iOS(interfaceOrientations: Self.systemMask(scene))) { _ in }
+                if let mask { scene.requestGeometryUpdate(.iOS(interfaceOrientations: mask)) { _ in } }
             } else { UIViewController.attemptRotationToDeviceOrientation() }
         }
         static func systemMask(_ scene: UIWindowScene?) -> UIInterfaceOrientationMask {

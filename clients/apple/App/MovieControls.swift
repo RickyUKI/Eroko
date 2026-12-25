@@ -65,16 +65,9 @@ import UIKit
 }
 
 @MainActor final class MovieControls: UIView {
-  final class CollapseButton: UIButton {
-    var symbolOffset: CGFloat = 0 {
-      didSet { if symbolOffset != oldValue { setNeedsLayout() } }
-    }
-
-    override func layoutSubviews() {
-      super.layoutSubviews()
-      // UIButton lays out its image again when the playback controls refresh.
-      imageView?.center.y = bounds.midY + symbolOffset
-    }
+  // A view-backed gradient follows the same UIKit animation as the transport controls.
+  private final class ControlShade: UIView {
+    override class var layerClass: AnyClass { CAGradientLayer.self }
   }
 
   static let accent = UIColor(red: 0.70, green: 0.65, blue: 1, alpha: 1)
@@ -84,7 +77,7 @@ import UIKit
   let mute = UIButton(type: .custom)
   let speed = speedButton()
   let fullscreen = transportButton()
-  let collapse = CollapseButton(type: .custom)
+  let collapse = UIButton(type: .custom)
   let fit = UIButton(type: .custom)
   let rotate = UIButton(type: .custom)
   let pip = UIButton(type: .custom)
@@ -95,12 +88,11 @@ import UIKit
   let volume = MovieRail(timeline: false)
   let timeline = MovieRail(timeline: true)
   private let route = AVRoutePickerView()
-  private let shade = CAGradientLayer()
+  private let shade = ControlShade()
   private let tools = pill()
   private let audio = pill()
   private static let collapseDiameter: CGFloat = 44
   private let back = collapseBackground()
-  private var full = false
   private var tr: (String) -> String = { $0 }
 
   // Only standalone controls need their own surface. The tool and volume
@@ -175,8 +167,9 @@ import UIKit
     super.init(frame: frame)
     overrideUserInterfaceStyle = .dark
     semanticContentAttribute = .playback
-    shade.colors = [UIColor.clear.cgColor, UIColor.black.withAlphaComponent(0.78).cgColor]
-    layer.addSublayer(shade)
+    shade.isUserInteractionEnabled = false
+    (shade.layer as! CAGradientLayer).colors = [UIColor.clear.cgColor, UIColor.black.withAlphaComponent(0.78).cgColor]
+    addSubview(shade)
     for child in [tools, audio, speed, back, timeline, backward, play, forward, fullscreen, clock, length, live] {
       addSubview(child)
     }
@@ -215,10 +208,9 @@ import UIKit
 
   func configure(full: Bool, filled: Bool, tr: @escaping (String) -> String) {
     self.tr = tr
-    self.full = full
     back.isHidden = !full
     rotate.isHidden = !full
-    setIcon(collapse, "chevron.down", "退出全屏")
+    setIcon(collapse, "chevron.backward", "退出全屏")
     setIcon(rotate, "rotate.right", "切换横竖屏")
     setIcon(pip, "pip.enter", "画中画")
     setIcon(tracks, "captions.bubble", "音轨", size: 19)
@@ -289,10 +281,7 @@ import UIKit
     let top = safe.minY + (compact ? 4 : 10)
     let row = safe.maxY - (compact ? 49 : 56)
     let trackY = row - (compact ? 44 : 46)
-    CATransaction.begin()
-    CATransaction.setDisableActions(true)
     shade.frame = CGRect(x: 0, y: max(0, row - 116), width: bounds.width, height: bounds.maxY - row + 116)
-    CATransaction.commit()
     let buttons = [tracks, rotate, fit, pip, route].filter { !$0.isHidden }
     let toolWidth = CGFloat(buttons.count) * 44 + 8
     tools.frame = CGRect(x: safe.maxX - pad - toolWidth, y: top, width: toolWidth, height: 44)
@@ -302,8 +291,6 @@ import UIKit
     back.frame = CGRect(x: safe.minX + pad, y: top,
                         width: Self.collapseDiameter, height: Self.collapseDiameter)
     collapse.frame = back.bounds
-    // Lower only the chevron by one physical pixel in landscape.
-    collapse.symbolOffset = full && bounds.width > bounds.height ? 1 / max(traitCollection.displayScale, 1) : 0
     let labelY = trackY - (compact ? 6 : 11)
     clock.frame = CGRect(x: left, y: labelY, width: width * 0.48, height: 20)
     length.frame = CGRect(x: safe.midX, y: labelY, width: width / 2, height: 20)
