@@ -48,7 +48,7 @@
 | 独立反搜 | [reverse-search](https://github.com/RickyUKI/Eroko/tree/reverse-search) | [index.json](https://raw.githubusercontent.com/RickyUKI/Eroko/reverse-search/index.json) |
 | 资料和排行榜 | [metadata](https://github.com/RickyUKI/Eroko/tree/metadata) | [index.json](https://raw.githubusercontent.com/RickyUKI/Eroko/metadata/index.json) |
 
-0.10.6 仍读取 [Eroko Sources](https://github.com/RickyUKI/Eroko-Sources) 的旧快照，更早版本继续读取原地址。请覆盖安装 0.10.7 或更新版本切换到新分支。已安装的官方站点沿用原标识和版本参与检查，无需删除或重新添加。
+0.10.6 使用的独立站点仓库已停用。使用 0.10.6 或更早版本时，请覆盖安装 [0.10.7 或更新版本](https://github.com/RickyUKI/Eroko/releases/latest)以接入上述分支。已安装的官方站点会按原标识和版本检查更新，无需删除或重新添加。
 
 - [公共契约](../assets/public-contract.json) 中的 `officialRepositories.sourcesBase` 指定站点仓库。常规站点、反搜和资料分别读取 `sources`、`reverse-search`、`metadata` 分支的 `index.json`。官方站点只接受该仓库中以完整提交号固定的脚本，并校验插件标识、版本、兼容性和 SHA-256。用户添加的来源和标签翻译仍沿用各自的地址。
 - 维护者可[选择性合并并发布站点](UPSTREAM.md)。只推送 `main` 不会替换已发布的插件。发布兼容插件时无需提高客户端版本或制作 IPA。
