@@ -96,8 +96,18 @@ extension View {
         #endif
     }
 
-    @ViewBuilder func parkTabs() -> some View {
-        #if os(iOS) && compiler(>=6.2)
+    @ViewBuilder func parkTabs(innerDisplay: Bool) -> some View {
+        #if os(iOS) && compiler(>=6.4)
+        // Keep a single TabView alive when moving between displays. UIKit
+        // chooses the vertical bar edge for narrow and Split View windows.
+        if #available(iOS 27.1, *), UIDevice.current.userInterfaceIdiom == .phone {
+            self.tabViewStyle(.sidebarAdaptable)
+                .defaultTabBarPlacement(innerDisplay ? .sidebar : .automatic)
+                .tabBarMinimizeBehavior(.never)
+        } else if #available(iOS 26, *) {
+            self.tabBarMinimizeBehavior(.never)
+        } else { self }
+        #elseif os(iOS) && compiler(>=6.2)
         if #available(iOS 26, *) {
             self.tabBarMinimizeBehavior(.never)
         } else { self }

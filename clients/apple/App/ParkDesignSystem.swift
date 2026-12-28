@@ -7,6 +7,36 @@ import UIKit
 import AppKit
 #endif
 
+// Query each view in its own coordinates. SwiftUI and UIKit may have
+// different origins in a sheet or after entering full-screen playback.
+extension DisplayFold {
+    static func read(in proxy: GeometryProxy) -> Self? {
+        #if os(iOS) && canImport(SwiftUI, _version: 8.1)
+        if #available(iOS 27.1, *) {
+            let bounds = CGRect(origin: .zero, size: proxy.size)
+            for region in proxy.reservedRegions(kind: .division, options: .includeInactive,
+                                                 layoutDirectionBehavior: .fixed) {
+                if let fold = Self(frame: region.frame, isActive: region.isActive, in: bounds) { return fold }
+            }
+        }
+        #endif
+        return nil
+    }
+
+    #if os(iOS)
+    @MainActor static func read(in view: UIView) -> Self? {
+        #if canImport(SwiftUI, _version: 8.1)
+        if #available(iOS 27.1, *) {
+            for region in view.reservedRegions(kind: .division, options: .includeInactive) {
+                if let fold = Self(frame: region.frame, isActive: region.isActive, in: view.bounds) { return fold }
+            }
+        }
+        #endif
+        return nil
+    }
+    #endif
+}
+
 // MARK: - Color & Tokens
 
 extension Color {

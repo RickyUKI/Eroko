@@ -800,6 +800,7 @@ struct DiscoveryTab: View {
   @State private var repository: [ProgressSession.RepositorySite] = []
   @State private var review: ProgressSession.SiteReview?
   @State private var applyingUpdates = false
+  @State private var batchProgress: (current: Int, total: Int)?
   @State private var autoCheck = false
   @State private var pendingUpdate: ProgressSession.SiteUpdate?
 
@@ -856,9 +857,6 @@ struct DiscoveryTab: View {
           managementActions(icons: true).fixedSize()
         }.scrollClipDisabled()
       }
-    }
-    if !updates.isEmpty && !selecting {
-      Button(tr("更新全部") + " (\(updates.count))") { applyingUpdates = true }
     }
   }
 
@@ -931,12 +929,55 @@ struct DiscoveryTab: View {
     }.frame(minHeight: 40).accessibilityElement(children: .contain)
   }
 
+  private var updateSummary: some View {
+    let count = batchProgress?.total ?? updates.count
+    return VStack(alignment: .leading, spacing: 4) {
+      Text(tr("发现 {count} 个插件更新").replacingOccurrences(of: "{count}", with: String(count)))
+        .font(.headline)
+      Text(tr(batchProgress == nil ? "确认前请核对插件来源和版本。" : "正在更新站点插件"))
+        .font(.footnote).foregroundStyle(.secondary)
+    }
+    .fixedSize(horizontal: false, vertical: true)
+    .accessibilityElement(children: .combine)
+  }
+
+  @ViewBuilder private var updateAllAction: some View {
+    if let progress = batchProgress {
+      HStack(spacing: 8) {
+        ProgressView().controlSize(.small).accessibilityHidden(true)
+        Text("\(progress.current) / \(progress.total)").monospacedDigit()
+      }
+      .font(.subheadline.weight(.semibold)).frame(minWidth: 100, maxWidth: .infinity, minHeight: 50)
+      .accessibilityIdentifier("sites-update-progress")
+    } else {
+      Button { applyingUpdates = true } label: {
+        Text(tr("更新全部")).frame(maxWidth: .infinity).fixedSize(horizontal: false, vertical: true)
+      }
+      .parkPrimary().buttonBorderShape(.capsule)
+      .disabled(measuring)
+      .accessibilityIdentifier("sites-update-all")
+    }
+  }
+
   @ViewBuilder private var updateList: some View {
+    ViewThatFits(in: .horizontal) {
+      HStack(spacing: 0) {
+        updateSummary
+        Spacer(minLength: 12)
+        updateAllAction.fixedSize()
+      }
+      VStack(alignment: .leading, spacing: 10) {
+        updateSummary
+        updateAllAction
+      }
+    }
+    .padding(.vertical, 4)
     ForEach(updates) { item in
       Button { pendingUpdate = item } label: {
         VStack(alignment: .leading) {
-          Text(item.name + " · " + item.version)
-          Text(tr(item.thirdParty ? "第三方站点" : "官方站点仓库") + " · " + item.host).font(.caption)
+          Text(item.name + " · " + item.version).foregroundStyle(NextTheme.tint(scheme))
+          Text(tr(item.thirdParty ? "第三方站点" : "官方站点仓库") + " · " + item.host)
+            .font(.caption).foregroundStyle(NextTheme.muted(scheme))
         }
       }
     }
@@ -975,7 +1016,9 @@ struct DiscoveryTab: View {
         }.padding(.horizontal, ParkGap.page)
       }
       if failed { Button(tr("重试")) { Task { await update {} } }.padding(.horizontal, ParkGap.page) }
-      if busy && !checking { ProgressView().frame(maxWidth: .infinity).padding(.vertical, 4) }
+      if busy && !checking && batchProgress == nil {
+        ProgressView().frame(maxWidth: .infinity).padding(.vertical, 4)
+      }
       List {
         if !selecting {
           Section {
@@ -993,7 +1036,7 @@ struct DiscoveryTab: View {
               }
             }.disabled(measuring)
           }
-          if !updates.isEmpty { Section(header: Text(tr("确认前请核对插件来源和版本。"))) { updateList } }
+          if !updates.isEmpty { Section { updateList } }
           if !repository.isEmpty {
             Section(header: Text(tr("添加站点"))) {
               if !linkKeys.isEmpty, let url = repository.first?.repositoryUrl {
@@ -1078,7 +1121,7 @@ struct DiscoveryTab: View {
     } message: { Text(removable.map(\.name).joined(separator: "\n")) }
     .alert(tr("更新全部"), isPresented: $applyingUpdates) {
       Button(tr("取消"), role: .cancel) {}
-      Button(tr("更新全部")) { Task { await install(updates) } }
+      Button(tr("更新全部")) { Task { await install(updates, batch: true) } }
     } message: { Text(updates.map { $0.name + " " + $0.version + " · " + $0.host }.joined(separator: "\n")) }
     .alert(tr("更新"), isPresented: Binding(get: { pendingUpdate != nil }, set: { if !$0 { pendingUpdate = nil } }),
            presenting: pendingUpdate) { item in
@@ -1121,9 +1164,14 @@ struct DiscoveryTab: View {
     updater.check(load: { [session, library] in try await session.siteUpdates(library) }, message: siteMessage)
   }
 
-  private func install(_ items: [ProgressSession.SiteUpdate]) async {
+  private func install(_ items: [ProgressSession.SiteUpdate], batch: Bool = false) async {
+    guard !busy, !checking else { return }
+    defer { batchProgress = nil }
     await update {
       try await updater.install(items) { item in
+        if batch {
+          batchProgress = ((batchProgress?.current ?? 0) + 1, items.count)
+        }
         try await session.installUpdate(library, update: item)
       } changed: { ids in
         displayOrder.clear()

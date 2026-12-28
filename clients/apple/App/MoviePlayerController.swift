@@ -30,6 +30,44 @@ import UIKit
   var video: AVPlayerLayer { layer as! AVPlayerLayer }
 }
 
+/// Keep gestures, chat, captions and feedback on the same live player layer
+/// while the control surface moves independently across the fold.
+@MainActor private final class MovieViewport: UIView {
+  let picture = MoviePicture()
+  let indicators = UIView()
+  let controls = MovieControls()
+  var separationChanged: (() -> Void)?
+
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    backgroundColor = .black
+    addSubview(picture)
+    indicators.isUserInteractionEnabled = false
+    picture.addSubview(indicators)
+    addSubview(controls)
+  }
+
+  required init?(coder: NSCoder) { fatalError() }
+
+  override func layoutSubviews() {
+    super.layoutSubviews()
+    // UIKit observes reserved-region changes here even if bounds stay fixed.
+    let layout = MoviePaneLayout(bounds: bounds, fold: DisplayFold.read(in: self))
+    picture.frame = layout.picture
+    controls.frame = layout.controls
+    let book = layout.verticalGap.map {
+      MovieOverlayLayout(safe: controls.bounds.inset(by: safeAreaInsets),
+                         verticalGap: convert($0, to: controls))
+    }
+    controls.bookLayout = book
+    indicators.frame = book?.feedbackArea ?? picture.bounds
+    if controls.separated != layout.isSeparated {
+      controls.separated = layout.isSeparated
+      separationChanged?()
+    }
+  }
+}
+
 @MainActor private final class MovieFeedback: UIView {
   let label = UILabel()
 
@@ -75,6 +113,8 @@ import UIKit
   override var prefersHomeIndicatorAutoHidden: Bool { true }
   private let orientation = ReaderSceneOrientation.Monitor()
   private var initialOrientation: UIInterfaceOrientationMask?
+  private var foldActive: Bool?
+  var hasHinge = false
   private var pendingResize: ((UIViewControllerTransitionCoordinator?) -> Void)?
   private var resizeTimeout: Task<Void, Never>?
 
@@ -92,6 +132,18 @@ import UIKit
       self.resolveResize(nil)
     }
     view.addSubview(orientation)
+  }
+
+  override func viewDidLayoutSubviews() {
+    super.viewDidLayoutSubviews()
+    // An explicit rotation on one display must not lock the next display
+    // into that orientation, or rotate it back when the user exits full screen.
+    let active = DisplayFold.read(in: view)?.isActive
+    guard active != foldActive else { return }
+    foldActive = active
+    initialOrientation = nil
+    orientation.preferred = "auto"
+    orientation.release(restoring: nil)
   }
 
   override func viewWillTransition(to size: CGSize, with coordinator: UIViewControllerTransitionCoordinator) {
@@ -113,11 +165,12 @@ import UIKit
     let current: UIInterfaceOrientationMask = scene.interfaceOrientation.isLandscape ? .landscape : .portrait
     let needsRotation: Bool
     if entering {
+      foldActive = DisplayFold.read(in: view)?.isActive
       initialOrientation = current
-      needsRotation = scene.traitCollection.userInterfaceIdiom == .phone
+      needsRotation = !hasHinge && foldActive == nil && scene.traitCollection.userInterfaceIdiom == .phone
         && current == .portrait && videoSize.width > videoSize.height
     } else {
-      needsRotation = orientation.requestedOrientations != nil && initialOrientation != current
+      needsRotation = orientation.requestedOrientations != nil && initialOrientation != nil && initialOrientation != current
     }
     if needsRotation {
       pendingResize = animate
@@ -146,6 +199,16 @@ import UIKit
 
   func rotate() {
     guard let scene = view.window?.windowScene else { return }
+    // A persistent orientation restriction can follow a video onto the other
+    // display. On hinged devices ask only for this rotation, leaving subsequent
+    // changes in device position to the system.
+    if hasHinge || foldActive != nil {
+      let next: UIInterfaceOrientationMask = scene.interfaceOrientation.isLandscape ? .portrait : .landscape
+      scene.requestGeometryUpdate(.iOS(interfaceOrientations: next)) { [weak self] _ in
+        self?.resolveResize(nil)
+      }
+      return
+    }
     orientation.preferred = scene.interfaceOrientation.isLandscape ? "portrait" : "landscape"
     orientation.apply()
   }
@@ -155,11 +218,13 @@ import UIKit
 /// keeps the AVPlayerLayer, video pipeline, captions, chat and controls intact.
 @MainActor final class MoviePlayerController: UIViewController, UIGestureRecognizerDelegate {
   private let stage = UIViewController()
-  private let picture = MoviePicture()
-  private let controls = MovieControls()
+  private let viewport = MovieViewport()
+  private var picture: MoviePicture { viewport.picture }
+  private var controls: MovieControls { viewport.controls }
   private let spinner = UIActivityIndicatorView(style: .large)
   private let feedback = MovieFeedback()
   private var screen: MovieScreen?
+  private var hasHinge = false
   private var switching = false
   private var fullScreenChanged: ((Bool) -> Void)?
   private var tr: (String) -> String = { $0 }
@@ -197,31 +262,40 @@ import UIKit
       overlay.view.isUserInteractionEnabled = false
       overlay.view.frame = picture.bounds
       overlay.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-      picture.insertSubview(overlay.view, belowSubview: controls)
+      picture.insertSubview(overlay.view, at: 0)
       overlay.didMove(toParent: stage)
     }
   }
 
   override func viewDidLoad() {
     super.viewDidLoad()
+    #if canImport(SwiftUI, _version: 8.1)
+    if #available(iOS 27.1, *) {
+      view.addInteraction(UIHingeInteraction { [weak self] _, update in
+        if update.hinge != nil { self?.hasHinge = true }
+      })
+    }
+    #endif
     view.backgroundColor = .black
     picture.backgroundColor = .black
-    stage.view = picture
+    stage.view = viewport
+    viewport.separationChanged = { [weak self] in
+      guard let self, self.enabled, !self.switching else { return }
+      self.setShown(true)
+    }
     moveStage(to: self)
-    controls.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-    controls.frame = picture.bounds
-    picture.addSubview(controls)
     spinner.color = .white
+    let indicators = viewport.indicators
     for child in [spinner, feedback] {
       child.isUserInteractionEnabled = false
       child.translatesAutoresizingMaskIntoConstraints = false
-      picture.addSubview(child)
+      indicators.addSubview(child)
       NSLayoutConstraint.activate([
-        child.centerXAnchor.constraint(equalTo: picture.centerXAnchor),
-        child.centerYAnchor.constraint(equalTo: picture.centerYAnchor)
+        child.centerXAnchor.constraint(equalTo: indicators.centerXAnchor),
+        child.centerYAnchor.constraint(equalTo: indicators.centerYAnchor)
       ])
     }
-    let maxWidth = feedback.widthAnchor.constraint(lessThanOrEqualTo: picture.widthAnchor, constant: -24)
+    let maxWidth = feedback.widthAnchor.constraint(lessThanOrEqualTo: indicators.widthAnchor, constant: -24)
     // Prefer shrinking long time labels, but allow the player to start at zero width.
     maxWidth.priority = UILayoutPriority(999)
     maxWidth.isActive = true
@@ -287,7 +361,7 @@ import UIKit
       if pip?.isPictureInPictureActive == true { pip?.stopPictureInPicture() }
     }
     // This surface can be presented above SwiftUI's privacy cover.
-    picture.isHidden = !enabled
+    viewport.isHidden = !enabled
     if changed || reactivated {
       relabel()
       refreshStatus()
@@ -370,7 +444,7 @@ import UIKit
     enabled = false
     unbind()
     overlay = nil
-    picture.isHidden = true
+    viewport.isHidden = true
     if let screen {
       self.screen = nil
       switching = false
@@ -384,13 +458,13 @@ import UIKit
   private func moveStage(to owner: UIViewController, frame: CGRect? = nil) {
     if stage.parent != nil {
       stage.willMove(toParent: nil)
-      picture.removeFromSuperview()
+      viewport.removeFromSuperview()
       stage.removeFromParent()
     }
     owner.addChild(stage)
-    picture.frame = frame ?? owner.view.bounds
-    picture.autoresizingMask = frame == nil ? [.flexibleWidth, .flexibleHeight] : []
-    owner.view.addSubview(picture)
+    viewport.frame = frame ?? owner.view.bounds
+    viewport.autoresizingMask = frame == nil ? [.flexibleWidth, .flexibleHeight] : []
+    owner.view.addSubview(viewport)
     stage.didMove(toParent: owner)
   }
 
@@ -404,6 +478,7 @@ import UIKit
       guard view.window != nil, presentedViewController == nil, !isBeingDismissed,
             transitionCoordinator == nil, pip?.isPictureInPictureActive != true else { return }
       let destination = MovieScreen()
+      destination.hasHinge = hasHinge
       destination.modalPresentationStyle = .overFullScreen
       destination.modalPresentationCapturesStatusBarAppearance = true
       beginSwitch()
@@ -417,10 +492,10 @@ import UIKit
           return
         }
         UIView.performWithoutAnimation {
-          let origin = self.picture.convert(self.picture.bounds, to: destination.view)
+          let origin = self.viewport.convert(self.viewport.bounds, to: destination.view)
           self.moveStage(to: destination, frame: origin)
           self.relabel()
-          self.picture.layoutIfNeeded()
+          self.viewport.layoutIfNeeded()
         }
         self.resizeStage(in: destination, entering: true)
       }
@@ -433,25 +508,25 @@ import UIKit
   private func beginSwitch() {
     switching = true
     hideJob?.cancel()
-    picture.isUserInteractionEnabled = false
+    viewport.isUserInteractionEnabled = false
   }
 
   private func resizeStage(in host: MovieScreen, entering: Bool) {
-    picture.autoresizingMask = []
+    viewport.autoresizingMask = []
     host.align(entering: entering, videoSize: player?.currentItem?.presentationSize ?? .zero) {
       [weak self, weak host] coordinator in
       guard let self, let host, self.screen === host else { return }
       // Only the backdrop fades. The live layer stays opaque and moves with UIKit's rotation.
       let resize = {
         host.view.backgroundColor = entering ? .black : .clear
-        self.picture.frame = entering ? host.view.bounds : self.view.convert(self.view.bounds, to: host.view)
-        self.picture.layoutIfNeeded()
+        self.viewport.frame = entering ? host.view.bounds : self.view.convert(self.view.bounds, to: host.view)
+        self.viewport.layoutIfNeeded()
       }
       let finish = { [weak self, weak host] in
         guard let self, let host, self.screen === host, self.switching else { return }
         if entering {
-          self.picture.frame = host.view.bounds
-          self.picture.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+          self.viewport.frame = host.view.bounds
+          self.viewport.autoresizingMask = [.flexibleWidth, .flexibleHeight]
           self.finishSwitch(fullscreen: true)
         } else {
           // Restore the live image before removing the now transparent host.
@@ -477,7 +552,7 @@ import UIKit
       relabel()
     }
     switching = false
-    picture.isUserInteractionEnabled = true
+    viewport.isUserInteractionEnabled = true
     if enabled { setShown(true) }
   }
 
@@ -568,7 +643,7 @@ import UIKit
   }
 
   private func setShown(_ visible: Bool) {
-    shown = visible || UIAccessibility.isVoiceOverRunning
+    shown = visible || controls.separated || UIAccessibility.isVoiceOverRunning
     if shown { updateTime() }
     controls.isUserInteractionEnabled = shown
     controls.accessibilityElementsHidden = !shown
@@ -581,7 +656,7 @@ import UIKit
 
   private func scheduleHide() {
     hideJob?.cancel()
-    guard enabled, shown, playing, !UIAccessibility.isVoiceOverRunning,
+    guard enabled, shown, playing, !controls.separated, !UIAccessibility.isVoiceOverRunning,
           scrub == nil, panStart == nil, !controls.volume.dragging else { return }
     hideJob = Task { [weak self] in
       do { try await Task.sleep(for: .milliseconds(3500)) } catch { return }

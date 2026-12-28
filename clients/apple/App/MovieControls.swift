@@ -1,5 +1,6 @@
 #if os(iOS)
 import AVKit
+import ParkCore
 import UIKit
 
 /// Both rails use the whole 44-point strip. Starting away from the thumb
@@ -11,6 +12,12 @@ import UIKit
   var change: ((UIGestureRecognizer.State, Double) -> Void)?
   private(set) var dragging = false
   private let timeline: Bool
+  // Coordinates are relative to the start of the drawn rail, inside the
+  // nine-point thumb inset. Keep a single, adjustable accessibility element.
+  var gap: ClosedRange<CGFloat>? {
+    didSet { if gap != oldValue { setNeedsDisplay() } }
+  }
+  private var scale: MovieRailScale { MovieRailScale(width: bounds.width - 18, gap: gap) }
 
   init(timeline: Bool) {
     self.timeline = timeline
@@ -32,6 +39,11 @@ import UIKit
   override func accessibilityIncrement() { adjust?(1) }
   override func accessibilityDecrement() { adjust?(-1) }
 
+  override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+    if let gap, gap.contains(point.x - 9) { return false }
+    return super.point(inside: point, with: event)
+  }
+
   func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
                          shouldBeRequiredToFailBy other: UIGestureRecognizer) -> Bool {
     other is UIPanGestureRecognizer && other.view is UIScrollView
@@ -39,27 +51,34 @@ import UIKit
 
   @objc private func track(_ sender: UILongPressGestureRecognizer) {
     dragging = sender.state == .began || sender.state == .changed
-    let progress = (sender.location(in: self).x - 9) / max(1, bounds.width - 18)
-    change?(sender.state, min(1, max(0, progress)))
+    change?(sender.state, scale.fraction(at: sender.location(in: self).x - 9))
     setNeedsDisplay()
   }
 
   override func draw(_ rect: CGRect) {
-    let width = max(0, bounds.width - 18)
+    let rail = scale
     let thickness: CGFloat = dragging ? 8 : (timeline ? 5 : 4)
-    func line(_ start: Double, _ end: Double, _ color: UIColor) {
+    func segment(_ start: CGFloat, _ end: CGFloat) {
       guard end > start else { return }
-      let area = CGRect(x: 9 + width * start, y: bounds.midY - thickness / 2,
-                        width: width * (end - start), height: thickness)
-      color.setFill()
+      let area = CGRect(x: 9 + start, y: bounds.midY - thickness / 2, width: end - start, height: thickness)
       UIBezierPath(roundedRect: area, cornerRadius: thickness / 2).fill()
+    }
+    func line(_ start: Double, _ end: Double, _ color: UIColor) {
+      let x1 = rail.position(start), x2 = rail.position(end)
+      color.setFill()
+      if let gap = rail.gap {
+        segment(x1, min(x2, gap.lowerBound))
+        segment(max(x1, gap.upperBound), x2)
+      } else {
+        segment(x1, x2)
+      }
     }
     line(0, 1, .white.withAlphaComponent(0.23))
     for range in buffered { line(range.lowerBound, range.upperBound, .white.withAlphaComponent(0.35)) }
     line(0, value, timeline ? MovieControls.accent : .white)
     let diameter: CGFloat = dragging ? 18 : (timeline ? 13 : 11)
     UIColor.white.setFill()
-    UIBezierPath(ovalIn: CGRect(x: 9 + value * width - diameter / 2, y: bounds.midY - diameter / 2,
+    UIBezierPath(ovalIn: CGRect(x: 9 + rail.position(value) - diameter / 2, y: bounds.midY - diameter / 2,
                                 width: diameter, height: diameter)).fill()
   }
 }
@@ -71,18 +90,18 @@ import UIKit
   }
 
   static let accent = UIColor(red: 0.70, green: 0.65, blue: 1, alpha: 1)
-  let backward = transportButton()
-  let forward = transportButton()
-  let play = transportButton(prominent: true)
+  let backward = UIButton(type: .system)
+  let forward = UIButton(type: .system)
+  let play = UIButton(type: .system)
   let mute = UIButton(type: .custom)
   let speed = speedButton()
-  let fullscreen = transportButton()
+  let fullscreen = UIButton(type: .system)
   let collapse = UIButton(type: .custom)
   let fit = UIButton(type: .custom)
   let rotate = UIButton(type: .custom)
   let pip = UIButton(type: .custom)
   let tracks = UIButton(type: .custom)
-  let live = transportButton()
+  let live = liveButton()
   let clock = UILabel()
   let length = UILabel()
   let volume = MovieRail(timeline: false)
@@ -91,26 +110,32 @@ import UIKit
   private let shade = ControlShade()
   private let tools = pill()
   private let audio = pill()
+  private let transport = pill()
+  private let screenButton = pill()
   private static let collapseDiameter: CGFloat = 44
   private let back = collapseBackground()
   private var tr: (String) -> String = { $0 }
+  var bookLayout: MovieOverlayLayout? {
+    didSet { if bookLayout != oldValue { setNeedsLayout() } }
+  }
+  var separated = false {
+    didSet {
+      shade.isHidden = separated
+      backgroundColor = separated ? .secondarySystemBackground : .clear
+      setNeedsLayout()
+    }
+  }
 
-  // Only standalone controls need their own surface. The tool and volume
-  // groups already share one glass capsule each.
-  private static func transportButton(prominent: Bool = false) -> UIButton {
+  private static func liveButton() -> UIButton {
     if #available(iOS 26, *) {
-      var style: UIButton.Configuration = prominent ? .prominentGlass() : .glass()
+      var style = UIButton.Configuration.glass()
       style.cornerStyle = .capsule
       style.contentInsets = .zero
-      style.baseForegroundColor = prominent ? .black : .white
-      if prominent { style.baseBackgroundColor = .white }
+      style.baseForegroundColor = accent
       return UIButton(configuration: style)
     }
     let button = UIButton(type: .custom)
-    if prominent {
-      button.backgroundColor = .white
-      button.layer.cornerRadius = 22
-    }
+    button.setTitleColor(accent, for: .normal)
     return button
   }
 
@@ -170,10 +195,12 @@ import UIKit
     shade.isUserInteractionEnabled = false
     (shade.layer as! CAGradientLayer).colors = [UIColor.clear.cgColor, UIColor.black.withAlphaComponent(0.78).cgColor]
     addSubview(shade)
-    for child in [tools, audio, speed, back, timeline, backward, play, forward, fullscreen, clock, length, live] {
+    for child in [tools, back, timeline, transport, audio, speed, screenButton, clock, length, live] {
       addSubview(child)
     }
     for child in [tracks, rotate, fit, pip, route] { tools.contentView.addSubview(child) }
+    for child in [backward, play, forward] { transport.contentView.addSubview(child) }
+    screenButton.contentView.addSubview(fullscreen)
     for child in [mute, volume] { audio.contentView.addSubview(child) }
     back.contentView.addSubview(collapse)
     route.prioritizesVideoDevices = true
@@ -198,9 +225,6 @@ import UIKit
       label.layer.shadowRadius = 3
     }
     length.textAlignment = .right
-    play.tintColor = .black
-    if live.configuration != nil { live.configuration?.baseForegroundColor = Self.accent }
-    else { live.setTitleColor(Self.accent, for: .normal) }
     tracks.showsMenuAsPrimaryAction = true
   }
 
@@ -218,9 +242,11 @@ import UIKit
     setIcon(fit, filled ? "rectangle.center.inset.filled" : "aspectratio",
             filled ? "适应屏幕" : "铺满屏幕", size: 19)
     setIcon(fullscreen, full ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
-            full ? "退出全屏" : "全屏", size: 21)
-    setIcon(backward, "gobackward.10", "后退 10 秒", size: 22)
-    setIcon(forward, "goforward.10", "前进 10 秒", size: 22)
+            full ? "退出全屏" : "全屏", size: 17)
+    backward.setImage(UIImage(systemName: "gobackward.10"), for: .normal)
+    forward.setImage(UIImage(systemName: "goforward.10"), for: .normal)
+    backward.accessibilityLabel = tr("后退 10 秒")
+    forward.accessibilityLabel = tr("前进 10 秒")
     speed.accessibilityLabel = tr("播放速度")
     volume.accessibilityLabel = tr("音量")
     timeline.accessibilityLabel = tr("播放进度")
@@ -228,7 +254,8 @@ import UIKit
   }
 
   func updatePlay(_ playing: Bool) {
-    setIcon(play, playing ? "pause.fill" : "play.fill", playing ? "暂停" : "播放", size: 19)
+    play.setImage(UIImage(systemName: playing ? "pause.fill" : "play.fill"), for: .normal)
+    play.accessibilityLabel = tr(playing ? "暂停" : "播放")
   }
 
   func updateVolume(_ level: Double, muted: Bool) {
@@ -272,9 +299,10 @@ import UIKit
 
   override func layoutSubviews() {
     super.layoutSubviews()
-    let safe = bounds.inset(by: safeAreaInsets)
+    let safe = bookLayout?.area ?? bounds.inset(by: safeAreaInsets)
+    let gap = bookLayout?.gap
     let pad: CGFloat = safe.width < 360 ? 14 : 22
-    let width = min(830, max(0, safe.width - 2 * pad))
+    let width = gap == nil ? min(830, max(0, safe.width - 2 * pad)) : safe.width - 2 * pad
     let left = safe.midX - width / 2
     let right = left + width
     let compact = safe.height < 245
@@ -291,25 +319,77 @@ import UIKit
     back.frame = CGRect(x: safe.minX + pad, y: top,
                         width: Self.collapseDiameter, height: Self.collapseDiameter)
     collapse.frame = back.bounds
+    timeline.gap = gap.map { ($0.minX - left)...($0.maxX - left) }
+    if separated && safe.height >= 260 {
+      layoutPanel(in: safe, top: top + 44, width: min(width, 560))
+      return
+    }
     let labelY = trackY - (compact ? 6 : 11)
-    clock.frame = CGRect(x: left, y: labelY, width: width * 0.48, height: 20)
-    length.frame = CGRect(x: safe.midX, y: labelY, width: width / 2, height: 20)
+    let durationX = gap?.maxX ?? safe.midX
+    clock.frame = CGRect(x: left, y: labelY, width: gap.map { $0.minX - left } ?? width * 0.48, height: 20)
+    length.frame = CGRect(x: durationX, y: labelY, width: right - durationX, height: 20)
     live.frame = CGRect(x: right - min(132, width / 2), y: trackY - 44, width: min(132, width / 2), height: 44)
     live.contentHorizontalAlignment = live.configuration == nil ? .right : .center
     timeline.frame = CGRect(x: left - 9, y: trackY, width: width + 18, height: 44)
-    let wide = width >= 510
-    let step: CGFloat = wide ? 54 : 0
-    backward.isHidden = !wide
-    forward.isHidden = !wide
-    backward.frame = CGRect(x: left, y: row, width: 44, height: 44)
-    play.frame = CGRect(x: left + step, y: row, width: 44, height: 44)
-    forward.frame = CGRect(x: left + 2 * step, y: row, width: 44, height: 44)
-    fullscreen.frame = CGRect(x: right - 42, y: row, width: 44, height: 44)
-    let gap: CGFloat = width < 320 ? 6 : 12
-    let speedWidth: CGFloat = width < 320 ? 58 : 68
-    speed.frame = CGRect(x: fullscreen.frame.minX - gap - speedWidth, y: row, width: speedWidth, height: 44)
-    let audioX = play.frame.maxX + step + gap
-    let audioWidth = min(210, max(44, speed.frame.minX - gap - audioX))
+    layoutTransport(in: CGRect(x: left, y: row, width: width >= 510 ? 156 : 44, height: 44))
+    // Keep transport on the left and volume, speed and fullscreen together
+    // on the right. Flattening the display restores the original positions.
+    layoutAccessories(row: row, start: gap?.maxX ?? transport.frame.maxX,
+                      end: right, compact: gap.map { right - $0.maxX < 320 } ?? (width < 320))
+  }
+
+  // Use one glass surface with three independent targets. In narrow windows
+  // the same surface shrinks to a circle and leaves space for the volume rail.
+  private func layoutTransport(in frame: CGRect) {
+    let expanded = frame.height > 44
+    let solo = frame.width == frame.height
+    if transport.bounds.size != frame.size {
+      let skip = UIImage.SymbolConfiguration(pointSize: expanded ? 21 : 18, weight: .medium)
+      let main = UIImage.SymbolConfiguration(pointSize: expanded ? 25 : 20, weight: .semibold)
+      backward.setPreferredSymbolConfiguration(skip, forImageIn: .normal)
+      forward.setPreferredSymbolConfiguration(skip, forImageIn: .normal)
+      play.setPreferredSymbolConfiguration(main, forImageIn: .normal)
+      if #unavailable(iOS 26) { transport.layer.cornerRadius = frame.height / 2 }
+    }
+    transport.frame = frame
+    backward.isHidden = solo
+    forward.isHidden = solo
+    let third = frame.width / 3
+    backward.frame = CGRect(x: 0, y: 0, width: third, height: frame.height)
+    play.frame = solo ? transport.bounds : backward.frame.offsetBy(dx: third, dy: 0)
+    forward.frame = backward.frame.offsetBy(dx: third * 2, dy: 0)
+  }
+
+  // In the second pane the controls stay visible. Bring the timeline and
+  // transport buttons together on the lower half in tabletop pose.
+  private func layoutPanel(in safe: CGRect, top: CGFloat, width: CGFloat) {
+    let mid = safe.midX
+    let left = mid - width / 2
+    let right = left + width
+    let available = safe.maxY - 10 - top
+    let gap = max(0, min(36, (available - 192) / 4))
+    let start = top + (available - 192) / 2 - gap
+    clock.frame = CGRect(x: left, y: start + 12, width: width * 0.48, height: 20)
+    length.frame = CGRect(x: mid, y: start + 12, width: width / 2, height: 20)
+    let liveWidth = min(132, width / 2)
+    live.frame = CGRect(x: right - liveWidth, y: start, width: liveWidth, height: 44)
+    timeline.frame = CGRect(x: left - 9, y: start + 44, width: width + 18, height: 44)
+    let row = start + 88 + gap
+    let transportWidth = min(222, width)
+    layoutTransport(in: CGRect(x: mid - transportWidth / 2, y: row, width: transportWidth, height: 60))
+    let span = min(440, width)
+    layoutAccessories(row: row + 60 + gap, start: mid - span / 2, end: mid + span / 2,
+                      compact: width < 320, panel: true)
+  }
+
+  private func layoutAccessories(row: CGFloat, start: CGFloat, end: CGFloat, compact: Bool, panel: Bool = false) {
+    screenButton.frame = CGRect(x: end - 44, y: row, width: 44, height: 44)
+    fullscreen.frame = screenButton.bounds
+    let gap: CGFloat = compact ? 6 : 12
+    let speedWidth: CGFloat = compact ? 58 : 68
+    speed.frame = CGRect(x: screenButton.frame.minX - gap - speedWidth, y: row, width: speedWidth, height: 44)
+    let audioX = start + (panel ? 0 : gap)
+    let audioWidth = min(panel ? 304 : 210, max(44, speed.frame.minX - gap - audioX))
     audio.frame = CGRect(x: audioX, y: row, width: audioWidth, height: 44)
     mute.frame = CGRect(x: 0, y: 0, width: 44, height: 44)
     volume.frame = CGRect(x: 44, y: 0, width: max(0, audioWidth - 52), height: 44)

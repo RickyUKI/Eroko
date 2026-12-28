@@ -815,14 +815,24 @@ enum ShortCachePlan {
         if deck.registerFailed {Button(tr("重试")){updateDeck(force:true)}}
         else if let slot=deck.current {
           GeometryReader { area in
+            #if os(iOS)
+            let panes = MoviePaneLayout(bounds: CGRect(origin: .zero, size: area.size),
+                                        fold: DisplayFold.read(in: area))
+            #endif
             ShortMovieSurface(playback:slot,registered:deck.registered,autoPrompted:$autoPrompted,tr:tr,retry:{updateDeck(force:true)})
               .id(focus)
               .frame(maxWidth: .infinity, maxHeight: .infinity)
               .contentShape(Rectangle())
               .simultaneousGesture(DragGesture(minimumDistance: 25).onEnded { gesture in
                 let delta = gesture.translation
-                guard gesture.startLocation.y < area.size.height - 112,
-                      abs(delta.height) >= 56, abs(delta.height) > 1.6 * abs(delta.width) else { return }
+                #if os(iOS)
+                // A drag in the detached control pane must never change clips.
+                guard panes.picture.contains(gesture.startLocation),
+                      panes.isSeparated || gesture.startLocation.y < panes.picture.maxY - 112 else { return }
+                #else
+                guard gesture.startLocation.y < area.size.height - 112 else { return }
+                #endif
+                guard abs(delta.height) >= 56, abs(delta.height) > 1.6 * abs(delta.width) else { return }
                 move(delta.height < 0 ? 1 : -1)
               })
               .accessibilityAction(named: Text(tr("下一集"))) { move(1) }

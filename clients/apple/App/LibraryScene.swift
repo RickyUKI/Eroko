@@ -121,7 +121,7 @@ enum LibraryDestination {
                     sidebar.frame(width: geometry.size.width > 1120 ? 224 : 174)
                     Divider()
                 }
-                navigation(wide: rail)
+                navigation(wide: rail, innerDisplay: DisplayFold.read(in: geometry) != nil)
             }.nextCanvas()
         }
         .environment(siteDisplayOrder)
@@ -245,7 +245,7 @@ enum LibraryDestination {
         }
     }
 
-    @ViewBuilder private func navigation(wide: Bool) -> some View {
+    @ViewBuilder private func navigation(wide: Bool, innerDisplay: Bool) -> some View {
         #if os(iOS)
         NavigationStack {
             Group {
@@ -255,7 +255,7 @@ enum LibraryDestination {
                         ForEach(labels.indices, id: \.self) { section in
                             root(section).tabItem { rootLabel(section) }.tag(section)
                         }
-                    }.parkTabs()
+                    }.parkTabs(innerDisplay: innerDisplay)
                 }
             }
             .navigationBarHidden(true)

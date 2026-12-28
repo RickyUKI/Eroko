@@ -303,12 +303,19 @@ private struct ReadingSample: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var scheme
     @State private var editor: AppearanceEditor
+    @State private var innerDual: Binding<Bool>?
+    @State private var draftDual: Bool
 
-    init(original: ComicAppearance, vertical: Bool, session: ProgressSession, tr: @escaping (String) -> String) {
+    init(original: ComicAppearance, vertical: Bool, session: ProgressSession, tr: @escaping (String) -> String,
+         innerDual: Binding<Bool>? = nil) {
         self.vertical = vertical
         self.session = session
         self.tr = tr
         _editor = State(initialValue: AppearanceEditor(original))
+        // Keep editing the same display's settings even if the sheet moves
+        // between displays. Cancel must discard the local switch as well.
+        _innerDual = State(initialValue: innerDual)
+        _draftDual = State(initialValue: innerDual?.wrappedValue ?? false)
     }
 
     var body: some View {
@@ -330,7 +337,13 @@ private struct ReadingSample: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button {
-                        Task { if await editor.commit(to: session) { dismiss() } }
+                        Task {
+                            guard await editor.commit(to: session) else { return }
+                            if let innerDual, draftDual != innerDual.wrappedValue {
+                                innerDual.wrappedValue = draftDual
+                            }
+                            dismiss()
+                        }
                     } label: {
                         if editor.saving { ProgressView() } else { Text(tr("保存")).fontWeight(.semibold) }
                     }.keyboardShortcut(.defaultAction)
@@ -354,12 +367,17 @@ private struct ReadingSample: View {
             if vertical {
                 slider("页间距", value: $editor.value.gap, max: 100, step: 1, identifier: "reader-gap")
             } else {
-                Picker(tr("双页显示"), selection: $editor.value.dual) {
-                    Text(tr("关闭")).tag("off")
-                    Text(tr("横屏时")).tag("landscape")
-                    Text(tr("总是")).tag("always")
+                if innerDual != nil {
+                    Toggle(tr("展开时双页显示"), isOn: $draftDual)
+                } else {
+                    Picker(tr("双页显示"), selection: $editor.value.dual) {
+                        Text(tr("关闭")).tag("off")
+                        Text(tr("横屏时")).tag("landscape")
+                        Text(tr("总是")).tag("always")
+                    }
                 }
-                Toggle(tr("首页单独显示"), isOn: $editor.value.coverSingle).disabled(editor.value.dual == "off")
+                Toggle(tr("首页单独显示"), isOn: $editor.value.coverSingle)
+                    .disabled(innerDual == nil ? editor.value.dual == "off" : !draftDual)
                 Toggle(tr("拆分宽页"), isOn: $editor.value.splitWide)
                 Toggle(tr("翻页动画"), isOn: $editor.value.animated)
             }

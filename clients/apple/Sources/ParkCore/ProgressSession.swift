@@ -154,7 +154,14 @@ public struct ComicAppearance: Decodable, Equatable, Sendable {
     public var inverted: Bool
     public var gap: Double
     public var animated: Bool
-    public var dual: String
+    // A missing setting defaults to single pages on conventional displays.
+    // Keep an explicit opt-out distinguishable on a folding inner display.
+    private var savedDual: String?
+    public var dual: String {
+        get { savedDual ?? "off" }
+        set { savedDual = newValue }
+    }
+    public var defaultInnerDual: Bool { savedDual != "off" }
     public var coverSingle: Bool
     public var splitWide: Bool
     public var crop: Bool
@@ -181,7 +188,7 @@ public struct ComicAppearance: Decodable, Equatable, Sendable {
         inverted = try values.decodeIfPresent(Bool.self, forKey: .readerInvert) ?? false
         gap = try values.decodeIfPresent(Double.self, forKey: .readerGap) ?? 0
         animated = try values.decodeIfPresent(Bool.self, forKey: .readerAnimate) ?? true
-        dual = try values.decodeIfPresent(String.self, forKey: .readerDual) ?? "off"
+        savedDual = try values.decodeIfPresent(String.self, forKey: .readerDual)
         coverSingle = try values.decodeIfPresent(Bool.self, forKey: .readerCoverSingle) ?? true
         splitWide = try values.decodeIfPresent(Bool.self, forKey: .readerSplitWide) ?? false
         crop = try values.decodeIfPresent(Bool.self, forKey: .readerCrop) ?? false

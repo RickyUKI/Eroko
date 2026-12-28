@@ -326,7 +326,9 @@ private extension EnvironmentValues {
     @State private var settingsRevision = 0
     @State private var scrollTarget: Int32?
     @State private var pageAspects = [Double]()
-    @State private var landscape = false
+    @State private var viewport = ComicViewport(size: .zero)
+    @AppStorage("eroko.reader.innerDual") private var innerDual: Bool?
+    @Environment(\.layoutDirection) private var layoutDirection
     @State private var trailingHalf = false
     @State private var zoomed = false
     private struct OriginalSelection: Identifiable { let id: Int32 }
@@ -335,16 +337,43 @@ private extension EnvironmentValues {
 
     @State private var pagingPlan = ComicPagingPlan()
 
+    private var useSpreads: Bool {
+        guard let appearance, let readingSettings else { return false }
+        return viewport.dual(appearance: appearance, mode: readingSettings.effective, override: innerDual)
+    }
+
     private var spreads: [ComicSpread] {
-        let dual = appearance?.dual == "always" || (appearance?.dual == "landscape" && landscape)
-        return pagingPlan.pages(aspects: pageAspects, dual: dual, coverSingle: appearance?.coverSingle != false,
-                                 splitWide: appearance?.splitWide == true, rtl: readingSettings?.effective == .rightToLeft)
+        pagingPlan.pages(aspects: pageAspects, dual: useSpreads, coverSingle: appearance?.coverSingle != false,
+                         splitWide: appearance?.splitWide == true, rtl: readingSettings?.effective == .rightToLeft)
     }
 
     private func ordinal(in pages: [ComicSpread]) -> Int? {
-        guard let first = pages.firstIndex(where: { $0.first == current || $0.second == current }) else { return nil }
-        if trailingHalf, pages[first].half != nil, first + 1 < pages.count, pages[first + 1].first == current { return first + 1 }
-        return first
+        ComicSpread.ordinal(containing: current, trailingHalf: trailingHalf, in: pages)
+    }
+
+    private var currentSpread: ComicSpread? {
+        let pages = spreads
+        return ordinal(in: pages).map { pages[$0] }
+    }
+
+    private var pageLabel: Text {
+        if let sliderPage { return Text("\(Int(sliderPage.rounded()) + 1) / \(count)") }
+        if viewport.canPair, !vertical, let spread = currentSpread, let other = spread.second {
+            return Text("\(spread.first + 1)–\(other + 1) / \(count)")
+        }
+        return Text("\(current + 1) / \(count)")
+    }
+
+    // A folded book can have unequal sides. Keep single-page artwork,
+    // continuous strips and interactive bars clear of the physical hinge.
+    private var excludedEdge: Edge.Set {
+        let rightPane = (viewport.singlePane?.minX ?? 0) > 0
+        return rightPane != (layoutDirection == .rightToLeft) ? .leading : .trailing
+    }
+
+    private var innerDualSetting: Binding<Bool>? {
+        guard viewport.canPair, let appearance else { return nil }
+        return Binding(get: { innerDual ?? appearance.defaultInnerDual }, set: { innerDual = $0 })
     }
 
     private func changeMode(_ operation: @escaping () async throws -> Void) {
@@ -366,12 +395,16 @@ private extension EnvironmentValues {
                 }
             }
             if let settings = readingSettings {
+                if let innerDualSetting, !vertical {
+                    Toggle(tr("展开时双页显示"), isOn: innerDualSetting)
+                }
                 Picker(tr("阅读模式（仅本作）"), selection: Binding(
                     get: { settings.effective },
                     set: { value in changeMode { try await session.setComicMode(key, mode: value) } }
                 )) {
                     ForEach(ComicReadingMode.allCases, id: \.self) { mode in
-                        Text(tr(mode.label)).tag(mode)
+                        let dualHint = vertical && mode != .vertical && innerDualSetting?.wrappedValue == true
+                        Text(tr(mode.label) + (dualHint ? " · " + tr("双页显示") : "")).tag(mode)
                     }
                 }
                 if settings.workMode != nil {
@@ -417,14 +450,21 @@ private extension EnvironmentValues {
                 }.background(readerBackground)
                 .task(id:visibleRead?.token){await saveVisiblePage()}
                 .modifier(ReaderCanvasGestures(zoomed: $zoomed, vertical: true, tap: tapped))
+                .padding(excludedEdge, viewport.excludedWidth)
+                .background(readerBackground)
             } else if let image {
                 GeometryReader { area in
-                    let pages = spreads
-                    let spread = ordinal(in: pages).map { pages[$0] }
-                    HStack(spacing: 0) {
+                    let spread = currentSpread
+                    let pane = spread?.second == nil ? viewport.singlePane : nil
+                    let size = pane?.size ?? area.size
+                    HStack(spacing: viewport.gutter) {
                         if let spread, let other = spread.second, let images {
                             let pair = readingSettings?.effective == .rightToLeft ? [other, spread.first] : [spread.first, other]
+                            let left = viewport.leftWidth ?? size.width / 2
+                            let right = max(0, size.width - left - viewport.gutter)
                             ForEach(pair, id: \.self) { page in
+                                let isLeft = page == pair.first
+                                let spine: Alignment = isLeft ? .trailing : .leading
                                 Group {
                                     if page == current { ReaderArtwork(image: image, appearance: appearance) }
                                     else {
@@ -434,7 +474,11 @@ private extension EnvironmentValues {
                                             }
                                         }
                                     }
-                                }.frame(width: area.size.width / 2, height: area.size.height)
+                                }
+                                // Unequal safe areas must not change the scale of facing pages.
+                                .frame(width: min(left, right), height: size.height,
+                                       alignment: viewport.leftWidth == nil ? .center : spine)
+                                .frame(width: isLeft ? left : right, alignment: spine)
                                 .accessibilityIdentifier("reader-page-" + String(page + 1))
                                 .contentShape(Rectangle()).contextMenu { originalButton(page) }
                             }
@@ -444,7 +488,7 @@ private extension EnvironmentValues {
                                     .id(current)
                                     .transition(.opacity)
                             }
-                            .frame(width: area.size.width, height: area.size.height)
+                            .frame(width: size.width, height: size.height)
                             .contentShape(Rectangle()).contextMenu { originalButton(current) }
                         }
                     }.environment(\.layoutDirection, .leftToRight)
@@ -458,6 +502,8 @@ private extension EnvironmentValues {
                         }, aspect: spread?.second == nil
                             ? CGFloat(image.width) / CGFloat(image.height) * (spread?.half == nil ? 1 : 0.5)
                             : nil))
+                    .padding(excludedEdge, pane == nil ? 0 : viewport.excludedWidth)
+                    .padding(.bottom, max(0, area.size.height - size.height))
                     .background(readerBackground)
                 }
                 .accessibilityElement(children: .contain)
@@ -477,13 +523,13 @@ private extension EnvironmentValues {
                             Text(work.title).font(.subheadline.weight(.medium)).lineLimit(1)
                             Spacer(minLength: 0)
                             if count > 0 {
-                                Text("\(Int((sliderPage ?? Double(current)).rounded()) + 1) / \(count)")
+                                pageLabel
                                     .font(.caption.monospacedDigit()).fixedSize().accessibilityIdentifier("comic-position")
                             }
                             modeMenu.labelStyle(.iconOnly)
                         }.padding(.horizontal, 14).frame(minHeight: 46).parkGlass()
                     }.padding(.horizontal, 12).padding(.top, 4)
-                }
+                }.padding(excludedEdge, viewport.excludedWidth)
             }
         }
         .overlay(alignment: .bottom) {
@@ -523,8 +569,10 @@ private extension EnvironmentValues {
                  .padding(.horizontal, 16).frame(minHeight: 44)
                 }
                 .padding(.top, 6).parkGlass().padding(.horizontal, 12).padding(.bottom, 4)
+                .padding(excludedEdge, viewport.excludedWidth)
             } else if !failed && appearance?.showPageNumber != false && count > 0 {
-                Text("\(current + 1) / \(count)").font(.caption).monospacedDigit().padding(8).parkGlass().allowsHitTesting(false)
+                pageLabel.font(.caption).monospacedDigit().padding(8).parkGlass().allowsHitTesting(false)
+                    .padding(excludedEdge, viewport.excludedWidth)
             }
         }
         #if os(iOS)
@@ -561,9 +609,13 @@ private extension EnvironmentValues {
         })
         #endif
         .background(GeometryReader { area in
-            Color.clear.onAppear { landscape = area.size.width > area.size.height }
-                .onChange(of: area.size) { _, value in landscape = value.width > value.height }
+            let next = ComicViewport(size: area.size, fold: DisplayFold.read(in: area))
+            Color.clear.onChange(of: next, initial: true) { _, value in
+                // Changing display never turns a source page or commits a read.
+                viewport = value
+            }
         })
+        .onChange(of: useSpreads) { zoomed = false }
         .task(id: retry) { if settingsLoaded { await load() } }
          .task(id: settingsRevision) {
             defer {
@@ -589,7 +641,9 @@ private extension EnvironmentValues {
          }
          .onReceive(NotificationCenter.default.publisher(for: .parkReaderModeChanged)) { _ in settingsRevision += 1 }
          .sheet(isPresented: $showAppearance, onDismiss: { orientationBeforeAppearance = nil }) {
-            if let appearance { ReaderAppearanceForm(original: appearance, vertical: readingSettings?.effective == .vertical, session: session, tr: tr) }
+            if let appearance {
+                ReaderAppearanceForm(original: appearance, vertical: vertical, session: session, tr: tr, innerDual: innerDualSetting)
+            }
          }
          .sheet(item: $originalSelection) { selection in
              if let images { OriginalPageActions(session: session, images: images, index: selection.id, tr: tr) }
