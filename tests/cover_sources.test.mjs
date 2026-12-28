@@ -39,7 +39,7 @@ test('Hentai ASMR ignores lazy placeholders and keeps the first usable approved 
   assert.deepEqual(voice.manifest.imageNetwork, {
     mode: 'browser', origin: 'https://hentaiasmr.moe', domains: ['hentaiasmr.moe']
   });
-  const check = reply('https://hentaiasmr.moe/', [
+  const check = reply('https://hentaiasmr.moe/?filter=popular', [
     '<article class="loop-video"><a href="/one.html" title="One">',
     '<img data-src="/spacer.gif" data-lazy-src="/covers/one.webp" src="/blank.png"></a></article>',
     '<article class="loop-video"><a href="/two.html" title="Two">',

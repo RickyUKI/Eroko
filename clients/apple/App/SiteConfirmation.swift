@@ -10,6 +10,8 @@ func siteMessage(_ error: Error) -> String {
   case VisitResult.reviewed: return "请核对原站操作结果"
   case VisitResult.repeatedChallenge: return "原站再次要求验证，请重试。"
   case SourceFailure.FirewallBlocked: return "站点拒绝了当前网络的访问，请更换网络或代理后重试"
+  case SourceFailure.AddressRejected: return "解析地址被安全策略拒绝，请检查 DNS 或代理"
+  case SourceFailure.Proxy: return "代理连接失败，请检查代理设置"
   case SourceFailure.AccessDenied: return "访问受限，请在原站检查权限"
   case SourceFailure.Timeout, SourceFailure.ReceiveTimeout: return "请求超时"
   case SourceFailure.Network, SourceFailure.Connection: return "网络连接失败"
@@ -182,6 +184,7 @@ extension View {
   private var session: SiteDocumentSession?
   private weak var view: WKWebView?
   private var initialRequest: URLRequest?
+  @Published private(set) var stepTitle = "正在加载验证页"
   private var progress = SiteVerificationProgress()
   private var initialClearance = Set<String>()
   private var generation = 0
@@ -249,6 +252,7 @@ extension View {
   func navigating(_ view: WKWebView) {
     guard self.view === view else { return }
     generation += 1
+    stepTitle = "正在加载验证页"
     successfulResponse = false
     awaitingListing = false
     awaitingDetail = false
@@ -257,6 +261,7 @@ extension View {
 
   func response(_ view: WKWebView, status: Int, challenge: Bool, mimeType: String? = nil) {
     guard self.view === view else { return }
+    stepTitle = challenge ? "需要通过人机验证" : "正在确认站点响应"
     successfulResponse = (200..<300).contains(status) && !challenge
     if imageHost != nil {
       successfulResponse = successfulResponse && mimeType?.lowercased().hasPrefix("image/") == true
@@ -304,10 +309,12 @@ extension View {
     try checkCurrent()
     let state = try await SiteWindowCookies.verificationState(in: view)
     try checkCurrent()
+    if state == .pending { stepTitle = "需要通过人机验证" }
     guard state == .ready, successfulResponse else {
       progress.navigating(challenge: state == .pending)
       throw VerificationState.pending
     }
+    stepTitle = "正在确认站点响应"
     let userAgent = try await SiteWindowCookies.userAgent(in: view)
     try checkCurrent()
     let finalState = try await SiteWindowCookies.verificationState(in: view)
@@ -435,7 +442,7 @@ extension View {
             Button(action: reload) { Label(tr("重新加载验证页"), systemImage: "arrow.clockwise") }
               .parkSecondary().padding()
           } else if committing {
-            ProgressView().padding()
+            ProgressView(tr("重新读取原内容")).padding()
           } else if canConfirm && visible {
             if let message {
               Text(tr(message))
@@ -446,6 +453,9 @@ extension View {
               Label(tr("重新读取原内容"), systemImage: "arrow.turn.up.left")
             }.parkSecondary().padding(.vertical, 10).accessibilityIdentifier("verification-resume")
           } else {
+            if !slow && message == nil {
+              Text(tr(window.stepTitle)).font(.subheadline.weight(.semibold)).padding(.top, 10)
+            }
             Text(tr(message ?? (slow ? "验证用时较长。若页面没有变化，请点右上角刷新或检查网络。" : "请在网页中完成验证，通过后将自动返回。")))
               .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
               .padding(.horizontal, 16).padding(.vertical, 10)

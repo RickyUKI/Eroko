@@ -1,26 +1,56 @@
 Park.register({
-  key: 'google_lens', name: '谷歌智能镜头', version: '0.0.10', minAppVersion: '0.9.2', apiVersion: 2,
+  key: 'google_lens', name: '谷歌智能镜头', version: '0.0.15', minAppVersion: '0.9.2', apiVersion: 2,
   type: 'comic', category: 'other', reverseSearchCategory: 'general', homepage: 'https://lens.google.com/',
-  description: '综合图片反搜；在应用内浏览器上传并查找完全匹配出处',
+  description: '综合图片反搜，使用整张图片查找出处',
   domains: ['google.com'], network: { vpnHint: true },
   i18n: {
-    'zh-Hant': {"谷歌智能镜头":"Google 智慧鏡頭", '综合图片反搜；在应用内浏览器上传并查找完全匹配出处': '綜合圖片反搜；在應用程式內瀏覽器上傳並查找完全相符出處' },
-    en: {"谷歌智能镜头":"Google Lens", '综合图片反搜；在应用内浏览器上传并查找完全匹配出处': 'General reverse image search; upload in the in-app browser and find exact sources' },
-    ja: {"谷歌智能镜头":"Google レンズ", '综合图片反搜；在应用内浏览器上传并查找完全匹配出处': '総合画像検索。アプリ内ブラウザでアップロードし、完全一致の出典を検索' },
-    ko: {"谷歌智能镜头":"Google 렌즈", '综合图片反搜；在应用内浏览器上传并查找完全匹配出处': '종합 이미지 역검색, 앱 내 브라우저에서 업로드하여 정확한 출처 검색' },
-    es: {"谷歌智能镜头":"Google Lens", '综合图片反搜；在应用内浏览器上传并查找完全匹配出处': 'Búsqueda inversa general; sube la imagen en el navegador integrado y busca fuentes exactas' },
-    ru: {"谷歌智能镜头":"Google Объектив", '综合图片反搜；在应用内浏览器上传并查找完全匹配出处': 'Обратный поиск изображений: загрузка во встроенном браузере и поиск точных источников' },
-    ar: {"谷歌智能镜头":"عدسة Google", '综合图片反搜；在应用内浏览器上传并查找完全匹配出处': 'بحث عكسي شامل؛ ارفع الصورة في المتصفح المدمج للعثور على مصادر مطابقة' },
+    'zh-Hant': {"谷歌智能镜头":"Google 智慧鏡頭", '综合图片反搜，使用整张图片查找出处': '綜合圖片反搜，使用整張圖片尋找出處' },
+    en: {"谷歌智能镜头":"Google Lens", '综合图片反搜，使用整张图片查找出处': 'Find sources using the entire image' },
+    ja: {"谷歌智能镜头":"Google レンズ", '综合图片反搜，使用整张图片查找出处': '画像全体を使って出典を検索' },
+    ko: {"谷歌智能镜头":"Google 렌즈", '综合图片反搜，使用整张图片查找出处': '이미지 전체로 출처 검색' },
+    es: {"谷歌智能镜头":"Google Lens", '综合图片反搜，使用整张图片查找出处': 'Busca fuentes con la imagen completa' },
+    ru: {"谷歌智能镜头":"Google Объектив", '综合图片反搜，使用整张图片查找出处': 'Поиск источников по всему изображению' },
+    ar: {"谷歌智能镜头":"عدسة Google", '综合图片反搜，使用整张图片查找出处': 'البحث عن المصادر باستخدام الصورة كاملة' },
   },
-  reverseSearch() {
-    return { browser: {
-      url: 'https://www.google.com/?hl=en',
-      uploadUrl: 'https://lens.google.com/v3/upload?hl=en&re=df&stcs=' + Date.now() + '&vpw=1920&vph=1080&ep=subb',
-      fileField: 'encoded_image', resultPath: '/search', resultQuery: 'vsrid',
-      resultParams: { udm: '48', hl: 'en' },
-      resultSelector: '#rso a[href], #search a[href^="/goto?"], #search a[href^="/url?"], #search a[href^="/imgres?"], #search a[href^="http"]',
-      emptySelector: 'body', emptyText: 'No matches for your search',
-    } };
+  // Lens encodes the normalized center and size in the selection field of vsint.
+  // Keep the server's search mode, session, image dimensions and other fields.
+  fullImageUrl(location) {
+    const invalid = () => Park.error('PARSE', '反搜服务返回无效数据');
+    let url;
+    try { url = new URL(location); } catch (_) { throw invalid(); }
+    if (url.origin !== 'https://www.google.com' || url.pathname !== '/search' ||
+        url.username || url.password || url.hash || !url.searchParams.get('vsrid')) throw invalid();
+    const selection = url.searchParams.get('vsint') || '';
+    if (!/^[\w-]{1,2048}={0,2}$/.test(selection)) throw invalid();
+    let bytes;
+    try { bytes = atob(selection.replace(/-/g, '+').replace(/_/g, '/').padEnd(Math.ceil(selection.length / 4) * 4, '=')); }
+    catch (_) { throw invalid(); }
+    // Four little-endian float32 fields: (0.5, 0.5, 1, 1). The final enum selects normalized units.
+    const box = /\x0a\x16\x0d[\s\S]{4}\x15[\s\S]{4}\x1d[\s\S]{4}\x25[\s\S]{4}\x30\x01/;
+    if (!box.test(bytes)) throw invalid();
+    const full = bytes.replace(box, '\x0a\x16\x0d\0\0\0\x3f\x15\0\0\0\x3f\x1d\0\0\x80\x3f\x25\0\0\x80\x3f\x30\x01');
+    url.searchParams.set('vsint', btoa(full).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''));
+    return url.href;
+  },
+  async reverseSearch(image) {
+    const upload = await this.http.post('https://lens.google.com/v3/upload?hl=en&re=df&stcs=' + Date.now() + '&ep=subb', {
+      multipart: { file: { name: 'encoded_image', filename: 'image.png', mimeType: image.mimeType, base64: image.base64 } },
+      mode: 'native', followRedirects: false, timeout: 60000,
+    });
+    if (![302, 303].includes(upload.status)) throw Park.error('PARSE', '反搜服务返回无效数据');
+    const url = this.fullImageUrl(upload.headers.location);
+    let response = await this.http.get(url, { mode: 'native', followRedirects: false });
+    // Some sessions only return a JS bootstrap. Render the GET in the isolated
+    // document reader without opening a search UI or replaying the upload.
+    if (response.ok && !/id=["'](?:rso|search)["']/i.test(response.body) &&
+        /enablejs|enable javascript|window\.google\.|\/httpservice\/retry/i.test(response.body)) {
+      response = await this.http.get(url, {
+        mode: 'browser', document: true, timeout: 35000,
+        resultSelector: '#rso a[href], #search a[href]',
+      });
+    }
+    if (!response.ok) throw Park.error('PARSE', '反搜服务返回无效数据');
+    return this.reverseSearchResult({ url: response.url, html: response.body });
   },
   async reverseSearchResult(page) {
     const parsed = Park.html.parse(page.html);
@@ -69,43 +99,52 @@ Park.register({
       if (/No matches for your search|No exact matches found|No results found|No matching images found|couldn't find any results/i.test(text)) return [];
       throw Park.error('PARSE', '反搜服务返回无效数据');
     }
-    // 已含出处的链接直接显示，跳板解析留给“加载全部”，不阻塞首批结果。
-    const direct = candidates.filter(candidate => candidate.url);
-    const ordered = [...direct, ...candidates.filter(candidate => !candidate.url)];
-    let matches = [], offset = 0, failure;
-    while (offset < ordered.length && !matches.length) {
-      const batch = offset < direct.length ? Math.min(20, direct.length - offset) : 4;
-      const end = Math.min(ordered.length, offset + batch);
-      try {
-        matches = await this.resolveCandidates(ordered.slice(offset, end), matches);
-      } catch (error) { failure = failure || error; }
-      offset = end;
-    }
-    if (!matches.length) throw failure || Park.error('PARSE', '反搜服务返回无效数据');
-    return offset < ordered.length
-      ? { matches, continuation: { candidates: ordered.slice(offset), matches } }
-      : matches;
+    return this.reverseSearchMore({ candidates, matches: [] }, { batchSize: 20 });
   },
-  async reverseSearchMore(continuation) {
+  async reverseSearchMore(continuation, options = {}) {
     if (!Array.isArray(continuation?.candidates) || !Array.isArray(continuation.matches)) {
       throw Park.error('PARSE', '反搜服务返回无效数据');
     }
-    return this.resolveCandidates(continuation.candidates, continuation.matches);
+    const { candidates, matches } = continuation;
+    if (!options.batchSize) return this.resolveCandidates(candidates, matches);
+    // 原生宿主逐次执行跳转请求。每批限制网络等待，直接链接可一起解析。
+    const limit = Math.min(20, Math.max(1, Math.floor(options.batchSize)));
+    let requests = 0, size = 0;
+    for (const candidate of candidates) {
+      if (size >= limit || (!candidate.url && ++requests > 4)) break;
+      size++;
+    }
+    const rows = await this.resolveCandidates(candidates.slice(0, size), matches);
+    return candidates.length > size
+      ? { matches: rows, continuation: { candidates: candidates.slice(size), matches: rows } }
+      : rows;
   },
   async resolveCandidates(candidates, previous = []) {
     const resolved = new Array(candidates.length);
     let next = 0, failure;
-    // 限制并发与单次等待，个别跳板失败不丢弃已经得到的出处。
+    // 仅识别服务给出的 HTTP 跳转。返回脚本页时保留原始结果链接，不执行脚本。
     await Promise.all(Array.from({ length: Math.min(4, candidates.length) }, async () => {
       while (next < candidates.length) {
         const index = next++, candidate = candidates[index];
         try {
-          let url = candidate.url;
+          let url = candidate.url, indirect = false;
           if (!url) {
+            if (!/^https:\/\/www\.google\.com\/(goto|url|imgres)\?[^\s#]+$/.test(candidate.redirect)) {
+              throw Park.error('PARSE', '反搜服务返回无效数据');
+            }
             const response = await this.http.get(candidate.redirect, { followRedirects: false, timeout: 8000 });
             if ([301, 302, 303, 307, 308].includes(response.status)) url = response.headers.location || '';
+            else if (response.status === 200 && candidate.titles.length &&
+                /^https:\/\/www\.google\.com\/goto\?url=[^&]+/.test(candidate.redirect) &&
+                candidate.redirect.length <= 4096 && /<script\b/i.test(response.body)) {
+              url = candidate.redirect;
+              indirect = true;
+            } else if ([200, 404, 410].includes(response.status)) {
+              // 普通页面未给出跳转目标，或链接已过期。没有任何可用出处时仍由下方报错。
+              continue;
+            }
           }
-          resolved[index] = { ...candidate, url };
+          resolved[index] = { ...candidate, url, indirect };
         } catch (error) { failure = failure || error; }
       }
     }));
@@ -115,8 +154,11 @@ Park.register({
     for (const candidate of resolved) {
       if (!candidate) continue;
       const url = candidate.url;
-      if (!/^https?:\/\/(?![^/]*@)[^/\s?#]+(?:[/?#]|$)/i.test(url) ||
-          /^https?:\/\/(?:[^/]+\.)?google\.com(?:[/:?#]|$)/i.test(url)) continue;
+      if (!/^https?:\/\/(?![^/]*@)[^/\s?#]+(?:[/?#]|$)/i.test(url)) {
+        throw Park.error('PARSE', '反搜服务返回无效数据');
+      }
+      // 与直接链接一致，跳转到站内导航的链接不是外部出处。
+      if (!candidate.indirect && /^https?:\/\/(?:[^/]+\.)?google\.com(?:[/:?#]|$)/i.test(url)) continue;
       const images = candidate.images.filter(image => /^(https?:\/\/|data:image\/(?:png|jpeg|webp|gif);base64,)/i.test(image)).map(url => ({ url }));
       if (urls.has(url)) {
         const existing = urls.get(url);
@@ -129,11 +171,12 @@ Park.register({
         continue;
       }
       const match = {
-        title: candidate.title, url,
+        title: candidate.title, url, indirect: candidate.indirect,
         images, details: { title: candidate.title, titles: candidate.titles, url },
       };
       urls.set(url, match); matches.push(match);
     }
+    if (failure) throw failure;
     if (!matches.length) throw failure || Park.error('PARSE', '反搜服务返回无效数据');
     return matches;
   },

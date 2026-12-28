@@ -28,8 +28,10 @@ for (const {site, i18n, version, imageDomain} of sites) {
     random() { return htmlRandom(this); },
     comments(value, req) { return pixiComments(this, value, req); },
 ` : null;
+  const popular = site.key === 'xiuren' ? await readTemplate('xiuren-public.js') : null;
   const output = template.replace(/\/\/ BEGIN READS\n([\s\S]*?)\/\/ END READS\n/, (_, rest) => reads ?? rest)
     .replace(/\/\/ BEGIN BROWSE\n([\s\S]*?)\/\/ END BROWSE\n/, (_, rest) => browse ?? rest)
+    .replace(/\/\/ BEGIN POPULAR\n([\s\S]*?)\/\/ END POPULAR\n/, (_, rest) => popular ?? rest)
     .replace('__ITEM_ID__', publicPages ? 'post.workID' : 'post.id')
     .replace('__IMAGE_NETWORK__\n', () => imageDomain
       ? '    imageNetwork: ' + JSON.stringify({mode: 'browser', origin: 'https://' + imageDomain, domains: [imageDomain]}) + ',\n'

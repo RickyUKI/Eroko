@@ -67,7 +67,7 @@
         "PixiBB": "PixiBB"
       }
     },
-    "version": "0.0.9"
+    "version": "0.0.13"
   },
   {
     "site": {
@@ -125,7 +125,7 @@
       }
     },
     "imageDomain": "mitaku.net",
-    "version": "0.0.8"
+    "version": "0.0.9"
   },
   {
     "site": {
@@ -185,7 +185,7 @@
         "秀人网": "XiuRen"
       }
     },
-    "version": "0.0.9"
+    "version": "0.0.11"
   },
   {
     "site": {
@@ -242,6 +242,6 @@
         "CosplayTele": "CosplayTele"
       }
     },
-    "version": "0.0.7"
+    "version": "0.0.8"
   }
 ]

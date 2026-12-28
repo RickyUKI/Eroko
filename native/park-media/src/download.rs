@@ -436,6 +436,28 @@ fn subdirectory(dir: &Path, name: &str) -> Result<PathBuf> {
     }
     Ok(path)
 }
+// A VOD playlist can be re-issued with a new expiry or token. Only ignore
+// these fields for a saved line selection. All segment and key URLs, including
+// their queries, remain part of the identity; requests always use the full URL.
+fn playlist_identity(url: &url::Url, selection: Option<&Value>) -> url::Url {
+    let mut identity = url.clone();
+    if selection.is_some_and(|line| line["address"].is_string()) && url.query().is_some() {
+        let fields: Vec<_> = url
+            .query()
+            .unwrap_or_default()
+            .split('&')
+            .filter(|field| {
+                !matches!(
+                    field.split_once('=').map(|(key, _)| key),
+                    Some("expires" | "exp" | "token" | "signature" | "sig")
+                )
+            })
+            .collect();
+        identity.set_query((!fields.is_empty()).then(|| fields.join("&")).as_deref());
+    }
+    identity
+}
+
 /// Preserve the v1 journal identity byte-for-byte without retaining a second
 /// JSON copy of the whole playlist (including every key URI and IV).
 fn signature(
@@ -487,19 +509,37 @@ async fn track(
     let base = format!("{name}.part.hls");
     let pieces = subdirectory(dir, &base)?;
     let segments: Vec<_> = list.initialization.iter().chain(&list.segments).collect();
-    let signature = signature(url, &segments, selection)?;
+    let identity = playlist_identity(url, selection);
+    let digest = signature(&identity, &segments, selection)?;
     let receipt = file(&pieces, "state.json")?;
     let previous: Value = fs::File::open(&receipt)
         .ok()
         .and_then(|f| serde_json::from_reader(f.take(16 * 1024 * 1024)).ok())
         .unwrap_or(Value::Null);
-    let old_hashes = (previous["signature"] == signature)
-        .then(|| previous["segments"].as_object())
-        .flatten();
-    // 每个定长槽位只属于当前播放列表签名，恢复时仍校验分片文件的 SHA-256。
     let records = file(&pieces, "segment-digests")?;
-    if !segment_journal::matches(&records, &signature).map_err(|_| Error::Storage)? {
-        atomic(&pieces, "segment-digests", signature.as_bytes())?;
+    let current = io(segment_journal::matches(&records, &digest))?;
+    let legacy = (&identity != url && (!current && records.exists() || previous.is_object()))
+        .then(|| signature(url, &segments, selection)).transpose()?;
+    let old_hashes = (previous["signature"] == digest
+        || legacy
+            .as_ref()
+            .is_some_and(|old| previous["signature"] == *old))
+    .then(|| previous["segments"].as_object())
+    .flatten();
+    // 每个定长槽位只属于当前播放列表签名，恢复时仍校验分片文件的 SHA-256。
+    if !current {
+        let prior = legacy
+            .as_ref()
+            .map(|old| segment_journal::matches(&records, old))
+            .transpose();
+        if io(prior)? == Some(true) {
+            // Upgrade only the validated header. Each segment is verified again below.
+            let mut file = io(fs::OpenOptions::new().write(true).open(&records))?;
+            io(file.write_all(digest.as_bytes()))?;
+            io(file.sync_data())?;
+        } else {
+            atomic(&pieces, "segment-digests", digest.as_bytes())?;
+        }
     }
     let mut journal = io(segment_journal::Journal::open(&records))?;
     let mut local = format!(
@@ -672,6 +712,19 @@ pub async fn save_with_browser(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn signed_playlists_only_resume_the_same_selected_stream() {
+        let line = json!({"address":"a"});
+        let original = url::Url::parse("https://example.com/v.m3u8?sig=a&quality=720&exp=1").unwrap();
+        let refreshed = url::Url::parse("https://example.com/v.m3u8?quality=720&signature=b&expires=2").unwrap();
+        let other = url::Url::parse("https://example.com/v.m3u8?quality=1080&signature=b").unwrap();
+        let id = |url| playlist_identity(url, Some(&line));
+        assert_eq!(id(&original), id(&refreshed));
+        assert_ne!(id(&original), id(&other));
+        assert_eq!(playlist_identity(&original, None), original);
+        assert_eq!(playlist_identity(&original, Some(&json!({"label":"x"}))), original);
+    }
+
     #[test]
     fn streamed_signature_matches_existing_download_journals() {
         let base: url::Url = "https://example.com/master.m3u8?demo".parse().unwrap();

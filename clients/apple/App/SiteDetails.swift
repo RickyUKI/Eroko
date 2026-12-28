@@ -280,7 +280,7 @@ private enum DetailDestination: Hashable, Identifiable {
           key: chapter,
           title: work.chapters.first { $0.id == chapter.chapterId }?.title ?? work.title,
           incognito: incognito,
-          showBack: true, tr: tr, back: closeContent, library: library
+          showBack: true, tr: tr, back: closeContent, library: library, liveStream: liveKey != nil
         ).id(chapter)
       } else {
         PageReader(
@@ -372,7 +372,7 @@ private enum DetailDestination: Hashable, Identifiable {
         case SourceFailure.ConfirmationRequired:
           if challenged == nil { challenged = key.address }
           blocked.insert(host)
-        case SourceFailure.FirewallBlocked:
+        case SourceFailure.FirewallBlocked, SourceFailure.AddressRejected, SourceFailure.Proxy, SourceFailure.Dns:
           imageIssue = siteMessage(error)
           blocked.insert(host)
         default: break
@@ -414,17 +414,30 @@ private enum DetailDestination: Hashable, Identifiable {
     blurCovers || item.coverBlurred == true || preview?.coverBlurred == true
   }
 
+  private var liveKey: ChapterKey? {
+    guard let work, work.contentDomain == "live", work.media == "video", site.nativeVideo else { return nil }
+    return ChapterKey(source: site.key, workId: work.workId, chapterId: "_")
+  }
+
   private func artwork(_ item: SiteWork, ratio: CGFloat) -> some View {
     Color.clear.aspectRatio(ratio, contentMode: .fit)
       .background(NextTheme.muted(scheme).opacity(0.08))
       .overlay {
         if let cover {
-          Button { presentingArtwork = true } label: {
+          Button {
+            if let liveKey { chapter = liveKey } else { presentingArtwork = true }
+          } label: {
             Image(decorative: cover, scale: 1).resizable().scaledToFit()
               .blur(radius: masked(item) ? 22 : 0)
               .frame(maxWidth: .infinity, maxHeight: .infinity)
               .contentShape(Rectangle())
-          }.buttonStyle(.plain).accessibilityLabel(Text(tr("查看图片")))
+              .overlay {
+                if liveKey != nil {
+                  Image(systemName: "play.circle.fill").font(.largeTitle)
+                    .foregroundStyle(.white).shadow(radius: 4).allowsHitTesting(false)
+                }
+              }
+          }.buttonStyle(.plain).accessibilityLabel(Text(tr(liveKey == nil ? "查看图片" : "播放直播")))
         } else if imageFailed {
           if let imageGate {
             Button { openImageVisit(imageGate) } label: {
@@ -629,7 +642,11 @@ private enum DetailDestination: Hashable, Identifiable {
   }
 
   @ViewBuilder private func launchActions(_ work: LibraryWork, detail: SiteWork) -> some View {
-    if ["video", "comic", "novel"].contains(work.media), let first = work.chapters.first {
+    if let liveKey {
+      Button { chapter = liveKey } label: {
+        Label(tr("播放直播"), systemImage: "play.fill").frame(maxWidth: .infinity)
+      }.parkPrimary().accessibilityIdentifier("live-play")
+    } else if ["video", "comic", "novel"].contains(work.media), let first = work.chapters.first {
       let resume = work.chapters.first { $0.id == resumedChapter }
       let video = work.media == "video"
       let label = video ? (resume == nil ? "播放" : "继续播放") : (resume == nil ? "开始阅读" : "继续阅读")

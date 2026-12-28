@@ -735,7 +735,34 @@ enum DownloadTileAction: Equatable {
             || options.display.libraryFilterDownloaded
     }
 
+    @State private var showSiteFavorites = false
+
     var body: some View {
+        VStack(spacing: 0) {
+            if !options.selecting, InstalledSources.library != nil {
+                Picker(tr("收藏"), selection: $showSiteFavorites) {
+                    Text(tr("本地收藏")).tag(false)
+                    Text(tr("原站收藏")).tag(true)
+                }
+                .pickerStyle(.segmented)
+                .frame(maxWidth: 540)
+                .padding(.horizontal, ParkGap.page)
+                .padding(.vertical, 8)
+                .accessibilityIdentifier("shelf-favorite-source")
+            }
+            if showSiteFavorites, let library = InstalledSources.library {
+                SiteFavoritesEntry(session: session, library: library, locale: locale,
+                                   incognito: incognito, tr: tr)
+            } else {
+                localShelf
+            }
+        }
+        .onChange(of: options.selecting) { _, active in
+            if active { showSiteFavorites = false }
+        }
+    }
+
+    @ViewBuilder private var localShelf: some View {
         let request = options.request(index.favorites)
         GeometryReader { geometry in
             let width = min(geometry.size.width, 1060)
@@ -828,10 +855,6 @@ enum DownloadTileAction: Equatable {
             Button(action: openPlaylists) {
                 CollectionCommand(title: tr("播放列表"), icon: "play.square.stack")
             }.accessibilityIdentifier("saved-author-playlists")
-            if let library = InstalledSources.library {
-                SiteFavoritesEntry(session: session, library: library, locale: locale,
-                                   incognito: incognito, tr: tr)
-            }
         }
     }
 

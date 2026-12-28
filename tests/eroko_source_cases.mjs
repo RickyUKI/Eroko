@@ -238,6 +238,7 @@ function myfansFixture(resolve, status = 200) {
   return {...myfans, http: {async get(url, options) {
     assert.equal(options.params.sexual_orientation, 'woman');
     assert.equal(new URL(url).origin, 'https://api.myfans.jp');
+    assert.equal(Object.keys(options.headers).some(key => key.toLowerCase() === 'cookie'), false);
     return {status, ok: status === 200, json: () => resolve(new URL(url).pathname, options.params)};
   }}};
 }
@@ -481,7 +482,7 @@ test('latest tabs use each source’s chronological route and keep popularity se
   }};
   await mock.feed('latest', {page: 2});
   await mock.feed('popular', {page: 1});
-  assert.deepEqual(queries, [{sort: 'date', page: 1, limit: 20}, {sort: 'views', page: 0, limit: 20}]);
+  assert.deepEqual(queries, [{sort: 'date', page: 1, limit: 20, rating: 'all'}, {sort: 'views', page: 0, limit: 20, rating: 'all'}]);
   for (const [key, route] of [['xvideos', '/'], ['thumbzilla', '/browse/time/'], ['pornhub', '/video?o=mr']]) {
     const {def} = await loadSource(key + '.js');
     const source = {...def, listing: (url) => url};

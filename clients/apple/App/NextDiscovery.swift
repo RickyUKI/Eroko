@@ -280,6 +280,7 @@ private enum DiscoveryRow: Identifiable {
     let preview: (InstalledSite, SiteWork) -> Void
     @ViewBuilder let shortcuts: () -> Shortcuts
 
+    @AppStorage("eroko.discovery.preferLatest") private var preferLatest = true
     @State private var directory = DiscoveryDirectory()
     @State private var translation = TranslationPage()
     private var selection: DiscoverySelection { directory.selection }
@@ -348,6 +349,12 @@ private enum DiscoveryRow: Identifiable {
         .onReceive(NotificationCenter.default.publisher(for: .parkSiteOrderChanged)) { _ in
             directory.refresh(previews: false)
         }
+        .onReceive(NotificationCenter.default.publisher(for: .parkSiteAccountChanged)) { event in
+            guard let key = event.object as? String else { return }
+            HomePreviewCache.clear(site: key)
+            visibility &+= 1
+            directory.refresh()
+        }
         .onReceive(NotificationCenter.default.publisher(for: .parkHomeSiteVisibilityChanged)) { event in
             if let site = event.object as? String { HomePreviewCache.clear(site: site) }
             else if let keys = event.object as? [String] { keys.forEach { HomePreviewCache.clear(site: $0) } }
@@ -394,6 +401,11 @@ private enum DiscoveryRow: Identifiable {
             Picker(tr(title), selection: Binding(get: { selection.scope[keyPath: key] },
                 set: { selection.set(key, value: $0, session: session) })) {
                 ForEach(labels, id: \.0) { item in Text(tr(item.1)).tag(item.0) }
+            }
+            if key == \.dimension {
+                Divider()
+                Toggle(tr("优先最新"), isOn: $preferLatest)
+                    .accessibilityIdentifier("discovery-prefer-latest")
             }
         } label: {
             HStack(spacing: 5) {
@@ -495,7 +507,7 @@ private enum DiscoveryRow: Identifiable {
                 }.padding(.horizontal, ParkGap.page)
             if hasPreview {
                 HomeFeedPreview(session: session, library: library, site: site, locale: locale,
-                                incognito: incognito, tr: tr, translation: translation,
+                                incognito: incognito, preferLatest: preferLatest, tr: tr, translation: translation,
                                 revision: directory.previews, visibility: visibility, viewport: width, open: { open(site) }, preview: { preview(site, $0) })
             }
         }.padding(.bottom, hasPreview ? 14 : 4)
@@ -618,6 +630,13 @@ private actor PreviewReads {
         else { waiting.removeFirst().continuation.resume() }
     }
 
+    func partition(_ session: ProgressSession, library: SourceLibrary, site: InstalledSite) async -> String? {
+        do { try await enter() } catch { return nil }
+        defer { leave() }
+        guard !Task.isCancelled else { return nil }
+        return try? await session.previewPartition(library, source: site.key)
+    }
+
     func preference(_ session: ProgressSession, library: SourceLibrary, site: InstalledSite) async throws -> DiscoveryFeedSelection? {
         guard let entry = site.entryFeed else { return nil }
         try await enter()
@@ -642,6 +661,7 @@ private actor PreviewReads {
     let site: InstalledSite
     let locale: String
     let incognito: Bool
+    let preferLatest: Bool
     let tr: (String) -> String
     let translation: TranslationPage
     let revision: Int
@@ -666,6 +686,7 @@ private actor PreviewReads {
     @State private var request = 0
     @State private var delivered: Request?
     @State private var source: String?
+    @State private var cachedIdentity: String?
     @State private var continuation = false
     @State private var login = false
     @State private var selection: DiscoveryFeedSelection?
@@ -679,7 +700,7 @@ private actor PreviewReads {
     }
 
     private var key: Request {
-        Request(source: ["latest-v2", site.key, site.entryFeed?.previewIdentity ?? "", locale].joined(separator: "|"),
+        Request(source: [preferLatest ? "latest-v3" : "default-v3", site.key, site.entryFeed?.previewIdentity ?? "", locale].joined(separator: "|"),
                 revision: revision, visibility: visibility, request: request, incognito: incognito)
     }
 
@@ -755,6 +776,7 @@ private actor PreviewReads {
             challenge = nil
             problem = nil
             source = nil
+            cachedIdentity = nil
             selection = nil
             delivered = nil
         }
@@ -833,7 +855,7 @@ private actor PreviewReads {
         let token = UUID()
         activeRead = token
         problem = nil
-        if first { window = DiscoveryWindow(); source = current.source }
+        if first { window = DiscoveryWindow(); source = current.source; cachedIdentity = nil }
         defer {
             if activeRead == token {
                 activeRead = nil
@@ -841,13 +863,27 @@ private actor PreviewReads {
             }
         }
         do {
-            if !append && !manual {
-                if first && !incognito && site.detail {
-                    let snapshot = await HomePreviewCache.load(site: site.key, identity: current.source)
-                    try Task.checkCancellation()
-                    guard key == current else { return }
-                    if let snapshot { window.useSnapshot(snapshot) }
+            // A stored projection is only safe in the originating account, site and block context.
+            // It is never used to reconstruct a cursor or supply a private detail payload.
+            if !append && !incognito && site.detail {
+                let partition = await PreviewReads.shared.partition(session, library: library, site: site)
+                try Task.checkCancellation()
+                guard key == current else { return }
+                let identity = partition.map { current.source + "|" + $0 }
+                if identity != cachedIdentity { window = DiscoveryWindow() }
+                cachedIdentity = identity
+                if let identity {
+                    if first && !manual {
+                        let snapshot = await HomePreviewCache.load(site: site.key, identity: identity)
+                        try Task.checkCancellation()
+                        guard key == current else { return }
+                        if let snapshot { window.useSnapshot(snapshot) }
+                    }
+                } else {
+                    HomePreviewCache.clear(site: site.key)
                 }
+            }
+            if !append && !manual {
                 // Show cached tiles immediately. Delay only the network side of the refresh.
                 try await Task.sleep(for: .milliseconds(155))
                 guard key == current else { return }
@@ -856,7 +892,7 @@ private actor PreviewReads {
             let cursor = append ? window.cursor : nil
             // Pin the same feed and filters for all subsequent pages and verification retries.
             if !append && original == nil {
-                let preferred = try await PreviewReads.shared.preference(session, library: library, site: site)
+                let preferred = preferLatest ? try await PreviewReads.shared.preference(session, library: library, site: site) : nil
                 try Task.checkCancellation()
                 guard key == current else { return }
                 selection = preferred
@@ -878,9 +914,11 @@ private actor PreviewReads {
             guard key == current else { return }
             window.accept(page.items, page: page, replacing: !append, emptyLimit: 3)
             delivered = current
-            if !append && !incognito && site.detail {
+            if !incognito, site.detail, let identity = cachedIdentity {
                 if window.works.isEmpty { HomePreviewCache.clear(site: site.key) }
-                else { await HomePreviewCache.save(works: window.works, site: site.key, identity: current.source) }
+                else if !append || window.works.count - page.items.count < 40 {
+                    await HomePreviewCache.save(works: window.works, site: site.key, identity: identity)
+                }
             }
         } catch {
             guard !Task.isCancelled, key == current else { return }
@@ -888,8 +926,17 @@ private actor PreviewReads {
                 challenge = (current, read)
             }
             problem = siteMessage(error)
-            // Retain the exact continuation on failure for a manual retry.
-            continuation = append
+            switch error {
+            case SourceFailure.LoginRequired, SourceFailure.AccessDenied, SourceFailure.FirewallBlocked:
+                window = DiscoveryWindow()
+                cachedIdentity = nil
+                delivered = current
+                continuation = false
+                if !incognito { HomePreviewCache.clear(site: site.key) }
+            default:
+                // Retain the exact continuation on transient failure for a manual retry.
+                continuation = append
+            }
         }
     }
 }
@@ -937,14 +984,24 @@ enum HomePreviewCache {
     }
 
     static func load(site: String, identity: String) async -> [SiteWork]? {
-        guard let data = UserDefaults.standard.data(forKey: key(site)),
-              data.count <= 512 * 1024,
+        let cacheKey = key(site)
+        guard let data = UserDefaults.standard.data(forKey: cacheKey) else { return nil }
+        guard data.count <= 512 * 1024,
               let record = try? JSONDecoder().decode(HomePreviewCacheRecord<SiteWork>.self, from: data),
               record.identity == identity,
-              (0...900).contains(Date().timeIntervalSince(record.savedAt)) else { return nil }
+              record.items.count <= 40, record.items.allSatisfy({ !$0.id.isEmpty }),
+              Set(record.items.map(\.id)).count == record.items.count,
+              (0...900).contains(Date().timeIntervalSince(record.savedAt)) else {
+            // A newer refresh may already be writing this same site's projection.
+            await MainActor.run {
+                guard !Task.isCancelled, UserDefaults.standard.data(forKey: cacheKey) == data else { return }
+                UserDefaults.standard.removeObject(forKey: cacheKey)
+            }
+            return nil
+        }
         // The persisted subset uses SiteWork's wire keys. Decode the entire
         // shelf once instead of round-tripping each item through JSON.
-        return Array(record.items.prefix(40))
+        return record.items
     }
 
     @MainActor static func save(works: [SiteWork], site: String, identity: String) async {

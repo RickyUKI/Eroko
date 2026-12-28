@@ -15,7 +15,7 @@ Park.register({
     ru: {"成人插画图库，支持评分排序、搜索与原图": "Галерея иллюстраций для взрослых с рейтингом, поиском и оригиналами", "最新上传": "Новые загрузки", "官网排序": "Порядок сайта", "最高评分": "По рейтингу"},
     ar: {"成人插画图库，支持评分排序、搜索与原图": "معرض رسوم للبالغين مع الترتيب والبحث والصور الأصلية", "最新上传": "أحدث الرفع", "官网排序": "ترتيب الموقع", "最高评分": "الأعلى تقييمًا"},
   },
-  key: 'yandere', name: 'yande.re', version: '0.0.13', minAppVersion: '0.10.5', type: 'comic', category: 'illustration', language: 'en', color: '#6b7ea8',
+  key: 'yandere', name: 'yande.re', version: '0.0.14', minAppVersion: '0.10.5', type: 'comic', category: 'illustration', language: 'en', color: '#6b7ea8',
   homepage: 'https://yande.re/', description: '成人插画图库，支持评分排序、搜索与原图', domains: ['yande.re'], network: {mode: 'native', vpnHint: true},
   imageHeaders: {Referer: 'https://yande.re/'},
   idPattern: '^\\d{1,12}$', defaultFeed: 'popular', feeds: [{key: 'popular', label: '最新上传', commonFilters: {score: {range: true}}, options: [
@@ -96,7 +96,9 @@ Park.register({
     const rating = String(options?.rating ?? '');
     const sort = String(options?.sort ?? '') || (feed ? 'latest' : '');
     if (!['', 'safe', 'questionable', 'explicit'].includes(rating) || (sort && !yandereSorts.some(o => o.value === sort))) throw Park.error('CONFIG', '筛选参数无效');
-    let words = String(feed ? '' : req.keyword || '').trim().split(/\s+/).filter(Boolean);
+    const text = String(feed ? '' : req.keyword || '').trim();
+    let words = text.split(/\s+/).filter(Boolean);
+    const wordCount = words.length;
     if (rating) words = words.filter(w => !/^-?rating:/i.test(w));
     if (sort) words = words.filter(w => !/^-?order:/i.test(w));
     if (rating) words.push('rating:' + rating);
@@ -109,8 +111,19 @@ Park.register({
     }
     const page = Math.max(1, Math.floor(Number(req.page) || 1));
     if (sort === 'date') return this.indexPage(page, words.join(' '));
-    const rows = await this.api({limit: 20, tags: words.join(' '), page});
-    return {items: rows.map(x => this.item(x)).filter(Boolean), page, hasNext: rows.length >= 20};
+    const load = tags => this.api({limit: 20, tags, page});
+    // Only join a plain phrase when the original query returned no posts.
+    const phrase = /^[a-z0-9][a-z0-9-]*(?:\s+[a-z0-9][a-z0-9-]*)+$/i.test(text) &&
+      !/\b(?:or|and|not)\b/i.test(text) ? text.replace(/\s+/g, '_') : '';
+    let joined = !!phrase && page > 1 && req.cursor === 'joined:' + page;
+    const alternate = () => [phrase, ...words.slice(wordCount)].join(' ');
+    let rows = await load(joined ? alternate() : words.join(' '));
+    if (phrase && page === 1 && !rows.length) {
+      rows = await load(alternate());
+      joined = true;
+    }
+    return {items: rows.map(x => this.item(x)).filter(Boolean), page, hasNext: rows.length >= 20,
+      ...(joined && rows.length >= 20 ? {cursor: 'joined:' + (page + 1)} : {})};
   },
   async feed(key, req) { if (key !== 'popular') throw Park.error('CONFIG', '未知热门列表'); return this.listing(req, true); },
   async search(req) { return this.listing(req); },

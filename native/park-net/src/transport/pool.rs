@@ -35,6 +35,7 @@ pub(super) struct PoolKey {
     pub host: String,
     pub port: u16,
     pub pinned: Option<IpAddr>,
+    pub resolver: Option<url::Url>,
 }
 
 struct Entry<S> {
@@ -444,6 +445,7 @@ mod tests {
             host: "example.com".to_owned(),
             port: 443,
             pinned: None,
+            resolver: None,
         };
         let key2 = PoolKey {
             partition: 2,
@@ -460,6 +462,11 @@ mod tests {
             },
         );
         assert!(pool.checkout(&key2, &epoch1, true).is_none());
+        let changed_resolver = PoolKey {
+            resolver: Some(url::Url::parse("https://dns.example/dns-query").unwrap()),
+            ..key1.clone()
+        };
+        assert!(pool.checkout(&changed_resolver, &epoch1, true).is_none());
         let other_runtime = std::thread::spawn(|| {
             tokio::runtime::Builder::new_current_thread()
                 .build()
@@ -516,6 +523,7 @@ mod tests {
             host: "pool.invalid".into(),
             port: 443,
             pinned: None,
+            resolver: None,
         }
     }
 

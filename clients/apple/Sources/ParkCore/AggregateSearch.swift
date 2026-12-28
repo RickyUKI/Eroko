@@ -102,6 +102,32 @@ public struct SiteSearchSection: Identifiable, Sendable {
   public let site: InstalledSite
   public var id: String { site.key }
   public fileprivate(set) var items: [SiteWork] = []
+  public fileprivate(set) var terms: [String] = []
+  public fileprivate(set) var bestMatch = 3
+  public fileprivate(set) var bestNonPreviewMatch = 3
+
+  // Rank once per received page, never during SwiftUI body updates.
+  fileprivate mutating func rankResults() {
+    let result = Self.ranked(items, terms: terms)
+    items = result.items
+    bestMatch = result.bestMatch
+    bestNonPreviewMatch = result.bestNonPreviewMatch
+  }
+
+  static func ranked(_ items: [SiteWork], terms words: [String]) -> (items: [SiteWork], bestMatch: Int, bestNonPreviewMatch: Int) {
+    let ranked = items.map { item -> (SiteWork, Int) in
+      if words.contains(where: { term in
+        [item.id, item.title, item.workCode ?? ""].contains { $0.caseInsensitiveCompare(term) == .orderedSame }
+      }) { return (item, 0) }
+      if words.contains(where: { term in
+        item.title.localizedCaseInsensitiveContains(term) ||
+          item.tags?.contains(where: { $0.localizedCaseInsensitiveContains(term) }) == true
+      }) { return (item, 1) }
+      return (item, 2)
+    }.sorted { $0.1 < $1.1 }
+    return (ranked.map { $0.0 }, ranked.first?.1 ?? 3,
+            ranked.first(where: { !$0.0.onlyPreviews })?.1 ?? 3)
+  }
   public fileprivate(set) var page = 0
   fileprivate var cursor: String?
   public fileprivate(set) var hasNext = true
@@ -122,6 +148,7 @@ public actor AggregateSearch {
   private let library: SourceLibrary
   private let keyword: String
   private let words: [String]
+  private let autoTranslate: Bool
   private let revealBlocked: Bool
   private let referenceDomains: [String: String]
   private let order: [String]
@@ -144,12 +171,26 @@ public actor AggregateSearch {
   private var running: [String: Task<Void, Never>] = [:]
   private var closed = false
 
-  public init(session: ProgressSession, library: SourceLibrary, keyword: String, scope: SearchScope, revealBlocked: Bool = false, translatedKeywords:[String] = []) {
+  static func searchPlan(keyword: String, translatedKeywords: [String], autoTranslate: Bool) -> (words: [String], autoTranslate: Bool) {
+    let term = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !term.isEmpty else { return ([], false) }
+    var words = [term]
+    var seen: Set<String> = [term.lowercased()]
+    for raw in translatedKeywords {
+      let word = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+      if !word.isEmpty, seen.insert(word.lowercased()).inserted { words.append(word) }
+      if words.count == 9 { break }
+    }
+    return (words, autoTranslate && words.count == 1)
+  }
+
+  public init(session: ProgressSession, library: SourceLibrary, keyword: String, scope: SearchScope, revealBlocked: Bool = false, translatedKeywords:[String] = [], autoTranslate: Bool = false) {
+    let plan = Self.searchPlan(keyword: keyword, translatedKeywords: translatedKeywords, autoTranslate: autoTranslate)
+    self.autoTranslate = plan.autoTranslate
     self.session = session
     self.library = library
-    self.keyword = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
-    var seen=Set<String>()
-    words=([keyword]+translatedKeywords.prefix(8)).map{$0.trimmingCharacters(in:.whitespacesAndNewlines)}.filter{!$0.isEmpty && seen.insert($0.lowercased()).inserted}
+    self.keyword = plan.words.first ?? ""
+    self.words = plan.words
     self.revealBlocked = revealBlocked
     referenceDomains = scope.referenceDomains
     let included = self.keyword.isEmpty ? [] : scope.sites.filter { !scope.excluded.contains($0.key) }
@@ -220,7 +261,15 @@ public actor AggregateSearch {
     var challenge: Gate?
     // Resumption is a single original call. Do not advance any other keyword,
     // even if it shares the same host or has unconsumed pages.
-    let requestedWords = gate.map { [$0.word] } ?? words
+    if row.terms.isEmpty {
+      row.terms = words
+      if autoTranslate, !row.site.searchLanguage.isEmpty,
+        let translated = try? await session.searchTerms(keyword, language: row.site.searchLanguage, library: library),
+        !translated.isEmpty {
+        row.terms = translated
+      }
+    }
+    let requestedWords = gate.map { [$0.word] } ?? row.terms
     for word in requestedWords {
       guard !closed, !Task.isCancelled else { return }
       var lane = nextLanes[word] ?? Lane()
@@ -233,7 +282,7 @@ public actor AggregateSearch {
         if let cursor = next.cursor, !cursor.isEmpty, next.hasNext, !lane.cursors.insert(cursor).inserted {
           throw SiteReadError.malformed
         }
-        if words.count == 1, row.page == 0, let total = next.total { row.total = total }
+        if row.terms.count == 1, row.page == 0, let total = next.total { row.total = total }
         lane.page += 1
         lane.cursor = next.cursor
         lane.more = next.hasNext
@@ -259,7 +308,8 @@ public actor AggregateSearch {
       }
       lanes[row.id] = nextLanes
       row.page += 1
-      row.hasNext = words.contains { nextLanes[$0]?.more != false }
+      row.rankResults()
+      row.hasNext = row.terms.contains { nextLanes[$0]?.more != false }
     }
     if let challenge {
       gates[row.id] = challenge

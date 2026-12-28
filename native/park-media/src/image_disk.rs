@@ -5,7 +5,7 @@ use std::{
     io::{Read, Write},
     path::{Path, PathBuf},
     sync::Mutex,
-    time::SystemTime,
+    time::{Duration, SystemTime},
 };
 use tokio_util::sync::CancellationToken;
 
@@ -115,7 +115,14 @@ impl ImageCacheEntry {
         cache: &Path,
         token: &CancellationToken,
     ) -> Result<Option<ImageAsset>, Error> {
-        let snapshot = {
+        if token.is_cancelled() {
+            return Err(Error::Cancelled);
+        }
+        if self.limit == 0 {
+            return Ok(None);
+        }
+        // Pin the file under the lock. Copy and decode outside it so other covers can read.
+        let f = {
             let _guard = DISK.lock().map_err(|_| Error::Storage)?;
             let Some(path) = self.path(false) else {
                 return Ok(None);
@@ -130,13 +137,24 @@ impl ImageCacheEntry {
                 let _ = fs::remove_file(path);
                 return Ok(None);
             }
-            let mut temp = tempfile::NamedTempFile::new_in(cache).map_err(|_| Error::Storage)?;
-            std::io::copy(&mut f.take(MAX_IMAGE + 1), &mut temp).map_err(|_| Error::Storage)?;
-            temp
+            f
         };
+        let mut snapshot = tempfile::NamedTempFile::new_in(cache).map_err(|_| Error::Storage)?;
+        std::io::copy(&mut (&f).take(MAX_IMAGE + 1), &mut snapshot).map_err(|_| Error::Storage)?;
+        if token.is_cancelled() {
+            return Err(Error::Cancelled);
+        }
         let fingerprint = checksum(snapshot.path())?;
         match prepare(PageFile::Temporary(snapshot), 0, false, cache, token) {
-            Ok(asset) => Ok(Some(asset)),
+            Ok(asset) => {
+                // Refresh recently viewed covers at most once an hour, only on this inode.
+                if f.metadata().and_then(|m| m.modified()).is_ok_and(|stamp| {
+                    stamp.elapsed().is_ok_and(|age| age >= Duration::from_secs(3600))
+                }) {
+                    let _ = f.set_modified(SystemTime::now());
+                }
+                Ok(Some(asset))
+            }
             Err(Error::Cancelled) => Err(Error::Cancelled),
             Err(_) => {
                 self.remove_if(&fingerprint);

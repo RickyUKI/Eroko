@@ -55,14 +55,16 @@
   function cardItem(link, base, requestedKind) {
     let url;
     try { url = new URL(link.getAttribute('href'), base); } catch (_) { return null; }
-    if (url.origin !== SITE || url.username || url.password) return null;
+    if (url.hostname !== 'realm.risuai.net') return null;
     const match = /^\/character\/([A-Fa-f0-9-]{16,100})\/?$/.exec(url.pathname);
     if (!match) return null;
-    // New cards use an empty overlay link. Older pages wrap the title
-    // inside the link. Never borrow a sibling card's metadata from the grid.
-    const card = link.querySelector('h2') ? link : link.parentElement;
-    if (!card || (card !== link && (card.querySelectorAll('a[href^="/character/"]').length !== 1 ||
-        card.querySelectorAll('h2').length !== 1))) return null;
+    // 新版把整卡链接放在标题和封面旁边。只接受一条链接对应一个标题的父节点。
+    let card = link;
+    if (!link.querySelector('h2')) {
+      card = link.parentElement;
+      if (!card || card.querySelectorAll('a[href^="/character/"]').length !== 1 ||
+          card.querySelectorAll('h2').length !== 1) return null;
+    }
     const title = Park.html.text(card.querySelector('h2'));
     if (!title) return null;
     const tags = tagsOf(card);
@@ -70,8 +72,6 @@
     const isNsfw = explicit(body) || tags.includes('nsfw');
     const kind = requestedKind === 'lorebook' ||
       (requestedKind === 'all' && tags.includes('lorebooks')) ? 'lorebook' : 'character';
-    const byline = [...card.querySelectorAll('span')].map((node) => Park.html.text(node))
-      .find((value) => /^By\s+\S/i.test(value));
     const author = [...card.querySelectorAll('a[href]')]
       .map((link) => {
         try {
@@ -79,12 +79,12 @@
           return linkUrl.pathname.startsWith('/creator/') ? Park.html.text(link) : '';
         } catch (_) { return ''; }
       })
-      .find((value) => value) || byline || '';
+      .find((value) => value) || '';
     return {
       id: kind + ':' + match[1].toLowerCase(),
       title,
       url: url.href,
-      subtitle: body.slice(0, 512),
+      subtitle: body.slice(0, 512).replace(/[\uD800-\uDBFF]$/, ''),
       cover: safeImage(imageValue(card.querySelector('img')), base),
       authors: author.replace(/^By\s+/i, '').trim() ? [author.replace(/^By\s+/i, '').trim()] : [],
       tags,
@@ -98,7 +98,7 @@
     const response = await source.http.get(url);
     source.http.ensureOk(response);
     if (response.body.length > 6 * 1024 * 1024) throw Park.error('PARSE', '站点返回了无效结果');
-    return {doc: Park.html.parse(response.body)};
+    return {doc: Park.html.parse(response.body), body: response.body};
   }
 
   function searchUrl(keyword, kind, includeNsfw) {
@@ -116,7 +116,7 @@
       throw Park.error('UNSUPPORTED', '该站点只公开第一页搜索结果');
     }
     const url = searchUrl(keyword, kind, includeNsfw);
-    const {doc} = await html(source, url.href);
+    const {doc, body} = await html(source, url.href);
     const items = [];
     const seen = new Set();
     for (const card of doc.querySelectorAll('a[href^="/character/"]')) {
@@ -125,11 +125,10 @@
       seen.add(item.id);
       items.push(item);
     }
-    if (!items.length) {
-      const grid = doc.querySelector('div.grid.grid-cols-1');
-      const emptySearch = (keyword || kind === 'lorebook') && grid?.childElementCount === 0 &&
-        /RisuRealm/i.test(Park.html.text(doc.querySelector('h1')));
-      if (!emptySearch) throw Park.error('PARSE', '站点返回了无效结果');
+    // 空搜索页也包含完整的站点脚本。只有服务端明确返回空卡片列表才算无匹配。
+    if (!items.length && !(keyword && !doc.querySelector('a[href^="/character/"]') &&
+        /\bdata:\s*\{\s*cards:\s*\[\s*\],\s*page:\s*1\s*,/.test(body))) {
+      throw Park.error('PARSE', '站点返回了无效结果');
     }
     return {items, page: 1, hasNext: false};
   }
@@ -220,7 +219,7 @@
     },
     key: 'risu_realm',
     name: 'RisuRealm',
-    version: '0.0.6',
+    version: '0.0.8',
     minAppVersion: '0.14.0',
     type: 'tavern',
     category: 'tavern',

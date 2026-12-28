@@ -8,7 +8,7 @@ Park.register({
     ru: {"上月": "Прошлый месяц", "官方卖家榜": "Официальный рейтинг продавцов"},
     ar: {"上月": "الشهر الماضي", "官方卖家榜": "ترتيب البائعين الرسمي"},
   },
-  key: 'catalog-fc2', name: 'FC2', version: '0.0.13', minAppVersion: '0.11.0',
+  key: 'catalog-fc2', name: 'FC2', version: '0.0.15', minAppVersion: '0.11.0',
   type: 'video', category: 'jav', metadataOnly: true,
   description: '排行榜与作品资料', homepage: 'https://adult.contents.fc2.com/',
   domains: ['fc2.com'],
@@ -43,33 +43,39 @@ Park.register({
     {value:'realtime',label:'实时'},{value:'daily',label:'日榜'},{value:'weekly',label:'周榜'},
     {value:'monthly',label:'月榜'},{value:'yearly',label:'年榜'},
   ]}]}],
-  searchFilters: [{key:'type',label:'类型',default:'',dynamic:true}],
-  async filterOptions(req) {
-    if (req.filter!=='type') throw Park.error('CONFIG','筛选参数无效');
-    const doc=Park.html.parse(await this.http.text(this.homepage+'ranking/article/weekly'));
-    const values=[...doc.querySelectorAll('form[action="/search/"] select[name="type"] option[value]')]
-      .map(e=>({value:e.getAttribute('value'),label:Park.html.text(e)}));
-    if (!values.length) throw Park.error('PARSE','动态筛选选项无效');
-    return values;
-  },
   async feed(_,req) {
     const page=await this.ranking('sales',req);
     return {...page,items:page.items.map(item=>({...item,workCode:item.keyword}))};
   },
   async contentPage(url) {
-    const response=await this.http.get(url);
-    const target=Park.url.parse(response.url,this.homepage,this.domains);
-    const isLogin = target?.hostname === 'fc2.com' && /\/login\.php$/.test(target.pathname) ||
-      target?.hostname === 'adult.contents.fc2.com' && /^\/lk\/services\/id\/login\/?$/.test(target.pathname);
-    if (isLogin) throw Park.error('LOGIN_REQUIRED', '请先登录');
-    // 匿名状态不等于没有搜索权限，错误页也不能据此推断必须登录。
-    this.http.ensureOk(response);
-    return response;
+    // 搜索、详情和评论可能先跳到账号入口。直接识别跳转，避免打开后续登录流程。
+    let current=url;
+    for (let hop=0;hop<=5;hop++) {
+      const response=await this.http.get(current,{mode:'native',followRedirects:false});
+      if (![301,302,303,307,308].includes(response.status)) {
+        const target = Park.url.parse(response.url || current, this.homepage, this.domains);
+        if (target?.hostname === 'fc2.com' && /\/login\.php$/.test(target.pathname) ||
+            target?.hostname === 'adult.contents.fc2.com' && /^\/lk\/services\/id\/login\/?$/.test(target.pathname)) {
+          throw Park.error('LOGIN_REQUIRED','请先登录');
+        }
+        this.http.ensureOk(response);
+        return response;
+      }
+      const location=response.headers?.location || response.headers?.Location;
+      const target=location && Park.url.parse(location,current,this.domains);
+      if (!target || target.protocol!=='https:') throw Park.error('BLOCKED','访问受限');
+      if (target.origin+target.pathname===this.account.loginUrl ||
+          (target.hostname==='fc2.com' && /\/login\.php$/.test(target.pathname))) {
+        throw Park.error('LOGIN_REQUIRED','请先登录');
+      }
+      if (target.origin!==new URL(this.homepage).origin) throw Park.error('BLOCKED','访问受限');
+      current=target.href;
+    }
+    throw Park.error('NETWORK','加载失败');
   },
   async search(req) {
     const page=Math.max(1,Number(req.page)||1),url=new URL('search/',this.homepage);
     url.searchParams.set('q',String(req.keyword||'').trim());url.searchParams.set('page',page);
-    if (req.filters?.type) url.searchParams.set('type',req.filters.type);
     const response=await this.contentPage(url.href),doc=Park.html.parse(response.body),seen=new Set();
     const items=[...doc.querySelectorAll('a[href*="/article/"],a[href*="/article_search.php?id="]')].map(a=>{
       const link=Park.url.parse(a.getAttribute('href'),this.homepage,this.domains);
@@ -106,7 +112,7 @@ Park.register({
     if (!/^\d{2,9}$/.test(id)) throw Park.error('NOT_FOUND', '作品编号无效');
     // The public server currently repeats its first page even when page=2 is requested.
     if (Number(req.page) > 1) return {items: [], hasNext: false};
-    const url = this.homepage + 'article/' + id + '/review', doc = Park.html.parse(await this.http.text(url));
+    const url = this.homepage + 'article/' + id + '/review', doc = Park.html.parse((await this.contentPage(url)).body);
     if (!doc.querySelector('.items_comment_reviewComp')) throw Park.error('PARSE', '评论数据无效');
     const items = [...doc.querySelectorAll('.userIdreview')].map(author => {
       const row = author.closest('ul'), reviewer = row?.querySelector('[data-reviewer-id]')?.getAttribute('data-reviewer-id');

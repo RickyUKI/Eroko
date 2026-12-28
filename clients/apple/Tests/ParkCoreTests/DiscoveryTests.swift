@@ -656,3 +656,68 @@ final class ChartPreviewTests: XCTestCase {
     XCTAssertThrowsError(try reference(["images": Array(repeating: address, count: 101)]))
   }
 }
+
+extension DiscoveryTests {
+  func testDiscoveryPreferenceHonorsFeedDefaultsAndDoesNotEnterDirectory() throws {
+    let catalog = try SiteBrowseOptions(manifest: """
+      {"key":"example","feeds":[
+        {"key":"ranking"},
+        {"key":"uploads","directory":{"mode":"page","option":"category"},
+         "options":[{"key":"category","dynamic":true}]},
+        {"key":"recent","options":[{"key":"sort","default":"score","values":[{"value":"latest","label":"New"}]}]}
+      ]}
+      """, locale: "en")
+    XCTAssertNil(catalog.discoverySelection(defaultKey: "ranking", preferLatest: false))
+    XCTAssertNil(catalog.tabSelection(key: "recent", preferLatest: false))
+    XCTAssertEqual(catalog.discoverySelection(defaultKey: "ranking", preferLatest: true)?.key, "recent")
+    XCTAssertEqual(catalog.tabSelection(key: "recent")?.values["sort"], .text("latest"))
+    let myfans = try SiteBrowseOptions(manifest: """
+      {"key":"myfans","feeds":[
+        {"key":"ranking","directory":{"mode":"shortcut","option":"category"},
+         "options":[{"key":"category","dynamic":true,"default":"all"}]},
+        {"key":"recommend"}
+      ]}
+      """, locale: "en")
+    XCTAssertNil(myfans.discoverySelection(defaultKey: "ranking"))
+    XCTAssertEqual(myfans.feeds.first?.directoryOption?.key, "category")
+  }
+
+  @MainActor
+  func testDirectoryKeepsParentsAndOverridesOnlyPinnedPresetFields() async throws {
+    let catalog = try SiteBrowseOptions(manifest: """
+      {"feeds":[{"key":"categories","directory":{"mode":"page","option":"category"},
+        "options":[{"key":"group","default":"A","dynamic":true},
+                   {"key":"range","default":"0","dynamic":true,"dependsOn":["group"]},
+                   {"key":"category","type":"multi","dynamic":true,"dependsOn":["range"]},
+                   {"key":"sort","default":"name","values":[{"value":"date","label":"Date"}]}]}]}
+      """, locale: "en")
+    let feed = try XCTUnwrap(catalog.feeds.first)
+    XCTAssertEqual(feed.directoryKeys, ["group", "range", "category"])
+    let selected: [String:PluginOptionValue] = [
+      "group": .text("B"), "range": .number(5), "category": .list([.number(123), .text("art")])
+    ]
+    let preset = SiteFilterPreset(filters: ["group": .text("old"), "range": .text("3"),
+      "category": .list([.number(1)]), "sort": .text("date")], common: [:], dates: nil)
+    let restored = try await preset.restored(source: "example", feed: feed.key, keyword: "",
+      definitions: feed.options ?? [], directoryValues: selected) { _ in
+        XCTFail("The selected categories are already loaded and validated")
+        return []
+      }
+    XCTAssertEqual(restored, selected.merging(["sort": .text("date")]) { _, value in value })
+    var reset = restored
+    SiteBrowseOptions.reset(["group"], in: feed.options ?? [], values: &reset)
+    XCTAssertEqual(reset, ["group": .text("A"), "range": .text("0"), "sort": .text("date")])
+  }
+
+  func testPreviewPartitionDependsOnlyOnContextAndVisibilityRules() throws {
+    let original = try ProgressSession.previewDigest(context: "one", settings: ["blockedTags": ["tag"]])
+    XCTAssertEqual(original, try ProgressSession.previewDigest(context: "one", settings: [
+      "ignored": "preference", "blockedTags": ["tag"]
+    ]))
+    XCTAssertNotEqual(original, try ProgressSession.previewDigest(context: "two", settings: ["blockedTags": ["tag"]]))
+    XCTAssertNotEqual(original, try ProgressSession.previewDigest(context: "one", settings: [:]))
+    XCTAssertNotEqual(original, try ProgressSession.previewDigest(context: "one", settings: [
+      "blockedTags": ["tag"], "blockedWorks": ["example": "work"]
+    ]))
+  }
+}

@@ -125,7 +125,7 @@
     if (typeof d.host === 'string' && d.host.length <= 253 && /^[a-z0-9.-]+$/i.test(d.host)) safe.host = d.host;
     if (['native', 'browser'].includes(d.transport)) safe.transport = d.transport;
     if (['TLS_CERTIFICATE', 'TLS_HANDSHAKE', 'TLS_HANDSHAKE_TERMINATED', 'DNS', 'CONNECTION', 'CONNECT_TIMEOUT',
-      'RECEIVE_TIMEOUT', 'SEND_TIMEOUT', 'RESPONSE_STREAM', 'NETWORK', 'FIREWALL_BLOCKED'].includes(d.reason)) safe.reason = d.reason;
+      'RECEIVE_TIMEOUT', 'SEND_TIMEOUT', 'RESPONSE_STREAM', 'NETWORK', 'PRIVATE_ADDRESS', 'PROXY', 'FIREWALL_BLOCKED'].includes(d.reason)) safe.reason = d.reason;
     return safe;
   }
 

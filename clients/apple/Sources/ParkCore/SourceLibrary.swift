@@ -8,6 +8,33 @@ public struct PlaybackPageError: Error {
 
 /// 同一应用的窗口共用站点服务。资源文件与脚本均来自当前安装包。
 public final class SourceLibrary: BundledScripts, @unchecked Sendable {
+  // Only bounded cover data and discovery metadata survive OS cache eviction.
+  // Resolve once so the service and storage settings always use the same root.
+  public static let persistentCache: URL? = {
+    let manager = FileManager.default
+    do {
+      var root = try manager.url(for: .applicationSupportDirectory, in: .userDomainMask,
+                                 appropriateFor: nil, create: true)
+      #if os(macOS)
+      guard let id = Bundle.main.bundleIdentifier, !id.isEmpty else { return nil }
+      root.appendPathComponent(id, isDirectory: true)
+      #endif
+      root.appendPathComponent("SiteCache", isDirectory: true)
+      try manager.createDirectory(at: root, withIntermediateDirectories: true)
+      var values = URLResourceValues()
+      values.isExcludedFromBackup = true
+      try root.setResourceValues(values)
+      let old = try manager.url(for: .cachesDirectory, in: .userDomainMask,
+                                appropriateFor: nil, create: true).appendingPathComponent("park_cache")
+      let target = root.appendingPathComponent("park_cache")
+      if manager.fileExists(atPath: old.path) && !manager.fileExists(atPath: target.path) {
+        guard try old.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink != true else { return nil }
+        try manager.moveItem(at: old, to: target)
+      }
+      return root
+    } catch { return nil }
+  }()
+
   let resources: URL
   private let cache: URL
   private let lock = NSLock()
@@ -20,6 +47,8 @@ public final class SourceLibrary: BundledScripts, @unchecked Sendable {
   }
 
   public init(resources: URL, cache: URL) {
+    // Device-local network preferences are not imported with a site or library backup.
+    _ = configureSiteDoh(endpoint: UserDefaults.standard.string(forKey: "siteDoh") ?? "")
     self.resources = resources
     self.cache = cache
   }
@@ -143,11 +172,13 @@ public struct InstalledSite: Identifiable, Sendable, Codable, Equatable {
       && (category == domain || rankingCategories.contains(domain))
   }
   let reverseOnly: Bool?
+  public let searchLanguage: String
   public var id: String { key }
 
   fileprivate init(_ site: [String: Any]) throws {
     guard let id = site["key"] as? String, !id.isEmpty else { throw SiteReadError.malformed }
     key = id
+    searchLanguage = site["language"] as? String ?? ""
     name = site["name"] as? String
     category = site["category"] as? String
     mediaType = site["type"] as? String
@@ -222,6 +253,13 @@ extension ProgressSession {
     return try await run { store, _ in
       guard let bytes = try store.installedDictionary(source: source, locale: locale) else { return nil }
       return try SearchDictionary(bytes: bytes, source: source, locale: locale)
+    }
+  }
+
+  func searchTerms(_ text: String, language: String, library: SourceLibrary) async throws -> [String] {
+    let root = directory
+    return try await run { _, request in
+      try library.service(directory: root, request: request).searchTerms(text: text, language: language, request: request)
     }
   }
 

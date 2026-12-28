@@ -30,6 +30,10 @@ pub enum Error {
     #[error("LIMIT")]
     Limit,
     #[error("BLOCKED")]
+    AddressRejected,
+    #[error("NETWORK")]
+    Proxy,
+    #[error("BLOCKED")]
     Blocked,
     #[error("STORAGE")]
     Storage,
@@ -318,6 +322,8 @@ impl SourceRuntime {
                         let reason = match error {
                             Error::Connection => Some("CONNECTION"),
                             Error::Dns => Some("DNS"),
+                            Error::AddressRejected => Some("PRIVATE_ADDRESS"),
+                            Error::Proxy => Some("PROXY"),
                             Error::ReceiveTimeout => Some("RECEIVE_TIMEOUT"),
                             _ => None,
                         };
@@ -457,6 +463,47 @@ impl SourceRuntime {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn site_network_failures_keep_their_non_secret_reason() {
+        struct Offline(Error);
+        impl Capabilities for Offline {
+            fn call(&self, _: &str, op: &str, _: Value, _: &Invocation) -> Result<Value, Error> {
+                if op == "persist" {
+                    Ok(Value::Null)
+                } else {
+                    Err(self.0)
+                }
+            }
+        }
+        let script = r#"Park.register({
+            key: 't', name: 't', version: '0.0.1', homepage: 'https://test.example/', domains: ['test.example'],
+            feeds: [{key: 'latest', label: 'Latest'}],
+            async feed() { await this.http.get('https://test.example/'); }
+        });"#;
+        let polyfills = crate::test_polyfills();
+        let invocation = || Invocation::new(Duration::from_secs(10));
+        for (error, code, reason) in [
+            (Error::Proxy, "NETWORK", "PROXY"),
+            (Error::AddressRejected, "BLOCKED", "PRIVATE_ADDRESS"),
+        ] {
+            let mut runtime = SourceRuntime::open(
+                "t",
+                script,
+                &polyfills,
+                &json!({"data":{},"settings":{}}),
+                Rc::new(Offline(error)),
+                invocation(),
+                false,
+            )
+            .unwrap();
+            let result = runtime
+                .invoke("feed", &[json!("latest"), json!({})], invocation())
+                .unwrap();
+            assert_eq!(result["error"]["code"], code);
+            assert_eq!(result["error"]["diagnostics"]["reason"], reason);
+        }
+    }
 
     #[test]
     fn parses_dense_html_without_oom() {

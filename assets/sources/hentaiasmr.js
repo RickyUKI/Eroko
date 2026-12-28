@@ -29,14 +29,15 @@
       ru: {'中文配音与汉化同人音声，支持多轨字幕': 'Китайские и переведённые додзин-аудио с субтитрами для дорожек', '乙女向': 'Отомэ', '时长最长': 'Самые длинные', '浏览': 'Обзор', '播放量': 'Просмотры', '随机': 'Случайно'},
       ar: {'中文配音与汉化同人音声，支持多轨字幕': 'أعمال صوتية صينية ومترجمة مع ترجمة للمقاطع المتعددة', '乙女向': 'أوتومي', '时长最长': 'الأطول', '浏览': 'تصفح', '播放量': 'المشاهدات', '随机': 'عشوائي'},
     },
-    key: 'hentaiasmr', name: 'Hentai ASMR', version: '0.0.6', minAppVersion: '0.13.6',
+    key: 'hentaiasmr', name: 'Hentai ASMR', version: '0.0.7', minAppVersion: '0.13.6',
     type: 'voice', category: 'asmr', color: '#765A80',
     description: '中文配音与汉化同人音声，支持多轨字幕',
     homepage: BASE, domains: ['hentaiasmr.moe'], network: {mode: 'auto', vpnHint: true},
     media: {mode: 'native', scope: 'session', origin: BASE},
     imageNetwork: {mode: 'browser', origin: BASE, domains: ['hentaiasmr.moe']},
     imageHeaders: {Referer: BASE + '/'},
-    defaultFeed: 'browse', feeds: [{key: 'browse', label: '浏览', options}],
+    defaultFeed: 'browse', feeds: [{key: 'browse', label: '浏览', directory: {option: 'category', mode: 'shortcut'},
+      options: options.map(option => option.key === 'sort' ? {...option, default: 'popular'} : option)}],
     searchFilters: options.map(option => option.key === 'category' ? {...option, default: 'all'} : option),
     linkPatterns: ['hentaiasmr\\.moe/([^/?#]{1,600})\\.html'],
     idPattern: '^[Rr][Jj][0-9]{5,12}$', idExample: 'RJ01319555',
@@ -86,7 +87,8 @@
       const page = Math.max(1, Math.floor(Number(request.page) || 1));
       const selected = request.filters || request.options || {};
       const category = String(selected.category || 'all');
-      const sort = String(selected.sort || 'latest');
+      // 最新列表可能包含尚未发布音轨的占位作品。搜索和手动排序保持原行为。
+      const sort = String(selected.sort || (keyword ? 'latest' : 'popular'));
       const tag = String(selected.tag || '').trim();
       if (!Object.prototype.hasOwnProperty.call(CATEGORIES, category) ||
           !['latest', 'popular', 'most-viewed', 'longest', 'random'].includes(sort) ||

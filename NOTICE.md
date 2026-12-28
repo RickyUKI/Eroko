@@ -2,12 +2,13 @@
 
 **Eroko 基于 [twobirdsfly/Hentai-Park](https://github.com/twobirdsfly/Hentai-Park) 重构。** 原项目版权归 HentaiPark 贡献者及相应权利人所有。Eroko 为独立维护的衍生项目。原有版权、许可与免责声明均予以保留。
 
-- 修改者为 [RickyUKI](https://github.com/RickyUKI) 和 Eroko 贡献者，修改日期为 2026 年 12 月 16 日至 25 日。
+- 修改者为 [RickyUKI](https://github.com/RickyUKI) 和 Eroko 贡献者，修改日期为 2026 年 12 月 16 日至 29 日。
 - 基于标识为 0.17.2（构建 93）的本地源码快照。该快照含有本地修改，与上游同名标签存在差异。保留[原始项目说明](README.upstream.md)、[核心文件摘要](tools/eroko-upstream.json)和[第三方许可声明](docs/licenses/README.md)。
 - 本项目整体根据 [GNU Affero General Public License 第 3 版](LICENSE)（SPDX 标识 `AGPL-3.0-only`）发布。可依照该许可证使用、研究、修改及再分发。在适用法律允许的范围内，本软件不提供任何担保。具体权利、义务和责任限制以许可证原文为准。
 
 ## 本次修改
 
+- 2026 年 12 月 29 日发布 Eroko 0.10.8（构建 105），选择性合入 [Hentai-Park v0.18.6](https://github.com/twobirdsfly/Hentai-Park/tree/e9df6b43783740a534580d86b00b71020ef22a54) 中的站点、检索、缓存、媒体下载和备份改动，适配 Eroko 的 Apple 客户端。具体范围见[版本说明](docs/EROKO.md#0108--构建-105)。
 - 2026 年 12 月 25 日发布 Eroko 0.10.7（构建 104），将[站点发布和选择性合并工具](docs/UPSTREAM.md)迁回主仓库。站点、反搜和资料各用独立分支分发，保留 0.10.6 的内置插件版本。
 - 2026 年 12 月 25 日将 iOS 全屏播放器左上角的收起图标改为与竖屏返回按钮一致的系统箭头，保留原有按钮位置和退出全屏操作。
 - 2026 年 12 月 25 日调整 iOS 原生播放器的全屏转场，让视频画面与控制条随系统旋转和缩放，保留手动旋转和收起操作。

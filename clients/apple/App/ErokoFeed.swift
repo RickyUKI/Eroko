@@ -96,6 +96,9 @@ import ParkCore
   var startingLink: URL? = nil
   var referenceDomain: String? = nil
   var startInSearch = false
+  var categorySelection: SiteCategorySelection? = nil
+  @AppStorage("eroko.discovery.preferLatest") private var preferLatest = true
+  @State private var directoryPage: SiteBrowseOptions.Feed?
   let close: () -> Void
   @State private var model = SiteFeedModel()
   @State private var filterSearch = false
@@ -130,11 +133,16 @@ import ParkCore
   @State private var filterPrompt = SitePrompt()
 
   private var showsResults: Bool {
-    selected == nil && randomTarget == nil && !showShorts && albumScope == nil &&
+    directoryPage == nil && selected == nil && randomTarget == nil && !showShorts && albumScope == nil &&
       !showFilters && settingsPanel == nil && !settingsChanged
   }
 
-  private var feed: String? { chosenFeed ?? site.entryFeed?.key }
+  private var feed: String? { categorySelection?.feed ?? chosenFeed ?? site.entryFeed?.key }
+  private var pinnedValues: [String: PluginOptionValue] { searching ? [:] : categorySelection?.values ?? [:] }
+  private var directoryChannel: SiteBrowseOptions.Feed? {
+    guard !searching, categorySelection == nil, referenceDomain == nil else { return nil }
+    return catalog?.feeds.first { $0.key == feed && $0.directoryOption != nil }
+  }
   private var searchOnly: Bool {
     startInSearch || (savingMode.searchOnlySources && startingLink == nil && referenceDomain == nil)
   }
@@ -158,10 +166,11 @@ import ParkCore
   private var activePreference: DiscoveryFeedSelection? {
     guard !searching, referenceDomain == nil, let feed else { return nil }
     if preferredFeed?.key == feed { return preferredFeed }
-    return catalog?.tabSelection(key: feed)
+    return catalog?.tabSelection(key: feed, preferLatest: preferLatest)
   }
   private var initialValues: [String: PluginOptionValue] {
     SiteBrowseOptions.defaults(definitions, feed: searching ? nil : feed, preferred: activePreference)
+      .merging(pinnedValues) { _, selected in selected }
   }
 
   @State private var topWorkID: String?
@@ -200,7 +209,7 @@ import ParkCore
   /// Reflect the current filter (including a restored preset) in those labels.
   private func sortLabel(_ channel: SiteBrowseOptions.Feed) -> String? {
     guard let catalog, let order = channel.options?.first(where: { $0.key == "sort" }) else { return nil }
-    let selection = preferredFeed?.key == channel.key ? preferredFeed : catalog.tabSelection(key: channel.key)
+    let selection = preferredFeed?.key == channel.key ? preferredFeed : catalog.tabSelection(key: channel.key, preferLatest: preferLatest)
     let preferred = selection?.values["sort"]
     let value = filters["feed:" + channel.key]?["sort"] ?? preferred ?? order.defaultValue
     guard let choice = order.values?.first(where: { $0.value == value }) else { return nil }
@@ -222,12 +231,17 @@ import ParkCore
   }
 
   @ViewBuilder private var channels: some View {
-    if !searching, let catalog, catalog.feeds.count > 1 {
+    if !searching, categorySelection == nil, let catalog, catalog.feeds.count > 1 {
       ScrollViewReader { reader in
         ScrollView(.horizontal, showsIndicators: false) {
           HStack(spacing: 20) {
             ForEach(catalog.feeds) { channel in
               DiscoveryTab(title: channelName(channel, in: catalog), selected: channel.key == feed) {
+                if referenceDomain == nil, channel.directory?.mode == "page", channel.directoryOption != nil {
+                  searchingText = false
+                  directoryPage = channel
+                  return
+                }
                 guard feed != channel.key else { return }
                 chosenFeed = channel.key
                 searchingText = false
@@ -285,7 +299,9 @@ import ParkCore
         ParkSiteAvatar(key: site.key, name: site.name ?? site.key, brandColor: site.brandColor, size: 38)
         VStack(alignment: .leading, spacing: 3) {
           Text(site.name ?? site.key).font(.title3.bold()).lineLimit(2).minimumScaleFactor(0.85)
-          if let category, !textSize.isAccessibilityCategory {
+          if let selected = categorySelection {
+            Text(selected.title).font(.caption.weight(.medium)).foregroundStyle(.secondary).lineLimit(2)
+          } else if let category, !textSize.isAccessibilityCategory {
             Label(tr(category.label), systemImage: category.symbol)
               .font(.caption.weight(.medium)).foregroundStyle(.secondary).lineLimit(1)
           }
@@ -317,6 +333,13 @@ import ParkCore
 
   @ViewBuilder private var controlsBar: some View {
     HStack(spacing: 8) {
+      if let channel = directoryChannel {
+        Button {
+          searchingText = false
+          directoryPage = channel
+        } label: { tool(tr("分类目录"), symbol: "square.grid.2x2") }
+          .accessibilityIdentifier("site-category-directory")
+      }
       if searching && !searchOnly && startingLink == nil && feed != nil {
         Button { input = ""; submit() } label: {
           tool(tr("清空"), symbol: "xmark.circle.fill")
@@ -376,7 +399,7 @@ import ParkCore
 
   private var resultControls: some View {
     VStack(alignment: .leading, spacing: 10) {
-      if (site.search == true || referenceDomain != nil && site.metadataSearch) && startingLink == nil {
+      if categorySelection == nil, (site.search == true || referenceDomain != nil && site.metadataSearch) && startingLink == nil {
         HStack(spacing: 10) {
           ParkSearchField(title: tr("搜索"), text: $input, clearTitle: tr("清空"), submit: submit)
             .focused($searchingText).accessibilityIdentifier("site-keyword")
@@ -500,16 +523,35 @@ import ParkCore
   private func closeDetail() {
     selected = nil
     randomTarget = nil
+    directoryPage = nil
+  }
+
+  private func directory(_ channel: SiteBrowseOptions.Feed, catalog: SiteBrowseOptions,
+                         option: PluginOption) -> some View {
+    let target = "feed:" + channel.key
+    let current = filters[target]
+    let seed = current.map {
+      SiteFilterPreset(filters: $0, common: (try? SiteCommonRule.validated(limits[target] ?? [:],
+                      rules: channel.commonFilters ?? [:])) ?? [:], dates: dateRanges[target])
+    }
+    return SiteCategoryDirectory(session: session, library: library, site: site, locale: locale,
+                                 incognito: incognito, tr: tr, catalog: catalog,
+                                 channel: channel, option: option,
+                                 seed: seed, remembered: remembered.contains(target),
+                                 values: current ?? SiteBrowseOptions.defaults(channel.options ?? []),
+                                 close: closeDetail)
   }
 
   var body: some View {
-    ParkPush(isPresented: selected != nil || randomTarget != nil, back: closeDetail) {
+    ParkPush(isPresented: directoryPage != nil || selected != nil || randomTarget != nil, back: closeDetail) {
       VStack(alignment: .leading, spacing: 0) {
         headerBar
         resultsList
       }.nextCanvas()
     } destination: {
-      if let target = selected?.id ?? randomTarget {
+      if let channel = directoryPage, let catalog, let option = channel.directoryOption {
+        directory(channel, catalog: catalog, option: option)
+      } else if let target = selected?.id ?? randomTarget {
         if referenceDomain != nil {
           ReferenceDetailPage(session: session, library: library, site: site, id: target, locale: locale,
                               incognito: incognito, domain: referenceDomain, tr: tr, back: closeDetail).id(target)
@@ -536,8 +578,8 @@ import ParkCore
           catalog = options
           // A tag opens search first. Clearing it should return to the same
           // feed as opening the site directly, without changing search filters.
-          if startingLink == nil, !searchOnly, referenceDomain == nil, chosenFeed == nil, let entry = site.entryFeed {
-            preferredFeed = options.discoverySelection(defaultKey: entry.key)
+          if categorySelection == nil, startingLink == nil, !searchOnly, referenceDomain == nil, chosenFeed == nil, let entry = site.entryFeed {
+            preferredFeed = options.discoverySelection(defaultKey: entry.key, preferLatest: preferLatest)
             chosenFeed = preferredFeed?.key
           }
           if let startingTag {
@@ -559,12 +601,16 @@ import ParkCore
         let requestedScope = scope
         if startingLink == nil, filters[requestedScope] == nil, searching || feed != nil {
           let savedFeed = searching ? nil : feed
-          let preset = incognito ? nil : try await session.filterPreset(source: site.key, feed: savedFeed)
+          let preset: SiteFilterPreset?
+          let inherited = categorySelection?.seed
+          if let inherited { preset = inherited }
+          else { preset = incognito ? nil : try await session.filterPreset(source: site.key, feed: savedFeed) }
           try Task.checkCancellation()
           guard model.ticket == attempt, scope == requestedScope else { return }
           if let preset {
             requestValues = try await preset.restored(source: site.key, feed: savedFeed, keyword: requestKeyword,
-                                                      definitions: definitions, preferred: activePreference) { query in
+                                                      definitions: definitions, preferred: activePreference,
+                                                      directoryValues: pinnedValues) { query in
               try await prompt.perform(userRetry: userRetry) { ticket in
                 try await session.filterChoices(library, query: query, confirmation: ticket)
               }
@@ -573,7 +619,7 @@ import ParkCore
             guard model.ticket == attempt, scope == requestedScope else { return }
             limits[requestedScope] = preset.boundaries(commonRules)
             dateRanges[requestedScope] = preset.dates
-            remembered.insert(requestedScope)
+            if inherited == nil || categorySelection?.remembered == true { remembered.insert(requestedScope) }
           } else {
             requestValues = initialValues
           }
@@ -614,7 +660,8 @@ import ParkCore
       if let catalog {
         let target = scope
         let targetFeed = searching ? nil : feed
-        PluginFilterForm(localize: catalog.localized, definitions: definitions,
+        let editable = definitions.filter { pinnedValues[$0.key] == nil }
+        PluginFilterForm(localize: catalog.localized, definitions: editable,
                          values: filters[scope] ?? initialValues, tr: tr, resetValues: initialValues,
                          query: { option, values in
                            SiteFilterQuery(source: site.key, feed: !searching ? feed : nil,
@@ -628,7 +675,7 @@ import ParkCore
                          remember: incognito ? nil : remembered.contains(target)) { values, boundaries, dates, remember in
           guard target == scope else { throw CancellationError() }
           if let remember, !incognito {
-            let safe = Set(definitions.filter { $0.secret != true && $0.type != "password" }.map(\.key))
+            let safe = Set(editable.filter { $0.secret != true && $0.type != "password" }.map(\.key))
             let selected = values.filter { safe.contains($0.key) }
             let common = try SiteCommonRule.validated(boundaries, rules: commonRules)
             // A deliberately selected plugin default (e.g. score) can differ
@@ -708,3 +755,258 @@ import ParkCore
   }
 }
 
+
+/// Routing through a separate page keeps the original window, cursor, search and
+/// scroll position intact during both the category drill-down and a work search.
+struct SiteCategorySelection {
+  let feed: String
+  let title: String
+  let values: [String: PluginOptionValue]
+  let seed: SiteFilterPreset?
+  let remembered: Bool
+}
+
+@MainActor private struct SiteCategoryDirectory: View {
+  let session: ProgressSession
+  let library: SourceLibrary
+  let site: InstalledSite
+  let locale: String
+  let incognito: Bool
+  let tr: (String) -> String
+  let catalog: SiteBrowseOptions
+  let channel: SiteBrowseOptions.Feed
+  let option: PluginOption
+  let seed: SiteFilterPreset?
+  let remembered: Bool
+  @State var values: [String: PluginOptionValue]
+  let close: () -> Void
+
+  @State private var term = ""
+  @State private var target: SiteCategorySelection?
+  @State private var workSearch = false
+  @State private var choices: [String: [PluginOption.Choice]] = [:]
+  @State private var cache: [SiteFilterQuery: (expires: Date, rows: [PluginOption.Choice])] = [:]
+  @State private var prompt = SitePrompt()
+  @State private var attempt = 0
+  @State private var completed: Int?
+  @State private var problem: String?
+  @FocusState private var typing: Bool
+
+  private var parents: [PluginOption] {
+    let keys = channel.directoryKeys
+    return (channel.options ?? []).filter { keys.contains($0.key) && $0.key != option.key }
+  }
+
+  private var selected: [PluginOptionValue] {
+    if case let .list(items) = values[option.key] { return items }
+    return []
+  }
+
+  private func label(_ field: PluginOption, _ row: PluginOption.Choice) -> String {
+    field.dynamic == true ? row.label : catalog.localized(row.label)
+  }
+
+  private var visible: [PluginOption.Choice] {
+    let rows = choices[option.key] ?? []
+    let query = term.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !query.isEmpty else { return rows }
+    return rows.filter { label(option, $0).localizedStandardContains(query) || $0.label.localizedStandardContains(query) }
+  }
+
+  private func changeParent(_ field: PluginOption, to value: PluginOptionValue) {
+    guard values[field.key] != value else { return }
+    SiteBrowseOptions.reset([field.key], in: channel.options ?? [], values: &values)
+    values[field.key] = value
+    term = ""
+    attempt &+= 1
+  }
+
+  private func showResults(_ title: String) {
+    typing = false
+    let keys = channel.directoryKeys
+    let pinned = values.filter { keys.contains($0.key) }
+    target = SiteCategorySelection(feed: channel.key, title: title, values: pinned, seed: seed, remembered: remembered)
+  }
+
+  private func pick(_ row: PluginOption.Choice) {
+    if option.type == "multi" {
+      let members = selected
+      values[option.key] = .list(members.contains(row.value) ? members.filter { $0 != row.value } : members + [row.value])
+    } else {
+      values[option.key] = row.value
+      showResults(label(option, row))
+    }
+  }
+
+  private var header: some View {
+    HStack(spacing: 10) {
+      ParkBack(tr("返回"), action: close)
+      VStack(alignment: .leading, spacing: 2) {
+        Text(tr("分类目录")).font(.title3.bold())
+        Text((site.name ?? site.key) + " · " + catalog.localized(channel.label ?? channel.key))
+          .font(.caption).lineLimit(1).foregroundStyle(.secondary)
+      }
+      Spacer()
+      if site.search == true {
+        Button { typing = false; workSearch = true } label: {
+          Label(tr("搜索作品"), systemImage: "magnifyingglass").lineLimit(2)
+        }.parkSecondary().accessibilityIdentifier("directory-search-works")
+      }
+    }.parkHeader()
+  }
+
+  @ViewBuilder private func parentSelector(_ field: PluginOption) -> some View {
+    if let rows = choices[field.key], !rows.isEmpty {
+      let title = catalog.localized(field.label ?? field.key)
+      let current = rows.first { $0.value == values[field.key] }
+      Menu {
+        ForEach(rows, id: \.value) { row in
+          Button { changeParent(field, to: row.value) } label: {
+            if values[field.key] == row.value { Label(label(field, row), systemImage: "checkmark") }
+            else { Text(label(field, row)) }
+          }
+        }
+      } label: {
+        HStack {
+          Text(title)
+          Spacer()
+          Text(current.map { label(field, $0) } ?? tr("选择分类")).foregroundStyle(.secondary)
+          Image(systemName: "chevron.up.chevron.down").font(.caption.bold())
+        }.frame(minHeight: 44).contentShape(Rectangle())
+      }.buttonStyle(.plain)
+    }
+  }
+
+  private var list: some View {
+    let rows = visible
+    return List {
+      if !parents.isEmpty {
+        Section { ForEach(parents) { parentSelector($0) } }
+      }
+      Section {
+        if completed != attempt {
+          ProgressView().frame(maxWidth: .infinity, minHeight: 56)
+        } else if let problem {
+          VStack(alignment: .leading, spacing: 10) {
+            Text(tr(problem)).foregroundStyle(.secondary)
+            Button { attempt &+= 1 } label: { Label(tr("重试"), systemImage: "arrow.clockwise") }
+              .parkSecondary()
+          }
+        } else if rows.isEmpty {
+          Text(tr(term.isEmpty ? "目录为空" : "没有匹配的分类")).foregroundStyle(.secondary)
+        } else {
+          ForEach(rows, id: \.value) { row in
+            Button { pick(row) } label: {
+              HStack(spacing: 12) {
+                Text(label(option, row)).foregroundStyle(.primary).multilineTextAlignment(.leading)
+                Spacer()
+                if option.type == "multi" {
+                  Image(systemName: selected.contains(row.value) ? "checkmark.circle.fill" : "circle")
+                    .font(.title3).foregroundStyle(selected.contains(row.value) ? Color.accentColor : Color.secondary)
+                } else {
+                  Image(systemName: "chevron.forward").font(.caption.bold()).foregroundStyle(.secondary)
+                }
+              }.frame(minHeight: 44).contentShape(Rectangle())
+            }.buttonStyle(.plain).accessibilityAddTraits(selected.contains(row.value) ? .isSelected : [])
+          }
+        }
+      } header: { Text(catalog.localized(option.label ?? option.key)).textCase(nil) }
+    }.parkInsetList()
+  }
+
+  @ViewBuilder private var apply: some View {
+    if option.type == "multi" && completed == attempt && problem == nil {
+      HStack {
+        Button(tr("清空")) { values[option.key] = .list([]) }.parkSecondary()
+        Button {
+          let names = (choices[option.key] ?? []).filter { selected.contains($0.value) }.map { label(option, $0) }
+          showResults(names.isEmpty ? tr("全部") : names.joined(separator: " · "))
+        } label: {
+          let count = selected.count
+          Text(tr("查看作品") + (count == 0 ? "" : " (\(count))")).frame(maxWidth: .infinity)
+        }.parkPrimary().accessibilityIdentifier("directory-apply")
+      }.padding(.horizontal, ParkGap.page).padding(.vertical, 10)
+    }
+  }
+
+  private var presenting: Bool { target != nil || workSearch }
+  private func pop() { target = nil; workSearch = false }
+
+  var body: some View {
+    ParkPush(isPresented: presenting, back: pop) {
+      VStack(spacing: 0) {
+        header
+        ParkSearchField(title: tr("查找分类"), text: $term, clearTitle: tr("清空"), submit: { typing = false })
+          .focused($typing).padding(.horizontal, ParkGap.page).accessibilityIdentifier("directory-filter")
+        list
+        apply
+      }.nextCanvas()
+    } destination: {
+      if presenting {
+        // Search and the chosen category are mutually exclusive destinations.
+        AnyView(SourceResults(session: session, library: library, site: site, locale: locale, incognito: incognito,
+                              tr: tr, startInSearch: workSearch, categorySelection: target, close: pop))
+      }
+    }
+    .task(id: presenting ? nil : attempt) {
+      guard !presenting, completed != attempt else { return }
+      await load(attempt)
+    }
+    .siteConfirmation(prompt, tr: tr)
+  }
+
+  private func load(_ token: Int) async {
+    let fields = channel.options ?? []
+    problem = nil
+    do {
+      var pending = parents + [option]
+      var ready = Set<String>()
+      var rowsByKey: [String: [PluginOption.Choice]] = [:]
+      while !pending.isEmpty {
+        try Task.checkCancellation()
+        guard token == attempt else { return }
+        guard let index = pending.firstIndex(where: { ready.isSuperset(of: $0.dependsOn ?? []) }) else {
+          throw SiteReadError.malformed
+        }
+        let field = pending.remove(at: index)
+        guard field.secret != true, field.type != "password" else { throw SiteReadError.malformed }
+        let rows: [PluginOption.Choice]
+        if field.dynamic == true {
+          guard let query = SiteFilterQuery(source: site.key, feed: channel.key, keyword: "", option: field,
+                                            values: values, definitions: fields) else {
+            choices = rowsByKey
+            problem = "请先选择上级条件或输入关键词"
+            completed = token
+            return
+          }
+          if let cached = cache[query], cached.expires > Date() {
+            rows = cached.rows
+          } else {
+            rows = try await prompt.perform(userRetry: token > 0) { ticket in
+              try await session.filterChoices(library, query: query, confirmation: ticket)
+            }
+            try Task.checkCancellation()
+            guard token == attempt else { return }
+            if cache.count >= 16 { cache.removeAll() }
+            cache[query] = (Date().addingTimeInterval(120), rows)
+          }
+        } else { rows = field.values ?? [] }
+        rowsByKey[field.key] = rows
+        ready.insert(field.key)
+        let offered = Set(rows.map(\.value))
+        if case let .list(picks) = values[field.key] {
+          values[field.key] = .list(picks.filter(offered.contains))
+        } else if field.key != option.key, values[field.key].map(offered.contains) != true {
+          values[field.key] = field.defaultValue.flatMap { offered.contains($0) ? $0 : nil } ?? rows.first?.value
+        }
+        if field.key != option.key { choices = rowsByKey }
+      }
+      choices = rowsByKey
+      completed = token
+    } catch {
+      guard !Task.isCancelled, token == attempt else { return }
+      problem = siteMessage(error)
+      completed = token
+    }
+  }
+}

@@ -59,10 +59,12 @@ async fn tunnel(proxy: &Url, target: &str, config: Arc<ClientConfig>) -> Result<
     let mut io: Socket = Box::new(
         TcpStream::connect((host, port))
             .await
-            .map_err(|_| Error::Network)?,
+            .map_err(|_| Error::Proxy)?,
     );
     if proxy.scheme() == "https" {
-        (io, _) = tls(io, host, http1_tls_config(&config)).await?;
+        (io, _) = tls(io, host, http1_tls_config(&config))
+            .await
+            .map_err(|_| Error::Proxy)?;
     }
     // Keep proxy credentials outside the origin request and its redirect chain.
     let mut request = format!("CONNECT {target} HTTP/1.1\r\nHost: {target}\r\n");
@@ -72,30 +74,31 @@ async fn tunnel(proxy: &Url, target: &str, config: Arc<ClientConfig>) -> Result<
     request.push_str("\r\n");
     io.write_all(request.as_bytes())
         .await
-        .map_err(|_| Error::Network)?;
+        .map_err(|_| Error::Proxy)?;
     let mut reply = Vec::new();
     while !reply.ends_with(b"\r\n\r\n") {
         if reply.len() >= 8192 {
             return Err(Error::Limit);
         }
-        reply.push(io.read_u8().await.map_err(|_| Error::Network)?);
+        reply.push(io.read_u8().await.map_err(|_| Error::Proxy)?);
     }
-    let line = reply.split(|&b| b == b'\r').next().ok_or(Error::Network)?;
+    let line = reply.split(|&b| b == b'\r').next().ok_or(Error::Proxy)?;
     let mut columns = line.split(|&b| b == b' ');
     if !matches!(columns.next(), Some(b"HTTP/1.1" | b"HTTP/1.0")) || columns.next() != Some(b"200")
     {
-        return Err(Error::Network);
+        return Err(Error::Proxy);
     }
     Ok(io)
 }
 
 #[derive(Clone, Copy)]
-pub(crate) enum AddressPolicy {
+pub(crate) enum AddressPolicy<'a> {
+    Custom(&'a crate::Transport, &'a Url),
     AllPublic,
     Model,
 }
 
-fn proxy_host_allowed(host: &str, policy: &AddressPolicy) -> bool {
+pub(crate) fn proxy_host_allowed(host: &str, policy: &AddressPolicy<'_>) -> bool {
     if host.is_empty()
         || host
             .bytes()
@@ -109,7 +112,7 @@ fn proxy_host_allowed(host: &str, policy: &AddressPolicy) -> bool {
     if let Ok(ip) = host.parse::<IpAddr>() {
         return public_address(ip);
     }
-    let lower = host.to_ascii_lowercase();
+    let lower = host.trim_end_matches('.').to_ascii_lowercase();
     lower.contains('.')
         && !matches!(lower.as_str(), "localhost" | "ip6-localhost")
         && !lower.ends_with(".localhost")
@@ -158,26 +161,34 @@ fn interleave_addresses(addresses: Vec<SocketAddr>) -> Vec<SocketAddr> {
     out
 }
 
-async fn connect_direct_addr(
+pub(crate) async fn connect_addr(
     address: SocketAddr,
     host: String,
+    proxy: Option<Url>,
     https: bool,
     config: Arc<ClientConfig>,
 ) -> Result<(Socket, bool), Error> {
-    tokio::time::timeout(Duration::from_secs(6), async move {
-        let stream = TcpStream::connect(address)
-            .await
-            .map_err(|_| Error::Connection)?;
-        if stream.peer_addr().map_err(|_| Error::Network)? != address {
-            return Err(Error::Blocked);
-        }
-        let socket: Socket = Box::new(stream);
-        if https {
-            tls(socket, &host, config).await
-        } else {
-            Ok((socket, false))
-        }
-    })
+    tokio::time::timeout(
+        Duration::from_secs(if proxy.is_some() { 10 } else { 6 }),
+        async move {
+            let socket: Socket = if let Some(proxy) = proxy {
+                tunnel(&proxy, &address.to_string(), config.clone()).await?
+            } else {
+                let stream = TcpStream::connect(address)
+                    .await
+                    .map_err(|_| Error::Connection)?;
+                if stream.peer_addr().map_err(|_| Error::Network)? != address {
+                    return Err(Error::Blocked);
+                }
+                Box::new(stream)
+            };
+            if https {
+                tls(socket, &host, config).await
+            } else {
+                Ok((socket, false))
+            }
+        },
+    )
     .await
     .map_err(|_| Error::Timeout)?
 }
@@ -211,7 +222,7 @@ pub(crate) async fn connect(
     pinned: Option<IpAddr>,
     proxy: Option<&Url>,
     config: Arc<ClientConfig>,
-    policy: AddressPolicy,
+    policy: AddressPolicy<'_>,
 ) -> Result<(Socket, bool), Error> {
     let host = url
         .host_str()
@@ -220,7 +231,17 @@ pub(crate) async fn connect(
     let port = url.port_or_known_default().ok_or(Error::Blocked)?;
     let https = url.scheme() == "https";
 
-    if let Some(proxy) = proxy {
+    // Resolve a site hostname only on a fresh connection, after the pool lookup.
+    // A user-selected resolver is authoritative; no implicit destination DNS fallback.
+    let resolver = match policy {
+        AddressPolicy::Custom(transport, endpoint)
+            if pinned.is_none() && matches!(url.host(), Some(url::Host::Domain(_))) =>
+        {
+            Some((transport, endpoint))
+        }
+        _ => None,
+    };
+    if let Some(proxy) = proxy.filter(|_| resolver.is_none()) {
         let target = if let Some(ip) = pinned {
             if !matches!(policy, AddressPolicy::Model) && !public_address(ip) {
                 return Err(Error::Blocked);
@@ -253,28 +274,40 @@ pub(crate) async fn connect(
 
     let mut addresses = if let Some(ip) = pinned {
         vec![SocketAddr::new(ip, port)]
+    } else if let Some((transport, endpoint)) = resolver {
+        let mut addresses = transport.resolve_doh(endpoint, host).await?;
+        for address in &mut addresses {
+            address.set_port(port);
+        }
+        addresses
     } else {
         lookup_host((host, port))
             .await
             .map_err(|_| Error::Dns)?
             .collect()
     };
-    if matches!(policy, AddressPolicy::AllPublic) {
+    if addresses.is_empty() {
+        return Err(Error::Dns);
+    }
+    if !matches!(policy, AddressPolicy::Model) {
         // Only HTTPS DNS answers can use the proxy pool. Connect to the filtered IPs directly.
-        let allow_mihomo =
-            https && pinned.is_none() && matches!(url.host(), Some(url::Host::Domain(_)));
+        let allow_mihomo = resolver.is_none()
+            && https
+            && pinned.is_none()
+            && matches!(url.host(), Some(url::Host::Domain(_)));
         filter_public_addresses(&mut addresses, allow_mihomo);
     }
     if addresses.is_empty() {
-        return Err(Error::Blocked);
+        return Err(Error::AddressRejected);
     }
     let ordered = interleave_addresses(addresses);
     let mut set = JoinSet::new();
     let mut iter = ordered.into_iter();
     if let Some(first) = iter.next() {
-        set.spawn(connect_direct_addr(
+        set.spawn(connect_addr(
             first,
             host.to_owned(),
+            proxy.cloned(),
             https,
             config.clone(),
         ));
@@ -287,9 +320,10 @@ pub(crate) async fn connect(
     loop {
         if set.is_empty() {
             if let Some(addr) = next_pending.take() {
-                set.spawn(connect_direct_addr(
+                set.spawn(connect_addr(
                     addr,
                     host.to_owned(),
+                    proxy.cloned(),
                     https,
                     config.clone(),
                 ));
@@ -315,10 +349,10 @@ pub(crate) async fn connect(
             }
             _ = &mut stagger, if next_pending.is_some() => {
                 if let Some(addr) = next_pending.take() {
-                    set.spawn(connect_direct_addr(
+                    set.spawn(connect_addr(
                         addr,
                         host.to_owned(),
-                        https,
+                        proxy.cloned(), https,
                         config.clone(),
                     ));
                     next_pending = iter.next();

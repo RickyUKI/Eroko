@@ -66,7 +66,14 @@ import SwiftUI
     let revision: Int
   }
 
+  @AppStorage("eroko.search.autoTranslate") private var autoTranslate = false
   private var rows: [SiteSearchSection] { search.results }
+  private var rankedRows: [SiteSearchSection] {
+    let visible = rows.filter { group == nil || $0.id == group }
+    return visible.sorted { a, b in
+      hidePreviews ? a.bestNonPreviewMatch < b.bestNonPreviewMatch : a.bestMatch < b.bestMatch
+    }
+  }
   @State private var group: String?
   @State private var selected: (site: InstalledSite, item: SiteWork)?
   @State private var suggestedRoute:(site:InstalledSite,word:String)?
@@ -304,6 +311,14 @@ import SwiftUI
                   Button(tr(revealBlocked ? "隐藏被过滤内容":"显示被过滤内容")){
                     if revealBlocked {setReveal(false)}else{confirmReveal=true}
                   }
+                  if group == nil && !metadataOnly {
+                    if incognito {
+                      Label(tr("无痕模式下暂停自动翻译"), systemImage: "eye.slash")
+                    } else {
+                      Toggle(tr("按站点语言自动翻译搜索词"), isOn: $autoTranslate)
+                        .accessibilityIdentifier("aggregate-auto-translate")
+                    }
+                  }
                   Button(tr(hidePreviews ? "显示预览内容":"隐藏预览内容")){hidePreviews.toggle()}
                 }.accessibilityIdentifier("aggregate-result-visibility")
                 if group==nil {
@@ -360,7 +375,7 @@ import SwiftUI
               Button(tr("清空"),role: .destructive) { editHistory(.clear) }
             }
           }
-          ForEach(rows.filter { group == nil || $0.id == group }) { row in
+          ForEach(rankedRows) { row in
             searchResults(for: row, grouped: group != nil)
           }
           if scope != nil && !term.isEmpty && rows.isEmpty && !search.running && !search.cancelled && status == nil && search.total == 0 { Text(tr("暂无内容")) }
@@ -409,7 +424,7 @@ import SwiftUI
           }
         }catch {if !Task.isCancelled{referenceError=true;status="站点加载失败，请重试"};return}
       }
-      let batch = AggregateSearch(session: session, library: library, keyword: term, scope: scope,revealBlocked:revealBlocked && !metadataOnly,translatedKeywords:translatedWords)
+      let batch = AggregateSearch(session: session, library: library, keyword: term, scope: scope,revealBlocked:revealBlocked && !metadataOnly,translatedKeywords:translatedWords, autoTranslate:autoTranslate && !incognito && !metadataOnly)
       guard !Task.isCancelled else { await batch.close(); return }
       self.batch = batch
       stream.open(batch, in: search, revision: revision, expected: scope.sites.count { !scope.excluded.contains($0.key) })

@@ -17,7 +17,7 @@ Park.register({
   },
   key: 'pica',
   name: '哔咔漫画',
-  version: '0.0.16', minAppVersion: '0.9.2',
+  version: '0.0.18', minAppVersion: '0.9.2',
   type: 'comic',
   category: 'doujin',
   color: '#EC97B6',
@@ -146,7 +146,7 @@ Park.register({
     { key: 'random', label: '随便看看' },
     {
       key: 'category',
-      label: '分区',
+      label: '分区', directory: {option: 'category', mode: 'page'},
       options: [
         {
           key: 'category',
@@ -502,6 +502,12 @@ Park.register({
       total: Number.isFinite(Number(comics.total)) && comics.total != null ? Number(comics.total) : null,
       hasNext: !!totalPages && page < totalPages,
     };
+  },
+
+  async favorites({ page = 1, folder } = {}) {
+    if (folder != null || !Number.isSafeInteger(page) || page < 1) throw Park.error('CONFIG', '原站互动数据无效');
+    const data = await this.request(`users/favourite?page=${page}&s=dd`);
+    return this.pageOf(data.comics, page);
   },
 
   async feed(key, req) {

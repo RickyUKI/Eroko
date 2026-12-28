@@ -59,6 +59,19 @@
     if (!/^[1-9]\d{0,14}$/.test(id)) throw Park.error('NOT_FOUND', '内容不存在');
     return id;
   }
+  function validTagPath(pathname) {
+    if (typeof pathname !== 'string' || !/^\/tag\/[^/]+\/$/.test(pathname)) return false;
+    try {
+      const name = decodeURIComponent(pathname.slice(5, -1));
+      return !!name && name.length <= 200 && !/[\/\\\x00-\x1f\x7f]/.test(name);
+    } catch (_) { return false; }
+  }
+  function tagDocumentPath(value, page) {
+    if (typeof value !== 'string' || !/^https:\/\//i.test(value)) return null;
+    const parsed = Park.url.parse(value, SITE.home, [SITE.domain]);
+    if (!parsed || parsed.search || String(value).includes('#') || !validTagPath(parsed.pathname)) return null;
+    return parsed.pathname + (page === 1 ? '' : (SITE.archive ? 'page/' : '') + page + '/');
+  }
   const articlePath = id => '/archives/' + id + '/';
   function pageValue(value) {
     const page = Number(value ?? 1);
@@ -173,7 +186,7 @@
     return {root, blocks, videos};
   }
   Park.register({
-    key: SITE.key, name: SITE.name, version: '0.0.12', minAppVersion: '0.13.6',
+    key: SITE.key, name: SITE.name, version: '0.0.16', minAppVersion: '0.13.6',
     type: 'article', category: 'feed', color: '#488A7B', language: 'zh',
     description: '吃瓜图文，支持分类、标签、搜索与视频',
     i18n: {
@@ -193,7 +206,7 @@
     defaultFeed: 'recommend',
     feeds: [
       {key: 'recommend', label: '推荐'},
-      {key: 'category', label: '分类', options: [option('category', '分类')]},
+      {key: 'category', label: '分类', directory: {option: 'category', mode: 'page'}, options: [option('category', '分类')]},
       {key: 'tag', label: '标签', options: [
         {key: 'tagPage', label: '标签页', type: 'number', default: 1},
         {...option('tag', '标签'), dependsOn: ['tagPage']},
@@ -248,8 +261,13 @@
           seen.add(id);
           items.push({id, title, cover: image(card.querySelector('img'), base), mediaKind: 'article'});
         }
+        // 有结果时页面也带有空状态模板。存在服务端结果区或卡片时仍须成功解析。
+        if (search && !items.length && !doc.querySelector('.search-ssr, .result-item, .video-item') &&
+            doc.querySelector('.search-result-page .result-nodata, .search-empty, .empty-result')) {
+          return {items, page, hasNext: false};
+        }
         if (!items.length && !doc.querySelector('.pagination, .tag-main-list, .video-list') &&
-            !(search && doc.querySelector('a.category-nav__link, .search-empty, .empty-result'))) throw Park.error('PARSE', '加载失败');
+            !(search && doc.querySelector('a.category-nav__link'))) throw Park.error('PARSE', '加载失败');
         return {items, page, hasNext: !!doc.querySelector('link[rel="next"], .pagination a.next, a[rel="next"]')};
       }
       for (const card of doc.querySelectorAll('article .post-card')) {
@@ -306,8 +324,13 @@
       path = page === 1 ? path : path === '/' ? '/page/' + page + '/' : path + (SITE.archive ? 'page/' : '') + page + '/';
       return this.cards(await this.document(path), page);
     },
-    async search({keyword, page = 1} = {}) {
+    async search({keyword, page = 1, filters = {}} = {}) {
       page = pageValue(page);
+      if (SITE.tagSubscriptions && filters && typeof filters === 'object' && Object.prototype.hasOwnProperty.call(filters, 'tag')) {
+        const path = tagDocumentPath(filters.tag, page);
+        if (!path) throw Park.error('CONFIG', '访问受限');
+        return this.cards(await this.document(path), page);
+      }
       const value = String(keyword || '').trim();
       if (!value || value.length > 200) throw Park.error('CONFIG', '访问受限');
       if (SITE.archive) {
@@ -325,13 +348,22 @@
       const {root, blocks: content} = articleBody(doc);
       if (!title || !content.length) throw Park.error('PARSE', '加载失败');
       const tagLinks = [];
-      for (const node of root.querySelectorAll('.tags a[href*="/tag/"]')) {
+      const nodes = SITE.articleTags
+        ? doc.querySelectorAll('.tags a[href*="/tag/"], .article-tag-list a[href], .keywords a[href], article a[rel=tag][href]')
+        : root.querySelectorAll('.tags a[href*="/tag/"]');
+      const seenPaths = new Set(), seenNames = new Set();
+      for (const node of nodes) {
+        const href = node.getAttribute('href'), name = text(node);
+        if (!href || !name || name.length > 256 || /[\x00-\x1f\x7f]/.test(name)) continue;
         try {
-          const tag = new URL(node.getAttribute('href'), base), name = text(node);
-          if (tag.origin === base && /^\/tag\/[^/]+\/$/.test(tag.pathname) && name &&
-              !tagLinks.some(item => item.url.endsWith(tag.pathname))) {
-            tagLinks.push({name, url: SITE.home + tag.pathname});
-          }
+          const tag = new URL(href, base);
+          if (tag.protocol !== 'https:' || tag.origin !== base || tag.username || tag.password ||
+              tag.port || tag.search || tag.hash || !validTagPath(tag.pathname)) continue;
+          const nameKey = name.toLowerCase();
+          if (seenPaths.has(tag.pathname) || seenNames.has(nameKey)) continue;
+          seenPaths.add(tag.pathname);
+          seenNames.add(nameKey);
+          tagLinks.push({name, url: SITE.home + tag.pathname});
         } catch (_) { /* Ignore malformed tag links. */ }
       }
       const standardCover = imageUrl(doc.querySelector('meta[itemprop="image"]')?.getAttribute('content'), base);
@@ -343,9 +375,8 @@
     },
     async searchLink(value, {page = 1} = {}) {
       page = pageValue(page);
-      const parsed = Park.url.parse(value, SITE.home, [SITE.domain]);
-      if (!parsed || parsed.search || !/^\/tag\/[^/]+\/$/.test(parsed.pathname)) throw Park.error('CONFIG', '访问受限');
-      const path = parsed.pathname + (page === 1 ? '' : (SITE.archive ? 'page/' : '') + page + '/');
+      const path = tagDocumentPath(value, page);
+      if (!path) throw Park.error('CONFIG', '访问受限');
       return this.cards(await this.document(path), page);
     },
     async videos(value, episodeId) {
@@ -358,4 +389,9 @@
         ...(doc.__feedOrigin === SITE.home ? {headers: {Referer: SITE.home + articlePath(id)}} : {})}];
     },
   });
+  if (SITE.tagSubscriptions) {
+    Park.enableUpdateSubscriptions(Park.__pending, {dimensions: [
+      {key: 'filter', label: '标签或作者筛选', hint: '从详情页标签菜单添加'},
+    ]});
+  }
 })();

@@ -673,6 +673,70 @@ private struct AppleSettingsForm<Content: View>: View {
     }
 }
 
+/// Store only the validated device preference. Keep the unsaved URL and the
+/// endpoint's path out of settings search, row summaries and diagnostics.
+@MainActor private struct SiteDohSettings: View {
+    @ObservedObject var access: LibraryAccess
+    @AppStorage("siteDoh") private var savedEndpoint = ""
+    @State private var editing = false
+    @State private var draft = ""
+
+    var body: some View {
+        Button {
+            draft = savedEndpoint
+            editing = true
+        } label: {
+            LabeledContent(access.tr("自定义 DoH")) {
+                Text(URL(string: savedEndpoint)?.host ?? access.tr("关闭"))
+                    .privacySensitive().foregroundStyle(.secondary).lineLimit(1)
+            }
+        }
+        .accessibilityIdentifier("network-doh")
+        .sheet(isPresented: $editing) {
+            editor.onDisappear { draft = "" }
+        }
+    }
+
+    private var editor: some View {
+        let endpoint = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let valid = validSiteDoh(endpoint: endpoint)
+        return ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                ErokoHeading(title: access.tr("自定义 DoH"), icon: "network")
+                TextField("https://1.1.1.1/dns-query", text: $draft)
+                    .accessibilityIdentifier("doh-address")
+                    .accessibilityLabel(access.tr("自定义 DoH"))
+                    .privacySensitive().autocorrectionDisabled()
+                    #if os(iOS)
+                    .textInputAutocapitalization(.never).keyboardType(.URL)
+                    #endif
+                    .textFieldStyle(.roundedBorder)
+                Text(access.tr("优先通过此服务解析站点和媒体域名，失败时不回退。留空恢复默认。"))
+                    .font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                if !valid {
+                    Text(access.tr("请输入有效的公网 HTTPS DoH 地址"))
+                        .font(.footnote).foregroundStyle(.red)
+                }
+                HStack {
+                    Button(access.tr("取消")) { editing = false }.parkSecondary()
+                    Spacer()
+                    Button(access.tr("保存")) {
+                        guard configureSiteDoh(endpoint: endpoint) else { return }
+                        savedEndpoint = endpoint
+                        editing = false
+                    }.parkPrimary().disabled(!valid || endpoint == savedEndpoint)
+                }
+            }.padding()
+        }
+        .scrollDismissesKeyboard(.interactively)
+        #if os(iOS)
+        .presentationDetents([.medium, .large])
+        #else
+        .frame(minWidth: 420, minHeight: 290)
+        #endif
+    }
+}
+
 @MainActor struct AppleSettingsPanel: View {
     @ObservedObject var access: LibraryAccess
     let session: ProgressSession?
@@ -728,7 +792,7 @@ private struct AppleSettingsForm<Content: View>: View {
         case .privacy: ["模糊封面", "安全屏幕", "应用锁", "通知显示预览", "订阅与通知设置", "离开多久后重新锁定"]
         case .reading: ["短视频设置", "每个站点的图片并发数", "预加载页数", "读完后删除"]
         case .language: ["界面语言", "自动翻译可见内容", "内容翻译", "目标语言", "翻译包管理"]
-        case .network: ["HTTP 代理", "省流量模式", "未设置（使用系统网络 / VPN）"]
+        case .network: ["HTTP 代理", "自定义 DoH", "DNS", "省流量模式", "未设置（使用系统网络 / VPN）"]
         case .storage: ["备份与恢复", "创建备份", "自动备份", "媒体缓存", "主页数据缓存", "清除某个站点的 Cookie", "删除已读章节的下载"]
         case .interests: appleCategoryOptions.map(\.label)
         case .about: ["运行日志", "版本", "获取源代码", "开源许可证"]
@@ -744,7 +808,7 @@ private struct AppleSettingsForm<Content: View>: View {
         case .reading: return access.tr("预加载页数") + " · " + access.tr("短视频设置")
         case .privacy: return access.tr("应用锁") + " · " + access.tr("订阅与通知")
         case .language: return access.tr("界面语言") + " · " + access.tr("内容翻译")
-        case .network: return access.tr("省流量模式") + " · " + access.tr("HTTP 代理")
+        case .network: return [access.tr("省流量模式"), access.tr("HTTP 代理"), access.tr("自定义 DoH")].joined(separator: " · ")
         case .storage: return access.tr("备份与恢复") + " · " + access.tr("媒体缓存")
         case .about: return Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
         }
@@ -900,6 +964,9 @@ private struct AppleSettingsForm<Content: View>: View {
                 ErokoHeading(title: access.tr("HTTP 代理"), icon: "network")
                 TextField(access.tr("填写代理主机:端口，留空表示不使用"), text: $proxy)
                     .accessibilityIdentifier("proxy-address").privacySensitive().autocorrectionDisabled()
+                    #if os(iOS)
+                    .textInputAutocapitalization(.never).keyboardType(.URL)
+                    #endif
                     .textFieldStyle(.roundedBorder).onChange(of: proxy) { invalidProxy = false }
                 if invalidProxy { Text(access.tr("代理地址格式无效，请填写主机:端口")) }
                 if access.failed { Text(access.tr("保存失败，请重试")) }
@@ -1014,7 +1081,8 @@ private struct AppleSettingsForm<Content: View>: View {
             }
             let stored = access.privacy?.proxy ?? ""
             Text(stored.isEmpty ? access.tr("未设置（使用系统网络 / VPN）") :
-                ProgressSession.proxySummary(stored) ?? access.tr("代理地址格式无效，请填写主机:端口")).font(.caption)
+                ProgressSession.proxySummary(stored) ?? access.tr("代理地址格式无效，请填写主机:端口")).font(.caption).privacySensitive()
+            SiteDohSettings(access: access)
         }
     }
 

@@ -147,7 +147,7 @@ private final class MoviePlayback: PlaybackOwner {
 
   func load(key: ChapterKey, title: String, incognito: Bool, library: SourceLibrary?, postAttachment: Data? = nil,
             bundle: ChapterKey?,
-            recording: RecordingVolume?, line: Line?, playlistPermission: AuthorPlaylistPermission?, initialOffsetMS:Int64?=nil)
+            recording: RecordingVolume?, line: Line?, playlistPermission: AuthorPlaylistPermission?, initialOffsetMS:Int64?=nil, liveStream: Bool = false)
     async
   {
     guard !Task.isCancelled else { return }
@@ -170,7 +170,7 @@ private final class MoviePlayback: PlaybackOwner {
       opened = session
       // Attachments have no independent library chapter. Don't restore or
       // write a position against a synthetic episode identifier.
-      let tracksPosition = recording == nil && postAttachment == nil
+      let tracksPosition = !liveStream && recording == nil && postAttachment == nil
       let previous = tracksPosition ? try await session.read(key) : nil
       try Task.checkCancellation()
       guard identity == generation else { throw CancellationError() }
@@ -1192,6 +1192,7 @@ struct MovieReader: View {
   let tr: (String) -> String
   let back: () -> Void
   var library: SourceLibrary? = nil
+  var liveStream = false
   var postAttachment: Data? = nil
   var bundle: ChapterKey? = nil
   var recording: RecordingVolume? = nil
@@ -1417,7 +1418,7 @@ struct MovieReader: View {
       await playback.load(
         key: key, title: title, incognito: incognito, library: library, postAttachment: postAttachment,
         bundle: bundle, recording: recording, line: line,
-        playlistPermission: playlistPermission,initialOffsetMS:requestedMS)
+        playlistPermission: playlistPermission,initialOffsetMS:requestedMS,liveStream:liveStream)
       guard !Task.isCancelled else{return}
       if let state=voiceTimeline, !tracks.isEmpty, let player=playback.player {
         if let seconds=player.currentItem?.duration.seconds {state.length(key.chapterId,seconds)}

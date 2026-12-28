@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 
 public struct SiteFilterPreset: Codable, Sendable {
   public var filters: [String: PluginOptionValue]
@@ -59,6 +60,7 @@ public struct SiteFilterPreset: Codable, Sendable {
   @MainActor
   public func restored(source: String, feed: String?, keyword: String, definitions: [PluginOption],
                        preferred: DiscoveryFeedSelection? = nil,
+                       directoryValues: [String: PluginOptionValue] = [:],
                        load: (SiteFilterQuery) async throws -> [PluginOption.Choice]) async throws -> [String: PluginOptionValue] {
     var pending = definitions
     var resolved = Set<String>()
@@ -73,6 +75,10 @@ public struct SiteFilterPreset: Codable, Sendable {
         guard let value = result[name] else { return false }
         return value != .none && value != .text("") && value != .list([])
       }) else { continue }
+      if let pinned = directoryValues[key], option.secret != true, option.type != "password" {
+        result[key] = pinned
+        continue
+      }
       result[key] = defaults[key]
       guard let previous = filters[key], option.secret != true, option.type != "password" else { continue }
       if previous == .none { result[key] = nil; continue }
@@ -181,7 +187,8 @@ private struct DiscoveryCatalog: Decodable, Sendable {
   let metadataOnly, rankingOnly: Bool?
   let feeds: [SiteBrowseOptions.Feed]?
 
-  func selection(defaultKey: String) -> DiscoveryFeedSelection? {
+  func selection(defaultKey: String, preferLatest: Bool = true) -> DiscoveryFeedSelection? {
+    guard preferLatest else { return nil }
     guard metadataOnly != true, rankingOnly != true, !defaultKey.isEmpty,
           defaultKey != anonymousDefaultFeed, let feeds,
           let entry = feeds.first(where: { $0.key == defaultKey }) else { return nil }
@@ -191,7 +198,7 @@ private struct DiscoveryCatalog: Decodable, Sendable {
     var selected = entry
     for name in ["uploads", "recent", "latest", "new"] {
       guard let feed = feeds.first(where: { $0.key == name }),
-            feed.label != "最新上市" else { continue }
+            feed.directory?.mode != "page", feed.label != "最新上市" else { continue }
       selected = feed
       break
     }
@@ -243,7 +250,29 @@ private struct DiscoveryCatalog: Decodable, Sendable {
 }
 
 public struct SiteBrowseOptions: Sendable {
+  public struct Directory: Decodable, Sendable {
+    public let option: String
+    public let mode: String
+  }
+
   public struct Feed: Decodable, Sendable, Identifiable {
+    public let directory: Directory?
+    public var directoryOption: PluginOption? {
+      guard let directory, ["page", "shortcut"].contains(directory.mode) else { return nil }
+      return options?.first { $0.key == directory.option && $0.secret != true && ["select", "multi"].contains($0.type ?? "select") }
+    }
+    public var directoryKeys: Set<String> {
+      guard let directoryOption else { return [] }
+      var keys: Set<String> = [directoryOption.key]
+      var queue = [directoryOption]
+      while let option = queue.popLast() {
+        for parent in option.dependsOn ?? [] where keys.insert(parent).inserted {
+          if let field = options?.first(where: { $0.key == parent }) { queue.append(field) }
+        }
+      }
+      return keys
+    }
+
     public let key: String
     public let label: String?
     public let options: [PluginOption]?
@@ -288,13 +317,13 @@ public struct SiteBrowseOptions: Sendable {
   public func localized(_ key: String) -> String { copy.text(key: key, params: [:]) }
 
   /// nil preserves the existing entry, including a site already sorted by date.
-  public func discoverySelection(defaultKey: String) -> DiscoveryFeedSelection? {
-    discovery.selection(defaultKey: defaultKey)
+  public func discoverySelection(defaultKey: String, preferLatest: Bool = true) -> DiscoveryFeedSelection? {
+    discovery.selection(defaultKey: defaultKey, preferLatest: preferLatest)
   }
 
   /// Select a tab's own latest sort without navigating to a different tab.
-  public func tabSelection(key: String) -> DiscoveryFeedSelection? {
-    discovery.tabSelection(key: key)
+  public func tabSelection(key: String, preferLatest: Bool = true) -> DiscoveryFeedSelection? {
+    preferLatest ? discovery.tabSelection(key: key) : nil
   }
 
   public static func defaults(_ options: [PluginOption], feed: String? = nil,
@@ -402,6 +431,37 @@ public struct SiteFilterQuery: Hashable, Sendable {
 }
 
 extension ProgressSession {
+  // The native identity covers plugin state, cookies, proxy and installed script.
+  // Add only the local visibility rules. Never persist any of their raw values.
+  private static let previewVocabularyDigest = Data(SHA256.hash(data: Data(blockVocabulary().utf8))).base64EncodedString()
+
+  static func previewDigest(context: String, settings: [String: Any]) throws -> String {
+    let keys = ["blockedWorks", "blockedAuthors", "blockedTags", "blockedTagAliases", "blockPresets"]
+    let filters = settings.filter { keys.contains($0.key) }
+    let data = try JSONSerialization.data(withJSONObject: [context, previewVocabularyDigest, filters] as [Any],
+                                          options: [.sortedKeys])
+    return Data(SHA256.hash(data: data)).base64EncodedString()
+  }
+
+  public func previewPartition(_ library: SourceLibrary, source: String) async throws -> String? {
+    let root = directory
+    return try await run { store, request in
+      let service = try library.service(directory: root, request: request)
+      guard let context = try service.homeFeedIdentity(store: store, source: source, request: request)
+      else { return nil }
+      let file = root.appendingPathComponent("park/settings.json")
+      let settings: [String: Any]
+      do {
+        guard let object = try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any]
+        else { return nil }
+        settings = object
+      } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+        settings = [:]
+      }
+      return try Self.previewDigest(context: context, settings: settings)
+    }
+  }
+
   public func discoverySelection(_ library: SourceLibrary, site: String,
                                  defaultKey: String) async throws -> DiscoveryFeedSelection? {
     let root = directory

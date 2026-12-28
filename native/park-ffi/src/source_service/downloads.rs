@@ -228,6 +228,12 @@ pub(super) fn checked(value: Value) -> Result<Value> {
             {
                 SourceFailure::FirewallBlocked
             }
+            Some("BLOCKED") if value["error"]["diagnostics"]["reason"] == "PRIVATE_ADDRESS" => {
+                SourceFailure::AddressRejected
+            }
+            Some("NETWORK") if value["error"]["diagnostics"]["reason"] == "PROXY" => {
+                SourceFailure::Proxy
+            }
             Some("BLOCKED") => SourceFailure::AccessDenied,
             Some("HTTP") if value["error"]["status"] == 403 => SourceFailure::AccessDenied,
             Some("HTTP") if value["error"]["status"] == 401 => SourceFailure::LoginRequired,

@@ -223,25 +223,34 @@ import SwiftUI
     @State private var loaded = false
 
     var body: some View {
-        Group {
+        VStack(spacing: 0) {
             if failed {
-                Button(tr("站点加载失败，请重试")) { revision += 1 }
+                Button(tr("站点加载失败，请重试")) { revision += 1 }.parkSecondary()
             } else if !loaded {
                 ProgressView()
-            } else if !sites.isEmpty {
-                Menu {
-                    ForEach(sites) { site in
-                        Button(site.name ?? site.key) { selected = site }
+            } else if let selected {
+                SiteFavoritesSheet(session: session, library: library, site: selected,
+                    locale: locale, incognito: incognito, tr: tr, login: $login,
+                    chooseSite: { self.selected = nil })
+                    .id(selected.key)
+            } else if sites.isEmpty {
+                ParkEmptyState(icon: "star", title: tr("没有支持原站收藏的站点"))
+            } else {
+                List(sites) { site in
+                    Button { selected = site } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: "star").foregroundStyle(.tint)
+                            Text(site.name ?? site.key).foregroundStyle(.primary)
+                            Spacer()
+                            Image(systemName: "chevron.forward").font(.footnote.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                        }.contentShape(Rectangle()).frame(minHeight: 44)
                     }
-                } label: {
-                    CollectionCommand(title: tr("站点收藏"), icon: "star")
-                }.buttonStyle(.plain)
-            } else { EmptyView() }
-        }
-        .sheet(item: $selected, onDismiss: { login = false }) { site in
-            SiteFavoritesSheet(session: session, library: library, site: site,
-                               locale: locale, incognito: incognito, tr: tr, login: $login)
-        }
+                    .buttonStyle(.plain)
+                }
+                .scrollContentBackground(.hidden)
+            }
+        }.frame(maxWidth: .infinity, maxHeight: .infinity)
         .onReceive(NotificationCenter.default.publisher(for: .parkHomeSiteVisibilityChanged)) { event in
             // Our own login invalidates site caches before its success callback.
             // Keep this sheet so it can refresh once the browser has closed.
@@ -271,7 +280,6 @@ import SwiftUI
     let locale: String
     let incognito: Bool
     let tr: (String) -> String
-    @Environment(\.dismiss) private var dismiss
     @State private var folders: [ProgressSession.SiteFolder] = []
     @State private var folder: String?
     @State private var items: [SiteWork] = []
@@ -284,6 +292,7 @@ import SwiftUI
     @State private var loading = true
     @State private var error: String?
     @Binding var login: Bool
+    let chooseSite: () -> Void
     @State private var reloadAfterLogin = false
     @State private var prompt = SitePrompt()
     @State private var translationPage = TranslationPage()
@@ -291,7 +300,7 @@ import SwiftUI
     var body: some View {
         VStack {
             HStack {
-                ParkBack(tr("返回")) { dismiss() }
+                ParkBack(tr("返回"), action: chooseSite)
                 Text(site.name ?? site.key).font(.headline)
                 Spacer()
                 Button { request() } label: { Label(tr("刷新"), systemImage: "arrow.clockwise") }
@@ -303,10 +312,9 @@ import SwiftUI
                     ForEach(folders) { Text($0.name).tag(Optional($0.id)) }
                 }.pickerStyle(.menu).disabled(folders.isEmpty)
                 ForEach(items) { item in
-                    Button { selected = item } label: {
-                        RemoteText(original: item.title, dictionary: nil, session: session, library: library,
-                                   locale: locale, page: translationPage)
-                    }
+                    ParkWorkRow(session: session, library: library, site: site, work: item,
+                                locale: locale, tr: tr, translationPage: translationPage,
+                                onOpen: { selected = item })
                 }
                 if loading {
                     ProgressView()

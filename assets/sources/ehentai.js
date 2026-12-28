@@ -90,7 +90,7 @@ Park.register({
   },
   key: 'ehentai',
   name: 'E-Hentai',
-  version: '0.0.24', minAppVersion: '0.13.6',
+  version: '0.0.28', minAppVersion: '0.13.6',
   type: 'comic',
   category: 'doujin',
   color: '#9C2A2A',
@@ -134,7 +134,8 @@ Park.register({
   favoriteTarget: true,
 
   async favoriteListing(params) {
-    const html = await this.page(this.base + '/favorites.php', params);
+    const base = await this.siteBase();
+    const html = await this.page(base + '/favorites.php', params);
     const doc = Park.html.parse(html);
     const names = new Map();
     for (const entry of doc.querySelectorAll('.fp, a[href*="favorites.php?favcat="], select[name="favcat"] option')) {
@@ -149,7 +150,7 @@ Park.register({
       if (/\blog[ -]?in\b|logged in|sign in/i.test(html)) throw Park.error('LOGIN_REQUIRED', '请先登录');
       throw Park.error('PARSE', '原站互动数据无效');
     }
-    return { html, doc, folders: Array.from(names, ([id, name]) => ({id, name})) };
+    return { base, html, doc, folders: Array.from(names, ([id, name]) => ({id, name})) };
   },
 
   async favoriteFolders() {
@@ -167,17 +168,17 @@ Park.register({
       if (!/^\d+(?:-\d+)?$/.test(cursor)) throw Park.error('CONFIG', '分页链接无效');
       params.next = cursor;
     }
-    const {html, doc, folders} = await this.favoriteListing(params);
+    const {base, html, doc, folders} = await this.favoriteListing(params);
     if (folder != null && !folders.some(row => row.id === folder)) throw Park.error('PARSE', '原站互动数据无效');
     const {pairs} = this.parseListing(html);
     const link = doc.querySelector('#unext')?.getAttribute('href');
-    const next = link ? new URL(link, this.base).searchParams.get('next') : null;
+    const next = link ? new URL(link, base).searchParams.get('next') : null;
     if (link && (!next || !/^\d+(?:-\d+)?$/.test(next) || next === cursor)) {
       throw Park.error('PARSE', '分页链接无效');
     }
-    const metas = await this.gdata(pairs);
+    const metas = await this.gdata(pairs, base);
     if (pairs.length && !metas.length) throw Park.error('PARSE', '原站互动数据无效');
-    return {items: metas.map(meta => this.toItem(meta)), page, cursor: next, hasNext: !!next};
+    return {items: metas.map(meta => this.toItem(meta, base)), page, cursor: next, hasNext: !!next};
   },
 
   async favoriteForm(url) {
@@ -191,8 +192,8 @@ Park.register({
 
   async interaction(id, req = {}) {
     if (req.value !== undefined && !['rating', 'favorite'].includes(req.type)) throw Park.error('CONFIG', '原站互动数据无效');
-    const [gid, token] = this.splitId(id);
-    let html = await this.page(`${this.base}/g/${gid}/${token}/`);
+    const [gid, token, base] = await this.splitId(id);
+    let html = await this.page(`${base}/g/${gid}/${token}/`);
     const uid = /\bapiuid\s*=\s*(-?\d+)/.exec(html);
     const key = /\bapikey\s*=\s*["']([^"']+)["']/.exec(html);
     if (!uid || Number(uid[1]) < 0 || !key) throw Park.error('LOGIN_REQUIRED', '请先登录');
@@ -212,7 +213,7 @@ Park.register({
       if (current.value === req.value && req.folder == null) return states();
       const popbase = /\bpopbase\s*=\s*["']([^"']+)["']/.exec(html);
       if (!popbase) throw Park.error('PARSE', '原站互动数据无效');
-      const url = new URL(popbase[1] + 'addfav', this.base);
+      const url = new URL(popbase[1] + 'addfav', base);
       const {form, values, selected} = await this.favoriteForm(url);
       const action = new URL(form.getAttribute('action') || url.href, url);
       const category = req.value ? req.folder ?? values.find(value => /^\d$/.test(value)) : 'favdel';
@@ -229,7 +230,7 @@ Park.register({
       await this.wait();
       const response = await this.http.post(action.href, {form: fields, headers: {Referer: url.href}});
       if (!response.ok) throw Park.error('AUTH', '原站操作未成功，请重试');
-      html = await this.page(`${this.base}/g/${gid}/${token}/`);
+      html = await this.page(`${base}/g/${gid}/${token}/`);
       if (states().find(state => state.type === 'favorite')?.value !== req.value) throw Park.error('AUTH', '原站操作未成功，请重试');
       if (req.folder != null) {
         const saved = await this.favoriteForm(url);
@@ -243,7 +244,7 @@ Park.register({
       throw Park.error('CONFIG', '原站互动数据无效');
     }
     await this.wait();
-    const res = await this.http.json(this.apiUrl, {method: 'POST', json: {
+    const res = await this.http.json(this.apiUrl(base), {method: 'POST', json: {
       method: 'rategallery', apiuid: Number(uid[1]), apikey: key[1], gid, token, rating: value * 2,
     }});
     if (res.login !== undefined) throw Park.error('LOGIN_REQUIRED', '请先登录');
@@ -270,6 +271,8 @@ Park.register({
       const cookies = {};
       for (const k of ['ipb_member_id', 'ipb_pass_hash', 'igneous']) if (values[k]) cookies[k] = String(values[k]).trim();
       if (!cookies.ipb_member_id || !cookies.ipb_pass_hash) throw Park.error('LOGIN_REQUIRED', '缺少 ipb_member_id 或 ipb_pass_hash');
+      const existing = await this.cookies.get('https://exhentai.org');
+      if (existing.ipb_member_id !== cookies.ipb_member_id && existing.igneous) await this.cookies.clear('https://exhentai.org');
       for (const host of ['https://e-hentai.org', 'https://exhentai.org', 'https://forums.e-hentai.org']) {
         await this.cookies.set(host, cookies);
       }
@@ -283,20 +286,20 @@ Park.register({
       this.store.set('account', null);
     },
     async status() {
-      const acc = this.store.get('account');
-      return acc ? { loggedIn: true, name: `会员 ${acc.id}` } : { loggedIn: false };
+      const session = await this.memberCookies();
+      return session ? { loggedIn: true, name: `会员 ${session.ipb_member_id}` } : { loggedIn: false };
     },
   },
 
   rankings: [{ key: 'toplist', label: '排行榜', category: 'doujin', metric: '站内热度', feed: 'toplist' }],
   defaultFeed: 'toplist',
   feeds: [
-    {key: 'category', label: '全部', options: browseFilters, commonFilters: {pages: {range: true}}},
-    { key: 'latest', label: '最新', options: browseFilters, commonFilters: {pages: {range: true}} },
-    { key: 'popular', label: '当前热门', options: columnFilters, commonFilters: {pages: {range: true}} },
+    {key: 'category', label: '全部', directory: {option: 'categories', mode: 'shortcut'}, options: browseFilters, commonFilters: {pages: {range: true}}},
+    { key: 'latest', label: '最新', directory: {option: 'categories', mode: 'shortcut'}, options: browseFilters, commonFilters: {pages: {range: true}} },
+    { key: 'popular', label: '当前热门', directory: {option: 'categories', mode: 'shortcut'}, options: columnFilters, commonFilters: {pages: {range: true}} },
     {
       key: 'toplist',
-      label: '排行榜',
+      label: '排行榜', directory: {option: 'categories', mode: 'shortcut'},
       options: [...columnFilters, rankingPeriod],
       commonFilters: {pages: {range: true}},
     },
@@ -358,12 +361,27 @@ Park.register({
     this.init();
   },
 
-  get base() {
-    return this.config.site === 'exhentai' ? 'https://exhentai.org' : 'https://e-hentai.org';
+  // Web login imports cookies into the source jar without calling account.login.
+  // Never assemble a credential pair from different hosts or accounts.
+  async memberCookies() {
+    for (const host of ['https://e-hentai.org', 'https://forums.e-hentai.org', 'https://exhentai.org']) {
+      const cookies = await this.cookies.get(host);
+      if (cookies.ipb_member_id && cookies.ipb_pass_hash) return cookies;
+    }
+    return null;
   },
 
-  get apiUrl() {
-    return this.config.site === 'exhentai' ? 'https://exhentai.org/api.php' : 'https://api.e-hentai.org/api.php';
+  async siteBase(requested) {
+    const publicSite = 'https://e-hentai.org', restricted = 'https://exhentai.org';
+    if (requested === publicSite || (!requested && this.config.site !== 'exhentai')) return publicSite;
+    const cookies = await this.cookies.get(restricted);
+    if (!cookies.ipb_member_id || !cookies.ipb_pass_hash || !cookies.igneous || cookies.igneous === 'mystery') return publicSite;
+    const current = await this.memberCookies();
+    return current?.ipb_member_id === cookies.ipb_member_id ? restricted : publicSite;
+  },
+
+  apiUrl(base) {
+    return base === 'https://exhentai.org' ? base + '/api.php' : 'https://api.e-hentai.org/api.php';
   },
 
   checkResponse(res) {
@@ -386,7 +404,7 @@ Park.register({
     return this.checkResponse(await this.http.get(url, { params, headers }));
   },
 
-  async ensureNoWarning(base = this.base) {
+  async ensureNoWarning(base) {
     if (!(this.nwSet instanceof Set)) this.nwSet = new Set();
     if (this.nwSet.has(base)) return;
     await this.cookies.set(base, { nw: '1' });
@@ -413,21 +431,30 @@ Park.register({
     };
   },
 
-  async gdata(pairs, base = this.base) {
+  async gdata(pairs, base) {
     const out = [];
     for (let i = 0; i < pairs.length; i += 25) {
       await this.wait();
-      const res = await this.http.post(base === 'https://exhentai.org' ? base + '/api.php' : 'https://api.e-hentai.org/api.php', {
+      const batch = pairs.slice(i, i + 25);
+      const res = await this.http.post(this.apiUrl(base), {
         method: 'POST',
         readOnly: true,
-        json: { method: 'gdata', gidlist: pairs.slice(i, i + 25), namespace: 1 },
+        json: { method: 'gdata', gidlist: batch, namespace: 1 },
       });
       this.checkResponse(res);
       const data = res.json();
-      for (const meta of data.gmetadata || []) if (!meta.error) out.push(meta);
+      if (data?.error || !Array.isArray(data?.gmetadata)) throw Park.error('PARSE', '站点返回了无效结果');
+      const expected = new Map(batch);
+      for (const meta of data.gmetadata) {
+        const gid = Number(meta?.gid);
+        if (!meta?.error && meta?.token && expected.get(gid) === meta.token) {
+          out.push(meta);
+          expected.delete(gid);
+        }
+      }
     }
     const order = new Map(pairs.map(([gid], i) => [gid, i]));
-    return out.sort((a, b) => order.get(a.gid) - order.get(b.gid));
+    return out.sort((a, b) => order.get(Number(a.gid)) - order.get(Number(b.gid)));
   },
 
   thumb(url) {
@@ -446,12 +473,15 @@ Park.register({
     return groups;
   },
 
-  toItem(meta) {
+  toItem(meta, base) {
     const groups = this.tagGroups(meta.tags);
     const lang = (groups.language || []).find((l) => l !== 'translated' && l !== 'rewrite') || '';
     const cat = this.CATEGORY_LABELS[meta.category] || [meta.category, '#777777'];
     return {
-      id: `${meta.gid}/${meta.token}`,
+      // Keep the origin with every list item.  The user can change the site
+      // setting between loading a list and opening its detail page, and a
+      // bare gid/token would then be resolved against the new origin.
+      id: `${base}/g/${meta.gid}/${meta.token}/`,
       title: Park.html.unescape(meta.title),
       subtitle: Park.html.unescape(meta.title_jpn || ''),
       authors: (groups.artist || []).concat(groups.group || []),
@@ -464,15 +494,29 @@ Park.register({
       badgeColor: cat[1],
       uploaded: Park.utils.formatDate(meta.posted),
       tags: (meta.tags || []).map(String),
+      url: `${base}/g/${meta.gid}/${meta.token}/`,
     };
   },
 
-  async listPage(url, params, page, filters, common) {
-    await this.ensureNoWarning();
-    const listing = this.parseListing(await this.page(url, params));
-    const metas = await this.gdata(listing.pairs);
+  async readListing(html, base) {
+    const listing = this.parseListing(html);
+    // An explicitly empty search is valid. A login wall, network warning or
+    // unrecognized document must not look like a successful empty response.
+    if (!listing.pairs.length && listing.total !== 0 &&
+        !/\bno (?:hits|results|galleries) (?:were )?found\b/i.test(Park.html.text(Park.html.parse(html).documentElement))) {
+      throw Park.error('PARSE', '站点返回了无效结果');
+    }
+    const metas = await this.gdata(listing.pairs, base);
+    if (listing.pairs.length && !metas.length) throw Park.error('PARSE', '站点返回了无效结果');
+    return {listing, metas};
+  },
+
+  async listPage(base, path, params, page, filters, common) {
+    const url = path === "/toplist.php" ? "https://e-hentai.org/toplist.php" : base + path;
+    await this.ensureNoWarning(base);
+    const {listing, metas} = await this.readListing(await this.page(url, params), base);
     return {
-      items: metas.filter(m => !filters || matchesColumn(m, filters, common)).map((m) => this.toItem(m)),
+      items: metas.filter(m => !filters || matchesColumn(m, filters, common)).map((m) => this.toItem(m, base)),
       page,
       totalPages: !filters && listing.total ? Math.ceil(listing.total / 25) : null,
       total: filters ? null : listing.total,
@@ -485,14 +529,14 @@ Park.register({
     if (key === 'category') return this.search({keyword: '', page: req.page, cursor: req.cursor, filters: req.options || {}, common: req.common});
     const page = Math.max(1, req.page || 1);
     if (key === 'popular') {
-      const res = await this.listPage(`${this.base}/popular`, null, 1, req.options || {}, req.common);
+      const res = await this.listPage(await this.siteBase(), '/popular', null, 1, req.options || {}, req.common);
       return Object.assign(res, { hasNext: false, cursor: null, totalPages: 1 });
     }
     if (key === 'toplist') {
       const tl = (req.options && req.options.period) || '15';
       const params = { tl };
       if (page > 1) params.p = String(page - 1);
-      const res = await this.listPage('https://e-hentai.org/toplist.php', params, page, req.options || {}, req.common);
+      const res = await this.listPage(await this.siteBase(), '/toplist.php', params, page, req.options || {}, req.common);
       return Object.assign(res, { hasNext: res.hasNext && page < 200, cursor: null, totalPages: 200 });
     }
     return this.search({ keyword: '', page, cursor: req.cursor, filters: req.options || {}, common: req.common });
@@ -542,7 +586,7 @@ Park.register({
     // 原站联想不检索本地译名；本地命中无需等待网络或登录验证。
     if (local.length) return local;
     await this.wait();
-    const response = await this.http.post(this.apiUrl, {
+    const response = await this.http.post(this.apiUrl(await this.siteBase()), {
       readOnly: true,
       json: { method: 'tagsuggest', text },
     });
@@ -563,7 +607,7 @@ Park.register({
     if (req.cursor) params.next = String(req.cursor);
     const minimum = minimumRating(req.filters);
     const localRating = minimum > 0 && (minimum < 2 || !Number.isInteger(minimum));
-    return this.listPage(`${this.base}/`, params, page, localRating ? {minRating: minimum} : null);
+    return this.listPage(await this.siteBase(), '/', params, page, localRating ? {minRating: minimum} : null);
   },
 
   contentUrl(value) {
@@ -601,17 +645,17 @@ Park.register({
       url.searchParams.delete('prev'); url.searchParams.delete('page');
       url.searchParams.set('next', String(req.cursor));
     }
+    url.hostname = new URL(await this.siteBase(url.origin)).hostname;
     await this.ensureNoWarning(url.origin);
-    const listing = this.parseListing(await this.page(url.href));
-    const metas = await this.gdata(listing.pairs, url.origin);
-    return {items: metas.map(meta => ({...this.toItem(meta), id: `${url.origin}/g/${meta.gid}/${meta.token}/`,
+    const {listing, metas} = await this.readListing(await this.page(url.href), url.origin);
+    return {items: metas.map(meta => ({...this.toItem(meta, url.origin), id: `${url.origin}/g/${meta.gid}/${meta.token}/`,
       url: `${url.origin}/g/${meta.gid}/${meta.token}/`})), page, total: listing.total,
       hasNext: !!listing.next, cursor: listing.next};
   },
 
   async comments(id, req = {}) {
     if (req.parentId || Number(req.page) > 1) return {items: [], hasNext: false};
-    const [gid, token, base] = this.splitId(id), url = `${base}/g/${gid}/${token}/`;
+    const [gid, token, base] = await this.splitId(id), url = `${base}/g/${gid}/${token}/`;
     await this.ensureNoWarning(base);
     const doc = Park.html.parse(await this.page(url, {hc: '1'}));
     if (!doc.querySelector('#cdiv')) throw Park.error('PARSE', '评论数据无效');
@@ -631,17 +675,18 @@ Park.register({
   async random(req) {
     // gid grows over time: jump to a random cursor between the newest and oldest galleries.
     const params = this.searchParams(req || {});
-    await this.ensureNoWarning();
-    const newest = this.parseListing(await this.page(`${this.base}/`, params));
+    const base = await this.siteBase();
+    await this.ensureNoWarning(base);
+    const newest = this.parseListing(await this.page(`${base}/`, params));
     if (!newest.pairs.length) throw Park.error('NOT_FOUND', '没有符合条件的画廊');
     let pairs = newest.pairs;
     if (newest.next) {
-      const oldest = this.parseListing(await this.page(`${this.base}/`, Object.assign({}, params, { prev: '1' })));
+      const oldest = this.parseListing(await this.page(`${base}/`, Object.assign({}, params, { prev: '1' })));
       const low = Math.min(...(oldest.pairs.length ? oldest.pairs : pairs).map((p) => p[0]));
       const high = Math.max(...pairs.map((p) => p[0]));
       if (high > low) {
         const cursor = low + 1 + Math.floor(Math.random() * (high - low));
-        const jumped = this.parseListing(await this.page(`${this.base}/`, Object.assign({}, params, { next: String(cursor) })));
+        const jumped = this.parseListing(await this.page(`${base}/`, Object.assign({}, params, { next: String(cursor) })));
         if (jumped.pairs.length) pairs = jumped.pairs;
       }
     }
@@ -649,11 +694,11 @@ Park.register({
     return `${pick[0]}/${pick[1]}`;
   },
 
-  splitId(id) {
+  async splitId(id) {
     const url = this.contentUrl(id);
     const m = url ? /^\/g\/(\d+)\/([0-9a-f]{10})\/?$/.exec(url.pathname) : /^(\d+)[_/ ]([0-9a-f]{10})\/?$/.exec(String(id));
     if (!m) throw Park.error('NOT_FOUND', '无效的画廊 ID：{value0}', { params: {value0: id} });
-    return [Number(m[1]), m[2], url ? url.origin : this.base];
+    return [Number(m[1]), m[2], await this.siteBase(url?.origin)];
   },
 
   /** Parses one gallery thumbnail page: page links and (sprite) thumbnails keyed by 0-based index. */
@@ -691,7 +736,7 @@ Park.register({
     return { entries, thumbPages: pageNums.length ? Math.max(...pageNums) : 1, doc };
   },
 
-  async galleryPage(gid, token, p, base = this.base) {
+  async galleryPage(gid, token, p, base) {
     const key = `${base}/${gid}/${token}`;
     let state = this.galleries.get(key);
     if (!state) {
@@ -723,11 +768,11 @@ Park.register({
   },
 
   async detail(id) {
-    const [gid, token, base] = this.splitId(id);
+    const [gid, token, base] = await this.splitId(id);
     const [metas, state] = await Promise.all([this.gdata([[gid, token]], base), this.galleryPage(gid, token, 0, base)]);
     const meta = metas[0];
     if (!meta) throw Park.error('NOT_FOUND', '画廊不存在或已被删除');
-    const item = this.toItem(meta);
+    const item = this.toItem(meta, base);
     const groups = this.tagGroups(meta.tags);
     const known = new Set(this.NAMESPACES.map(([ns]) => ns));
     const tags = this.NAMESPACES.filter(([ns]) => groups[ns])
@@ -744,7 +789,8 @@ Park.register({
     const thumbs = [];
     for (let i = 0; i < state.perPage && i < item.pages; i++) thumbs.push(state.thumbs.get(i) || null);
     return Object.assign(item, {
-      id: this.contentUrl(id) ? `${base}/g/${gid}/${token}/` : item.id,
+      // A public fallback must not change the history, favorite or download key.
+      id: String(id),
       url: `${base}/g/${gid}/${token}/`,
       authors: (groups.artist || []).concat(groups.group || []),
       uploader: Park.html.unescape(meta.uploader || ''),
@@ -760,7 +806,7 @@ Park.register({
 
   /** Thumbnails for the preview grid, one gallery thumbnail page at a time. */
   async thumbnails(id, page) {
-    const [gid, token, base] = this.splitId(id);
+    const [gid, token, base] = await this.splitId(id);
     const first = await this.galleryPage(gid, token, 0, base);
     const p = Math.max(0, Number(page) || 0);
     const state = p === 0 ? first : await this.galleryPage(gid, token, p, base);
@@ -773,7 +819,7 @@ Park.register({
   },
 
   async chapter(id) {
-    const [gid, token, base] = this.splitId(id);
+    const [gid, token, base] = await this.splitId(id);
     const state = await this.galleryPage(gid, token, 0, base);
     // 下载只需要画廊页数，不再依赖额外的元数据 API；恢复时同样复用缩略图状态。
     const lengthRow = [...state.doc.querySelectorAll('#gdd tr')].find(row =>
@@ -785,7 +831,7 @@ Park.register({
     return { pages: Array.from({ length: count }, (_, i) => ({ token: String(i) })) };
   },
 
-  async pageLink(gid, token, index, base = this.base) {
+  async pageLink(gid, token, index, base) {
     const first = await this.galleryPage(gid, token, 0, base);
     if (!first.links.has(index)) await this.galleryPage(gid, token, Math.floor(index / (first.perPage || 20)), base);
     const link = first.links.get(index);
@@ -807,7 +853,7 @@ Park.register({
   },
 
   async resolveImage(req) {
-    const [gid, token, base] = this.splitId(req.id);
+    const [gid, token, base] = await this.splitId(req.id);
     const index = Number(req.token !== undefined ? req.token : req.index);
     const link = await this.pageLink(gid, token, index, base);
     const galleryKey = `${base}/${gid}/${token}`, nlKey = `${galleryKey}-${index}`;
@@ -832,7 +878,7 @@ Park.register({
       await this.wait();
       const imgkey = /\/s\/([0-9a-f]{10})\//.exec(link)[1];
       const previous = index > 0 ? await this.pageLink(gid, token, index - 1, base) : link;
-      const res = await this.http.post(base === 'https://exhentai.org' ? base + '/api.php' : 'https://api.e-hentai.org/api.php', {
+      const res = await this.http.post(this.apiUrl(base), {
         readOnly: true,
         json: { method: 'showpage', gid, page: index + 1, imgkey, showkey },
         headers: { Origin: base, Referer: previous },

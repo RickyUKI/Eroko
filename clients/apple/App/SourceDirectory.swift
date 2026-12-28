@@ -81,7 +81,7 @@ enum InstalledSources {
       let cache = try? FileManager.default.url(
         for: .cachesDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
     else { return nil }
-    return SourceLibrary(resources: resources, cache: cache)
+    return SourceLibrary(resources: resources, cache: SourceLibrary.persistentCache ?? cache)
   }()
 }
 

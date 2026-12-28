@@ -543,7 +543,17 @@ impl Transport {
             } else {
                 None
             };
-            let addresses = AddressPolicy::AllPublic;
+            let resolver = match session.purpose() {
+                Purpose::Source
+                | Purpose::Media
+                | Purpose::ExternalImage
+                | Purpose::Translation => crate::doh::current(),
+                Purpose::Repository => None,
+            };
+            let addresses = match &resolver {
+                Some(endpoint) => AddressPolicy::Custom(self, endpoint),
+                None => AddressPolicy::AllPublic,
+            };
             let mut outbound_headers = request.headers.clone();
             if original_chain && declared && public_https(url) {
                 if scope == HostScope::PluginHttp {
@@ -597,6 +607,7 @@ impl Transport {
                 host: host_str,
                 port,
                 pinned,
+                resolver: resolver.clone(),
             };
 
             let build_req = |is_h2: bool| -> Result<http::Request<Full<Bytes>>, Error> {

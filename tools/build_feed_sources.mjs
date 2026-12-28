@@ -9,18 +9,15 @@ const sites = [
   {key: 'feedheiliao', name: '黑料网', names: {"zh-Hant":"黑料網","en":"Heiliao","ja":"黒料網","ko":"헤이랴오","es":"Heiliao","ru":"Heiliao","ar":"Heiliao"}, homepage: 'https://155.fun', home: 'https://heiliao.com', domain: 'heiliao.com', archive: true,
     release: 'https://www.heiliao88.com/', releaseSelector: '.tz-lines a.tz-line[href], a.line-long[href]', hostPattern: '^(?:www\\.)?heiliao[0-9]*\\.com$', linkPattern: '(?:www\\.)?heiliao[0-9]*\\.com'},
   {key: 'feedmrds', name: '每日大赛', names: {"zh-Hant":"每日大賽","en":"MRDS","ja":"毎日大賽","ko":"매일대회","es":"MRDS","ru":"MRDS","ar":"MRDS"}, homepage: 'https://mrdsk.com', home: 'https://www.mrds66.com', domain: 'mrds66.com',
-    release: 'https://mrdsk.com/', encodedRelease: true, releaseSelector: 'a[href]', hostPattern: '^(?:www\\.)?mrds[0-9]+\\.com$', linkPattern: '(?:www\\.)?mrds[0-9]+\\.com'},
+    release: 'https://mrdsk.com/', encodedRelease: true, releaseSelector: 'a[href]',
+    hostPattern: '^(?:(?:www\\.)?mrds[0-9]+\\.com|[a-z]+\\.(?:accgbdui|svkbflcv|xxkorvzz|ebmwmdfit)\\.cc)$', linkPattern: '(?:www\\.)?mrds[0-9]+\\.com',
+    articleTags: true, tagSubscriptions: true},
 ];
 for (const site of sites) {
   const file = new URL('assets/sources/' + site.key + '.js', root);
-  // The archive search also renders a hidden empty-state template when
-  // it has hits. Only accept it on the actual search page without SSR hits.
-  const emptyResults = site.archive
-    ? "(doc.querySelector('.search-empty, .empty-result, .search-result-page .result-nodata') && !doc.querySelector('.result-item, .search-ssr'))"
-    : "doc.querySelector('a.category-nav__link, .search-empty, .empty-result')";
   const output = template.replace('__SITE_CONFIG__', JSON.stringify(site))
-    .replace('__FEED_VERSION__', site.archive ? '0.0.13' : '0.0.12')
-    .replace('__EMPTY_RESULTS__', emptyResults);
+    .replace('__VERSION__', site.key === 'feedmrds' ? '0.0.18' : '0.0.16')
+    .replace(/    \/\/ BEGIN MRDS (\w+)\n([\s\S]*?)    \/\/ END MRDS \1\n/g, (_, section, body) => site.key === 'feedmrds' ? body : '');
   if (process.argv.includes('--check')) {
     if (await readFile(file, 'utf8') !== output) throw new Error(site.key + ' 需要重新生成');
   } else {

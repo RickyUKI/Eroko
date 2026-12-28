@@ -399,6 +399,8 @@ impl SourceService {
                 park_net::Error::FirewallBlocked => SourceFailure::FirewallBlocked,
                 park_net::Error::ConfirmationRequired => SourceFailure::ConfirmationRequired,
                 park_net::Error::Dns => SourceFailure::Dns,
+                park_net::Error::AddressRejected => SourceFailure::AddressRejected,
+                park_net::Error::Proxy => SourceFailure::Proxy,
                 park_net::Error::Connection => SourceFailure::Connection,
                 park_net::Error::Storage => SourceFailure::Storage,
                 _ => SourceFailure::Unavailable,

@@ -129,6 +129,7 @@ fn discovery_site(entry: &park_runtime::Installed, manifest: Option<&Value>) -> 
         "key":entry.key, "name":manifest["name"], "category":entry.category_override.as_deref().or(manifest["category"].as_str()), "type":manifest["type"], "color":manifest["color"],
         "lorebooks":manifest["feeds"].as_array().is_some_and(|feeds| feeds.iter().any(|f| f["key"]=="lorebooks")),
         "feed":manifest["feeds"].as_array().is_some_and(|rows| !rows.is_empty()),
+        "language":manifest["language"].as_str().unwrap_or_default(),
         "entryFeed":manifest["feeds"].as_array().and_then(|feeds|
             feeds.iter().find(|feed| feed["key"] == manifest["defaultFeed"]).or_else(|| feeds.first())),
         "description":manifest["description"], "linkPatterns":manifest["linkPatterns"], "idPattern":manifest["idPattern"], "enabled":entry.enabled!=Some(false),

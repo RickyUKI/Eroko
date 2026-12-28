@@ -1,5 +1,5 @@
 //! Packaged upgrades never touch private state. Hosts that do not opt into
-//! manifest validation keep the original five byte-pinned transitions.
+//! manifest validation keep five byte-pinned transitions.
 use super::*;
 use sha2::{Digest, Sha256};
 
@@ -14,17 +14,17 @@ struct Patch {
 const PATCHES: &[Patch] = &[
     Patch {
         key: "gamcore",
-        before: "0.0.3",
-        old_hash: "afdc0ba6afc5b73eee78ee60cc66225b7408b12e5bcdfcb9218e7e213728c108",
-        after: "0.0.4",
-        new_hash: "d4bf11d12ad1dc891530e56848fef053533e6d76beb0ca3a32be9e024e4b3178",
+        before: "0.0.4",
+        old_hash: "d4bf11d12ad1dc891530e56848fef053533e6d76beb0ca3a32be9e024e4b3178",
+        after: "0.0.5",
+        new_hash: "45e169e6ecfc320e13a1e748eee70f5ef9664d74f4f03636cad051dc131ddac8",
     },
     Patch {
         key: "catalog-fc2",
-        before: "0.0.12",
-        old_hash: "7e1e3981ea9a413d7f4ef0bf0fdaf94b27195f12afe581b349c9d55954ccedf1",
-        after: "0.0.13",
-        new_hash: "19d68bf3e5613d6b2d2a0e8396017ecff31f64625ee9ea9fcdfab49848a52bf5",
+        before: "0.0.13",
+        old_hash: "19d68bf3e5613d6b2d2a0e8396017ecff31f64625ee9ea9fcdfab49848a52bf5",
+        after: "0.0.15",
+        new_hash: "74de2c1ade427688915318674acd1f42f30edff589c34f39fef04b5a5d13011b",
     },
     Patch {
         key: "yandex",
@@ -42,10 +42,10 @@ const PATCHES: &[Patch] = &[
     },
     Patch {
         key: "fansly",
-        before: "0.0.14",
-        old_hash: "ebd0a0f0b0f958ab89f8f9c49039650f157c37b896d439ec671f93e35ecb1b2f",
-        after: "0.0.15",
-        new_hash: "3ffd632707d27e08054099bfb34f1be6553f8d862b884f831b374424b780cc7b",
+        before: "0.0.15",
+        old_hash: "3ffd632707d27e08054099bfb34f1be6553f8d862b884f831b374424b780cc7b",
+        after: "0.0.16",
+        new_hash: "69508e3af5eda9b645c5ff92aab1996c7f0152f5ba1bc3ce5d6df4452d3e4b03",
     },
 ];
 

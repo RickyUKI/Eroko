@@ -93,7 +93,22 @@ pub enum SourceFailure {
     AccessDenied,
     #[error("not_found")]
     NotFound,
+    #[error("address_rejected")]
+    AddressRejected,
+    #[error("proxy")]
+    Proxy,
 }
+
+#[uniffi::export]
+pub fn valid_site_doh(endpoint: String) -> bool {
+    park_net::valid_doh(&endpoint)
+}
+
+#[uniffi::export]
+pub fn configure_site_doh(endpoint: String) -> bool {
+    park_net::configure_doh(&endpoint)
+}
+
 type Result<T> = std::result::Result<T, SourceFailure>;
 
 #[uniffi::export(callback_interface)]
@@ -186,6 +201,8 @@ impl From<park_runtime::Error> for SourceFailure {
             park_runtime::Error::Timeout => Self::Timeout,
             park_runtime::Error::Network => Self::Network,
             park_runtime::Error::Dns => Self::Dns,
+            park_runtime::Error::AddressRejected => Self::AddressRejected,
+            park_runtime::Error::Proxy => Self::Proxy,
             park_runtime::Error::Limit => Self::Limit,
             park_runtime::Error::Config => Self::Configuration,
             park_runtime::Error::Script => Self::Parse,
@@ -406,6 +423,8 @@ impl BrowserMediaBridge {
                 park_runtime::Error::Limit => park_net::Error::Limit,
                 park_runtime::Error::Connection => park_net::Error::Connection,
                 park_runtime::Error::Dns => park_net::Error::Dns,
+                park_runtime::Error::AddressRejected => park_net::Error::AddressRejected,
+                park_runtime::Error::Proxy => park_net::Error::Proxy,
                 park_runtime::Error::ReceiveTimeout | park_runtime::Error::Timeout => {
                     park_net::Error::Timeout
                 }
@@ -1032,6 +1051,18 @@ mod tests {
 
     #[test]
     fn firewall_block_has_a_distinct_user_facing_failure() {
+        assert!(matches!(
+            downloads::checked(
+                json!({"ok":false,"error":{"code":"BLOCKED","diagnostics":{"reason":"PRIVATE_ADDRESS"}}})
+            ),
+            Err(SourceFailure::AddressRejected)
+        ));
+        assert!(matches!(
+            downloads::checked(
+                json!({"ok":false,"error":{"code":"NETWORK","diagnostics":{"reason":"PROXY"}}})
+            ),
+            Err(SourceFailure::Proxy)
+        ));
         let response = json!({"ok":false,"error":{"code":"BLOCKED","status":403,
             "message":"站点拒绝了当前网络的访问，请更换网络或代理后重试"}});
         assert!(matches!(
