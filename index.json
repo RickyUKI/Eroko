@@ -5,8 +5,8 @@
     {
       "key": "google_lens",
       "name": "谷歌智能镜头",
-      "version": "0.0.10",
-      "description": "综合图片反搜；在应用内浏览器上传并查找完全匹配出处",
+      "version": "0.0.15",
+      "description": "综合图片反搜，使用整张图片查找出处",
       "i18n": {
         "zh-Hant": {
           "谷歌智能镜头": "Google 智慧鏡頭"
@@ -35,8 +35,8 @@
       "rankingOnly": false,
       "reverseSearchOnly": true,
       "metadataOnly": false,
-      "url": "https://raw.githubusercontent.com/RickyUKI/Eroko/8c876d020c6f17c2b28ba80aceec193c863ba2dd/assets/sources/google_lens.js",
-      "sha256": "1ec2fff4817af71c6a3145f30504c28e4b30066c56d732a903eee38e26b8e14f",
+      "url": "https://raw.githubusercontent.com/RickyUKI/Eroko/ad304bde0f5fb71fa938895136a3441ce4a36d8a/assets/sources/google_lens.js",
+      "sha256": "6d2f840104c78b5a21c7e7fc149204a6abc6e0b963a31f7df01bb6a3f9d03c8f",
       "apiVersion": 2,
       "minAppVersion": "0.9.2"
     },
@@ -58,7 +58,7 @@
     {
       "key": "baidu",
       "name": "百度",
-      "version": "0.0.8",
+      "version": "0.0.9",
       "description": "通用图片反搜；结果覆盖取决于百度识图索引",
       "i18n": {
         "zh-Hant": {
@@ -88,8 +88,8 @@
       "rankingOnly": false,
       "reverseSearchOnly": true,
       "metadataOnly": false,
-      "url": "https://raw.githubusercontent.com/RickyUKI/Eroko/8c876d020c6f17c2b28ba80aceec193c863ba2dd/assets/sources/baidu.js",
-      "sha256": "a0a626e0667a13ce3d74adac8644b3b449efae64733b99d5aef6e545db5ac1e2",
+      "url": "https://raw.githubusercontent.com/RickyUKI/Eroko/ad304bde0f5fb71fa938895136a3441ce4a36d8a/assets/sources/baidu.js",
+      "sha256": "9cbd1f57976fdee336f59453f2dcead7a0cbb94be61b1eb5878279f933133b82",
       "apiVersion": 2,
       "minAppVersion": "0.9.2"
     },
