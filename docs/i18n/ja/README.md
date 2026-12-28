@@ -2,11 +2,11 @@
 
 <p align="center"><img src="../../images/eroko/cover.svg" alt="Eroko · iPhone · iPad · Mac" width="100%"></p>
 
-<p align="center"><strong>Eroko は iPhone、iPad、Mac 向けの電子書籍リーダー兼メディアプレーヤーです。</strong></p>
+<p align="center"><strong>Eroko は複数のサイトのアダルトコンテンツをまとめて管理できる、iPhone・iPad・Mac 向けのオープンソースアプリです。</strong></p>
 
-複数のサイトから漫画、小説、動画、音声をまとめて検索し、アプリ内で読んだり再生したりできます。お気に入りをひとつのライブラリにまとめ、対応作品をダウンロードすればオフラインでも楽しめます。
+成人向けの漫画・動画・小説・音声作品を複数のサイトから一括検索できます。お気に入りをひとつにまとめ、作品の更新をチェックできます。プライバシーを守るために「表紙をぼかす」と「アプリロック」を有効にできます。
 
-> **18+** お住まいの地域の法律で認められる範囲でご利用ください。コンテンツは外部サイトが管理・配信しています。
+> **18+** コンテンツは外部サイトが保管・配信しています。18 歳以上で、お住まいの地域の成人年齢に達した方のみ、現地の法令に従ってご利用ください。
 
 [IPA をダウンロード](https://github.com/RickyUKI/Eroko/releases/latest) · [対応環境とインストール](PLATFORMS.md) · [サイト一覧](SITES.md) · [問題を報告](https://github.com/RickyUKI/Eroko/issues)
 

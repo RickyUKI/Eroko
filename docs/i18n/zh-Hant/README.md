@@ -2,11 +2,11 @@
 
 <p align="center"><img src="../../images/eroko/cover.svg" alt="Eroko · iPhone · iPad · Mac" width="100%"></p>
 
-<p align="center"><strong>Eroko 是適用於 iPhone、iPad 和 Mac 的電子書閱讀器與影音播放器。</strong></p>
+<h1 align="center">成人內容整合 · 18+</h1>
 
-一次搜尋多個網站的漫畫、小說、影片和音訊，在 App 內直接閱讀或播放。將喜歡的作品收藏到同一個書庫，支援下載的作品也能離線使用。
+Eroko 是一款適用於 **iPhone、iPad 和 Mac** 的開源成人內容整合與管理 App。透過站點外掛，你可以跨站搜尋成人影片、漫畫、小說和音聲，瀏覽排行榜，集中管理收藏與訂閱。隱私設定提供模糊封面和應用程式鎖等選項。
 
-> **18+** 請在當地法律允許的範圍內使用。內容由第三方網站儲存及提供。
+> **僅限成年人使用。** 你須年滿 18 歲並達到所在地的法定成年年齡。作品由第三方網站提供及託管，請遵守當地法律與各網站的使用規則。
 
 [下載 IPA](https://github.com/RickyUKI/Eroko/releases/latest) · [平台與安裝](PLATFORMS.md) · [站點目錄](SITES.md) · [回報問題](https://github.com/RickyUKI/Eroko/issues)
 

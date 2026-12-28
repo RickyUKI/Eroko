@@ -2,11 +2,11 @@
 
 <p align="center"><img src="../../images/eroko/cover.svg" alt="Eroko · iPhone · iPad · Mac" width="100%"></p>
 
-<p align="center"><strong>Eroko es un lector y reproductor multimedia para iPhone, iPad y Mac.</strong></p>
+<p align="center"><strong>Eroko es una app de código abierto que reúne contenido para adultos de varios sitios en iPhone, iPad y Mac.</strong></p>
 
-Busca cómics, novelas, vídeos y audio en varios sitios. Lee o reproduce las obras en la app, reúne tus favoritos en una biblioteca y descarga las obras disponibles para disfrutarlas sin conexión.
+Busca cómics, vídeos, novelas y obras de audio para adultos en varios sitios a la vez. Organiza tus favoritos y consulta las novedades en un solo lugar. Para proteger tu privacidad, puedes activar «Difuminar portadas» y «Bloqueo de la app».
 
-> **18+** Usa Eroko solo donde lo permita la legislación local. Los sitios externos proporcionan y alojan el contenido.
+> **18+** El contenido lo proporcionan y alojan sitios de terceros. Para usar Eroko debes tener al menos 18 años, haber alcanzado la mayoría de edad en tu lugar de residencia y respetar la legislación local.
 
 [Descargar IPA](https://github.com/RickyUKI/Eroko/releases/latest) · [Plataformas e instalación](PLATFORMS.md) · [Catálogo de sitios](SITES.md) · [Informar de un problema](https://github.com/RickyUKI/Eroko/issues)
 

@@ -2,11 +2,11 @@
 
 <p align="center"><img src="../../images/eroko/cover.svg" alt="Eroko · iPhone · iPad · Mac" width="100%"></p>
 
-<p align="center"><strong>Eroko is a reader and media player for iPhone, iPad and Mac.</strong></p>
+<h1 align="center">Adult content aggregator · 18+</h1>
 
-Search multiple sites for comics, novels, videos and audio. Read or play them in the app, save favorites in one library and download supported titles for offline use.
+Eroko is an open-source app for discovering and organizing adult content on **iPhone, iPad and Mac**. Site plugins let you search across multiple sources for videos, comics, novels and audio, browse rankings, and keep favorites and subscriptions in one place. Privacy options include blurred covers and an app lock.
 
-> **18+** Use Eroko only where local law permits. Third-party sites provide and host the content.
+> **Adults only.** You must be at least 18 and of legal age in your jurisdiction. Third-party sites provide and host the content. Follow local laws and each site's terms of use.
 
 [Download IPA](https://github.com/RickyUKI/Eroko/releases/latest) · [Platforms and installation](PLATFORMS.md) · [Site catalog](SITES.md) · [Report an issue](https://github.com/RickyUKI/Eroko/issues)
 
