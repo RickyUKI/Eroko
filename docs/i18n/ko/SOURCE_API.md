@@ -4,7 +4,7 @@
 
 [빠른 시작](#빠른-시작) · [manifest 필드](#manifest-필드) · [메서드](#메서드) · [런타임 API](#런타임-api) · [오류 코드](#오류-코드) · [다국어](#다국어) · [배포](#배포)
 
-HentaiPark의 각 사이트는 독립된 JavaScript 플러그인입니다. 앱은 실행 중에 플러그인을 불러오며, 저장소에서 설치·업데이트·켜기·끄기를 **앱을 다시 빌드하지 않고** 할 수 있습니다. 공식 플러그인은 [`assets/sources/`](../../../assets/sources/)에 있으며 예제로 바로 참고할 수 있습니다.
+Eroko의 각 사이트는 독립된 JavaScript 플러그인입니다. 앱은 실행 중에 플러그인을 불러오며, 저장소에서 설치·업데이트·켜기·끄기를 **앱을 다시 빌드하지 않고** 할 수 있습니다. 공식 플러그인은 [`assets/sources/`](../../../assets/sources/)에 있으며 예제로 바로 참고할 수 있습니다.
 
 이 문서는 중국어 간체판이 기준입니다. 사이트 고유의 규칙은 플러그인에 두고, 통신·캐시·이미지 같은 공통 기능은 프레임워크가 제공합니다. 프레임워크는 사이트 이름으로 예외를 두지 않습니다.
 
@@ -12,7 +12,7 @@ HentaiPark의 각 사이트는 독립된 JavaScript 플러그인입니다. 앱�
 
 ### 실행 환경
 
-- 플러그인은 앱 안의 독립된 JS 엔진(Android와 Apple은 코어에 내장된 QuickJS, Web은 서버 하위 프로세스의 QuickJS, Windows는 헤드리스 WebView2)에서 실행되며 최신 JS와 `DOMParser`를 쓸 수 있습니다. 네이티브 계층이 암호화, 쿠키, 네이티브 HTTP를 제공합니다. 네이티브 HTTP에는 CORS 제한이 없고, 브라우저 통신과 미디어는 아래의 별도 규칙을 따릅니다.
+- 플러그인은 앱 안의 독립된 JS 엔진(QuickJS)에서 실행되며 최신 JS와 `DOMParser`를 쓸 수 있습니다. 네이티브 계층이 암호화, 쿠키, 네이티브 HTTP를 제공합니다. 네이티브 HTTP에는 CORS 제한이 없고, 브라우저 통신과 미디어는 아래의 별도 규칙을 따릅니다.
 - 호스트는 필요에 따라 런타임을 시작하고 해제합니다. 앱 시작 시 스크립트가 실행되거나 호출 간에 전역 변수가 유지된다고 가정하지 마세요.
 - 같은 런타임([`assets/runtime/park_runtime.js`](../../../assets/runtime/park_runtime.js))이 Node에서도 동작하므로 개발 중에 실제 사이트로 확인할 수 있습니다. Node 호스트는 개발용이며 신뢰할 수 없는 스크립트를 위한 샌드박스가 아닙니다.
 
@@ -52,14 +52,15 @@ Park.register({
 Use a temporary ignored local validation script; verify the relevant source flows with real requests.
 
 ```js
+// test/validate.mjs
 import { loadSource } from '../tools/source-runner/host.mjs';
 const { manifest } = await loadSource('nhentai.js');
 console.log(manifest.key, manifest.version);
 ```
 
-```powershell
+```sh
 npm ci --prefix 'tools/source-runner'
-node <local-validation-script>
+node test/validate.mjs
 ```
 
 ## manifest 필드
@@ -163,8 +164,6 @@ return { browser: {
 
 `siteUserAgent`, `siteRequestHeaders`, `siteCookieImport`는 클라이언트의 예약 키입니다. 플러그인은 이 사이트 설정을 선언하지 않으며 `this.config`로 값을 읽을 수 없습니다.
 
-Android 브라우저 요청은 지원되는 사이트 사용자 지정 헤더를 적용하고 다른 출처로 헤더가 유출되지 않도록 자동 리디렉션을 거부합니다. 브라우저가 금지하는 헤더는 설정 오류로 처리합니다. 사이트 창은 최초 탐색에만 헤더를 추가하며 사용자 지정 헤더가 있으면 다른 호스트로의 리디렉션을 차단합니다.
-
 `feeds[].options`, `searchFilters`, `settings`는 같은 형식을 씁니다.
 
 ```js
@@ -256,10 +255,9 @@ media: { mode: 'native', scope: 'session', origin: 'https://example.com' },
 - 선택 항목인 `media.referrerDomains`는 네이티브 동영상 미디어에서만 사용하며 유효한 공개 도메인을 최대 16개 지정합니다(하위 도메인 포함). 위 사이트 도메인 제한의 예외로 `Referer` 허용 출처만 추가합니다. `Origin`, 미디어 URL, 문서 탐색 또는 Cookie 권한은 확장하지 않으며 `imageNetwork`나 브라우저 미디어에는 사용할 수 없습니다.
 - 응답은 스트리밍 중에 크기를 제한하고 최종 주소를 다시 확인합니다. 재생목록 최대 2 MiB, 세그먼트 최대 32 MiB, AES-128 키는 정확히 16바이트입니다. 초과, 빈 응답, 허용되지 않은 주소는 모두 거부합니다.
 
-
 ### 격리와 보안
 
-- 각 플러그인은 **독립된** JS 환경 (Android·Apple·Web은 각자의 QuickJS 엔진, Windows는 각자의 헤드리스 WebView2)에서 실행되어 서로의 전역 객체를 볼 수 없습니다. 네이티브 브리지는 호출한 환경을 알기 때문에 스크립트가 다른 플러그인을 사칭할 수 없습니다.
+- 각 플러그인은 **독립된** JS 환경 (QuickJS)에서 실행되어 서로의 전역 객체를 볼 수 없습니다. 네이티브 브리지는 호출한 환경을 알기 때문에 스크립트가 다른 플러그인을 사칭할 수 없습니다.
 - 각 플러그인은 **독립된 쿠키 저장소**를 가지며, 요청은 자기 쿠키만 보내고 저장합니다.
 - Secure 쿠키는 HTTP로 보내지 않습니다. 인증 페이지 열기와 브라우저 쿠키 가져오기는 설치된 플러그인의 `domains`로 확인하며, 가져올 수 있는 보안 속성과 만료 시간을 유지합니다. 사이트 쿠키를 지우거나 제거하면 해당 브라우저 세션도 닫고 그 사이트의 브라우저 쿠키를 지웁니다. 브라우저의 사이트 쿠키는 시스템이 공유하므로 같은 사이트를 선언한 플러그인도 영향을 받습니다.
 - `domains`는 플러그인의 소속 사이트 (등록 가능한 도메인, 하위 도메인 포함)를 선언합니다. 이 사이트들의 쿠키만 내장 브라우저와 동기화되며 (Cloudflare 인증과 웹 로그인이 공유), 브라우저 모드의 `network.origin`도 여기에 속해야 합니다. 생략하면 `homepage`, `network.origin`, `account.cookieUrl/loginUrl`에서 추정합니다.
@@ -349,7 +347,7 @@ async resolveGameResource(workId, resourceId, channelId) {}
 
 표준 표지가 없는 게시물은 원본의 `coverImages`를 사용할 수 있습니다. `authorSearch`에는 검색 조건이나 확인된 작가 URL을 전달합니다.
 
-제작자의 전체 목록을 제공하는 `type: "search"` 결과는 `authorPlaylist: true`를 설정할 수 있습니다. 플러그인은 `videos`를 지원하고 `searchLink`로 동일 제작자의 모든 페이지를 사이트 순서대로 반환해야 합니다. Android는 재생목록을 로컬에 저장할 수 있습니다.
+제작자의 전체 목록을 제공하는 `type: "search"` 결과는 `authorPlaylist: true`를 설정할 수 있습니다. 플러그인은 `videos`를 지원하고 `searchLink`로 동일 제작자의 모든 페이지를 사이트 순서대로 반환해야 합니다.
 
 ```js
 {
@@ -419,7 +417,7 @@ WorkItem의 모든 필드에 더해:
 - `type: 'video', category: 'live'`는 3차원 공개 라이브이며 홈과 카테고리에 이미지 카드만 표시합니다. `videos()`는 현재 공개 방송의 HLS만 반환하며 비공개·유료·오프라인 방송을 재생 가능한 것처럼 반환하지 않습니다. 갱신되는 재생 목록을 사용하며 VOD 위치 복원·저장이나 다운로드는 지원하지 않습니다. 녹화는 사용자 조작으로 시작하며 초기 창 이후의 새 세그먼트만 저장합니다. 중지나 앱 종료 시 끝나고 재실행 후 자동 재개하지 않습니다. 독립 미디어 세션과 백그라운드 작업이 세그먼트를 검증·복호화하여 완전한 로컬 목록을 저장합니다. 재연결 시 미디어를 다시 확인하며 인코딩 경계나 장시간 녹화는 분할됩니다. 실패해도 저장된 내용은 보존합니다. 다중화 MPEG-TS만 지원하며 MAP/fMP4, 저지연 PART, BYTERANGE, GAP은 지원하지 않습니다.
 - VOD는 `#EXT-X-ENDLIST`가 있는 완전하고 연속적인 MPEG-TS 또는 fMP4 목록을 요구합니다. fMP4는 미디어 앞의 단일 `#EXT-X-MAP` 초기화 세그먼트만 지원하며 초기화 변경과 바이트 범위는 지원하지 않습니다. 초기화와 미디어를 모두 주소 승인, 내용 검증 및 로컬 재작성하고 오프라인 재생과 내보내기에도 초기화를 보존합니다. 라이브는 여전히 MPEG-TS만 지원하며 순환 목록과 discontinuity를 허용합니다. 양쪽 모두 `METHOD=AES-128`, `KEYFORMAT=identity` CBC/PKCS7과 16바이트 키를 지원합니다. 미디어 IV는 명시하거나 순번에서 유도하며 암호화된 초기화는 명시 IV가 필요합니다. 키는 세션 메모리에만 남습니다. SAMPLE-AES, 다른 KEYFORMAT, BYTERANGE, GAP은 지원하지 않으며 VOD는 discontinuity도 거부합니다. `#EXT-X-TOKEN`은 제거합니다.
 - HLS 목록과 MPEG-TS 세그먼트는 PNG `roUd` 래퍼(원본 또는 zlib 압축)를 지원합니다. 래퍼 해제 후 분석·검증·복호화하며, 해제된 데이터에도 목록 2 MiB, 세그먼트 32 MiB 제한이 적용됩니다. 플러그인은 `format: 'hls'`를 반환하며 추가 권한이 필요하지 않습니다.
-- 재생할 때는 `127.0.0.1`에만 바인딩된 무작위 포트와 무작위 토큰을 쓰며, 제한된 URL 등록부에서 검증된 세그먼트를 필요할 때 읽습니다. 세션을 닫으면 요청이 취소됩니다. HLS 오프라인 다운로드는 현재 Android만 지원하며, 세그먼트마다 검증하고 SHA-256을 저장하며 이어받기와 취소가 가능하고 마지막에 Media3로 MP4를 만듭니다. 완전한 파일만 오프라인 라이브러리에 들어갑니다. fMP4는 초기화와 미디어를 순서대로 저장하며 Media3 TS 변환을 사용하지 않습니다.
+- 재생할 때는 `127.0.0.1`에만 바인딩된 무작위 포트와 무작위 토큰을 쓰며, 제한된 URL 등록부에서 검증된 세그먼트를 필요할 때 읽습니다. 세션을 닫으면 요청이 취소됩니다. HLS 오프라인 저장 시 재생 목록과 세그먼트를 기기에 보관합니다.
 
 ### 소설: `textChapter`
 
@@ -440,9 +438,6 @@ async textChapter(id, chapterId) {
 ### 온라인 게임: `onlineGame`
 
 온라인 게임 플러그인은 `type: 'game', category: 'onlineGame'`을 선언하고 작품에 `mediaKind: 'game'`을 지정합니다. 실행 시 `onlineGame(workId)`는 `{kind: 'html', url, storageId?}`를 반환합니다. Flash는 `{kind: 'flash', url, player, storageId?}`로 SWF와 같은 호스트의 Ruffle 스크립트를 지정합니다. 주소는 인증 정보가 없는 HTTPS 443이어야 합니다. `storageId`는 사이트 내 고정 작품 ID이며 생략하면 workId를 사용하고 인증 정보를 포함하지 않습니다.
-
-웹에서는 선택 항목인 `resourceDomains`에 게임 하위 리소스용 도메인을 최대 32개 지정할 수 있습니다. 기본 문서와 iframe에는 기존 탐색 권한이 계속 적용됩니다.
-
 
 ### 게임: `gameResources` / `resolveGameResource`
 
@@ -646,7 +641,7 @@ Park.register({
 
 ### 버전과 업데이트 규칙
 
-- 플러그인은 공식 목록과 일치하는 minAppVersion(예: 0.9.2)을 선언해야 합니다. 현재 apiVersion은 2이며 HentaiPark 0.9.2 이상이 필요합니다. 업데이트와 URL 설치는 교체 전에 호환성을 확인하며, 호환되지 않으면 기존 플러그인을 유지합니다. 자동 알림은 바로 업데이트할 수 있는 항목과 앱 업데이트가 필요한 항목을 구분합니다. 이 버전 알림 끄기는 표시된 앱 또는 플러그인 버전에만 적용되며 재시작 후에도 유지됩니다. 수동 확인에는 영향을 주지 않습니다.
+- 플러그인은 공식 목록과 일치하는 minAppVersion(예: 0.9.2)을 선언해야 합니다. 현재 apiVersion은 2입니다. 플러그인 호스트 버전은 `pubspec.yaml`의 `plugin_host_version`으로 정하며 Eroko의 출시 버전과 별개입니다. 업데이트와 URL 설치는 교체 전에 호환성을 확인하며, 호환되지 않으면 기존 플러그인을 유지합니다. 자동 알림은 바로 업데이트할 수 있는 항목과 앱 업데이트가 필요한 항목을 구분합니다. 이 버전 알림 끄기는 표시된 앱 또는 플러그인 버전에만 적용되며 재시작 후에도 유지됩니다. 수동 확인에는 영향을 주지 않습니다.
 
 - 버전은 점으로 구분하고 앞에 0이 없는 음이 아닌 정수 세 개 (예: `0.0.1`)이며 부분마다 숫자로 비교합니다. 빠진 부분, 남는 부분, 프리릴리스 접미사는 받지 않습니다.
 - 공식 업데이트에는 스크립트 UTF-8 원문의 `sha256` (공백 정리나 줄바꿈 변환 없음)이 있어야 하고, 스크립트가 선언한 `key`, `version`은 인덱스와 같아야 합니다. `apiVersion`이 현재 앱 런타임과 정확히 같지 않으면 업데이트를 거부합니다.
@@ -654,19 +649,18 @@ Park.register({
 
 ### 앱 안의 공식 업데이트
 
-- '더 보기 → 사이트'와 '더 보기 → 정보 → 업데이트'의 '시작 시 플러그인 업데이트 확인'은 기본으로 켜져 있습니다. 실행할 때마다 공식 인덱스만 읽어 새 버전이 있으면 알리고, 사용자가 확인한 뒤 다운로드·검증·설치합니다. 포그라운드로 돌아올 때는 12시간 간격을 유지하며 실패해도 확인 시각을 기록합니다. 자동 확인을 꺼도 직접 확인할 수 있습니다. 설치된 내장·공식 플러그인만 확인하며, 새 플러그인을 자동 설치하거나 같은 key의 타사 플러그인을 넘겨받지 않습니다.
-- 설치할 때 식별, 버전, 출처, API, 다이제스트를 다시 검증하고 초기화와 상태 저장이 성공해야 완료됩니다. 실패하면 이전 스크립트와 사용자 상태를 유지하고, 설치 중 중단되면 다음 실행 때 복구합니다. 실행할 때 앱에 포함된 스크립트로 기존 플러그인을 덮어쓰지 않으며, 스크립트가 없으면 등록 정보와 사용자 데이터를 남기고 사용자가 복원하거나 업데이트할 때까지 기다립니다. '기본 제공 버전으로 되돌리기'는 확인 후 현재 앱에 포함된 버전으로 돌아갑니다.
-- 앱 업데이트도 기본으로 확인합니다. Android에서는 사용자가 확인하면 기기에 맞는 공식 APK를 앱 안에서 내려받고 크기, SHA-256, 패키지 이름, 버전, 서명을 검증한 뒤 시스템 설치 화면을 엽니다. 진행 표시, 취소, 다시 시도를 지원하며 공식 릴리스 페이지가 예비 입구입니다.
+- 자동 확인을 켜면 사이트 관리를 열 때마다 플러그인 업데이트를 확인합니다. 출처와 버전을 검토한 후 설치를 승인하세요. 호환되는 플러그인은 앱과 별도로 업데이트할 수 있습니다.
+- 설치 시 식별자, 버전, 출처, API 호환성 및 SHA-256을 확인합니다. 업데이트에 실패하면 이전 플러그인과 사용자 데이터를 유지합니다.
 
 ### 공식 플러그인 배포
 
-공식 플러그인은 `assets/sources/index.json`에서 관리합니다. `tools/publish_sources.mjs`는 목록과 런타임 선언을 오프라인으로 대조하고 변경되지 않는 스크립트 URL과 SHA-256을 포함한 배포 색인을 생성합니다. 로그인이나 사이트 메서드를 실행하지 않으므로 실제 요청 검증을 대신할 수 없습니다. 빌드와 배포 절차는 [개발 안내](../../DEVELOPMENT.md)를 참고하세요.
+공식 플러그인은 `assets/sources/index.json`에서 관리합니다. `tools/publish_sources.mjs`는 목록과 런타임 선언을 오프라인으로 대조하고 변경되지 않는 스크립트 URL과 SHA-256을 포함한 배포 색인을 생성합니다. 로그인이나 사이트 메서드를 실행하지 않으므로 실제 요청 검증을 대신할 수 없습니다. 빌드와 배포 절차는 [개발 안내](../../UPSTREAM.md)를 참고하세요.
 
 ### 빌드로 생성되는 플러그인
 
 Telegram 플러그인의 유일한 구현은 `assets/sources/telegram_entry.mjs`이며, `assets/sources/telegram.js`는 빌드로 생성되므로 직접 고치면 안 됩니다.
 
-```powershell
+```sh
 npm ci --prefix 'tools/source-runner'
 node tools/build_subscription_sources.mjs
 ```
@@ -675,10 +669,9 @@ node tools/build_subscription_sources.mjs
 
 ### `webVideo(id, episodeId)`
 
-
 웹 재생은 독립된 임시 세션에서 Cloudflare 인증을 처리합니다. 정확히 `challenges.cloudflare.com`인 인증 하위 프레임만 허용하며 해당 호스트로의 주 프레임 이동은 허용하지 않습니다. `network.confirmation`은 소스가 선언한 도메인에만 적용하고 외부 플레이어에는 적용하지 않습니다. 자동 처리가 끝나지 않으면 수동 조작을 위해 페이지를 유지하며 플레이어 Cookie는 가져오거나 내보내지 않습니다. `CONFIRM_REQUIRED`는 플러그인 안내를 유지하고 앱 내 확인 페이지에서 명시적으로 완료한 뒤 소스 세션을 동기화합니다. 원래 작업은 자동 재전송하지 않습니다.
 
-iXXX와 TubeSafari의 지원되는 출처는 네이티브 재생을 우선하며 이어 보기와 오프라인 저장을 지원합니다. 지원되지 않는 출처는 앱 내 웹 재생을 사용합니다. 웹 재생은 사이트 확인이 필요할 수 있으며 앱 다운로드와 정확한 이어 보기를 지원하지 않습니다. Android 웹 재생에는 격리 세션을 지원하는 최신 Android System WebView가 필요합니다.
+iXXX와 TubeSafari의 지원되는 출처는 네이티브 재생을 우선하며 이어 보기와 오프라인 저장을 지원합니다. 지원되지 않는 출처는 앱 내 웹 재생을 사용합니다. 웹 재생은 사이트 확인이 필요할 수 있으며 앱 다운로드와 정확한 이어 보기를 지원하지 않습니다.
 
 런타임은 `capabilities.webVideo`를 자동으로 내보냅니다. `webVideo`만 구현하면 앱 내 웹페이지를 엽니다. `videos`와 `webVideo`를 모두 구현하면 네이티브 재생을 우선하며 `videos`가 `UNSUPPORTED`를 반환할 때만 웹 재생으로 전환합니다. HTTP, 네트워크, Cloudflare, 로그인, 파싱, 삭제 및 취소 오류는 그대로 표시합니다. 다운로드는 성공적으로 해석한 네이티브 미디어만 지원하며 웹페이지로 전환하지 않습니다.
 
@@ -691,10 +684,11 @@ return { url: "https://player.example.com/watch/1", navigationDomains: ["player.
 
 `rankings`는 `key`, `label`, `category`, `metric`, `options`로 정의합니다. 공식 순위 및 자료 플러그인은 `metadataOnly: true`를 쓰고 동적 옵션은 `rankingOptions(board)`로 제공합니다. `ranking(board, {page, offset, cursor, options})`는 작품 페이지를 반환하며 항목은 `id`, 원본 `rank`, `title`, `cover`, 선택적인 `keyword`, `subtitle`, HTTPS 상품 `url`을 포함합니다. 공동 순위를 유지합니다. 기존 소스는 `feed`를 지정하여 옵션을 상속하고 `feed()`를 재사용할 수 있습니다. 작품 필드를 유지하고 `workId`와 누락된 순위를 추가하여 상세 페이지를 엽니다. 판매 순위는 지정 분류를 검색합니다.
 
-소스와 단일 목록은 `main`에서 관리합니다. `sources`, `reverse-search`, `metadata`는 일반 사이트, 역검색 전용, 정보 전용 플러그인을 배포합니다. 순위와 작품 정보는 `metadata`로 통합되었으며 독립 순위 채널은 폐지되었습니다. 각 브랜치는 고정 커밋 URL과 SHA-256 색인만 보관합니다. 앱은 세 채널을 따로 읽고 잘못된 표시와 중복 key를 거부하며 업데이트 전에 확인을 요청합니다. 태그 번역은 `tag-translations`로 배포합니다.
+소스와 단일 목록은 `main`에서 관리합니다. `sources`, `reverse-search`, `metadata`는 일반 사이트, 역검색 전용, 정보 전용 플러그인을 배포합니다. 순위와 작품 정보는 `metadata`로 통합되었으며 독립 순위 채널은 폐지되었습니다. 각 브랜치는 고정 커밋 URL과 SHA-256 색인만 보관합니다. 앱은 세 채널을 따로 읽고 잘못된 표시와 중복 key를 거부하며 업데이트 전에 확인을 요청합니다.
 
-```powershell
-node tools/publish_sources.mjs --commit '<SHA>' --channel metadata --output '<本地输出文件>'
+```sh
+mkdir -p test
+node tools/publish_sources.mjs --commit "$(git rev-parse HEAD)" --channel metadata --output test/metadata.json
 ```
 
 ## 댓글과 콘텐츠 링크
@@ -765,11 +759,10 @@ liveChatEvent(state, event) {
 
 `browseLayout: 'list'` 또는 `'grid'`는 사이트 탐색, 분류, 필터 결과와 검색에 적용됩니다. 소설은 텍스트 목록, 기사와 게시물은 전용 표시, 음성 폴더는 실제 계층을 유지합니다. 홈과 분야 페이지는 항상 카드를 사용하며 표지가 없으면 콘텐츠 아이콘을 표시합니다.
 
-
 폼 action, 숨김 필드, 페이지 이동과 리디렉션은 원본 사이트에서 읽고 고정 경로·필드·매개변수 목록으로 제한하지 않습니다. 네이티브 미디어 헤더는 `requestHeaders: {'x-cdn-auth': {scope: 'playback-origin'}}`을 사용하며 확장자와 관계없이 현재 재생 출처와 동일한 출처의 허용된 리소스에만 전송합니다.
 
 ## 선술집
 
 선술집 소스는 `type: 'tavern', category: 'tavern'`을 선언하고 목록 항목에 `mediaKind: 'tavern'`과 `tavernKind: 'character' | 'lorebook'`을 지정합니다. `tavernAsset(id)`을 구현하면 해당 기능이 자동으로 공개됩니다. 전체 JSON은 `{kind, format: 'json', data}`, 표준 카드 메타데이터가 포함된 PNG는 `{kind: 'character', format: 'png', url}`을 반환합니다. URL과 모든 리디렉션은 선언된 도메인의 자격 증명이 없는 공개 HTTPS여야 하며 최대 12 MiB입니다. 표지만 있는 이미지나 외부 스크립트를 사용하지 마세요.
 
-공용 Rust 서비스를 쓰는 클라이언트와 Web 서버는 `{kind: 'character', format: 'charx', url}`도 지원합니다. 압축 파일 루트의 `card.json`을 JSON 캐릭터 카드로 저장합니다. 압축 파일은 최대 192 MiB까지 임시 파일에 저장합니다. 추출한 카드의 크기 제한은 12 MiB입니다.
+공용 Rust 서비스는 `{kind: 'character', format: 'charx', url}`도 지원합니다. 압축 파일 루트의 `card.json`을 JSON 캐릭터 카드로 저장합니다. 압축 파일은 최대 192 MiB까지 임시 파일에 저장합니다. 추출한 카드의 크기 제한은 12 MiB입니다.

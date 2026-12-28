@@ -4,7 +4,7 @@
 
 [Inicio rápido](#inicio-rápido) · [Campos del manifest](#campos-del-manifest) · [Métodos](#métodos) · [API del entorno](#api-del-entorno) · [Códigos de error](#códigos-de-error) · [Localización](#localización) · [Publicación](#publicación)
 
-Cada sitio de HentaiPark es un plugin JavaScript independiente. La app carga los plugins en tiempo de ejecución; se pueden instalar desde un repositorio, actualizar, activar o desactivar **sin recompilar la app**. Los plugins oficiales están en [`assets/sources/`](../../../assets/sources/) y sirven de ejemplo.
+Cada sitio de Eroko es un plugin JavaScript independiente. La app carga los plugins en tiempo de ejecución; se pueden instalar desde un repositorio, actualizar, activar o desactivar **sin recompilar la app**. Los plugins oficiales están en [`assets/sources/`](../../../assets/sources/) y sirven de ejemplo.
 
 La versión en chino simplificado de este documento es la de referencia. Las reglas de cada sitio viven en su plugin; la red, la caché y las imágenes las aporta el framework, que nunca trata un sitio de forma especial por su nombre.
 
@@ -12,7 +12,7 @@ La versión en chino simplificado de este documento es la de referencia. Las reg
 
 ### Entorno
 
-- Los plugins se ejecutan en su propio motor JS dentro de la app (QuickJS integrado en el núcleo en Android y Apple, QuickJS en un subproceso del servidor en Web, un WebView2 sin interfaz en Windows), con JS moderno y `DOMParser`. La capa nativa aporta criptografía, cookies y HTTP nativo; el HTTP nativo no tiene restricciones CORS, mientras que la red del navegador y los medios siguen sus propias reglas, descritas más abajo.
+- Los plugins se ejecutan en su propio motor JS dentro de la app (QuickJS), con JS moderno y `DOMParser`. La capa nativa aporta criptografía, cookies y HTTP nativo; el HTTP nativo no tiene restricciones CORS, mientras que la red del navegador y los medios siguen sus propias reglas, descritas más abajo.
 - El entorno de ejecución se inicia y se libera según sea necesario. No des por hecho que el script se ejecuta al iniciar la aplicación ni que las variables globales se conservan entre llamadas.
 - El mismo entorno ([`assets/runtime/park_runtime.js`](../../../assets/runtime/park_runtime.js)) funciona en Node, de modo que puedes probar contra sitios reales mientras desarrollas. El host de Node es una herramienta de desarrollo, no un entorno aislado para scripts no fiables.
 
@@ -52,14 +52,15 @@ Park.register({
 Use a temporary ignored local validation script; verify the relevant source flows with real requests.
 
 ```js
+// test/validate.mjs
 import { loadSource } from '../tools/source-runner/host.mjs';
 const { manifest } = await loadSource('nhentai.js');
 console.log(manifest.key, manifest.version);
 ```
 
-```powershell
+```sh
 npm ci --prefix 'tools/source-runner'
-node <local-validation-script>
+node test/validate.mjs
 ```
 
 ## Campos del manifest
@@ -163,8 +164,6 @@ Las fuentes que permiten acceso anónimo pero requieren iniciar sesión para las
 
 El cliente reserva `siteUserAgent`, `siteRequestHeaders` y `siteCookieImport`. Los complementos no declaran estos ajustes ni pueden leerlos mediante `this.config`.
 
-En Android, las solicitudes del navegador aplican las cabeceras personalizadas compatibles y rechazan las redirecciones automáticas para evitar filtrarlas a otros orígenes. Las cabeceras prohibidas por el navegador producen un error de configuración. Las ventanas del sitio solo las añaden a la navegación inicial y bloquean las redirecciones a otro host cuando hay cabeceras personalizadas.
-
 `feeds[].options`, `searchFilters` y `settings` comparten formato:
 
 ```js
@@ -267,10 +266,9 @@ media: { mode: 'native', scope: 'session', origin: 'https://example.com' },
 - `media.referrerDomains` es opcional, solo para medios de vídeo nativos y con un máximo de 16 dominios públicos válidos (incluidos subdominios). Amplía únicamente los orígenes permitidos de `Referer`, como excepción explícita a los dominios del sitio anteriores. No concede permisos adicionales de `Origin`, URL multimedia, navegación de documentos ni cookies, y no es válido para `imageNetwork` o medios de navegador.
 - Las respuestas se limitan en tamaño mientras llegan y se vuelve a comprobar su dirección final: listas de hasta 2 MiB, segmentos de hasta 32 MiB y claves AES-128 de exactamente 16 bytes. Se rechazan respuestas demasiado grandes o vacías y direcciones no permitidas.
 
-
 ### Aislamiento y seguridad
 
-- Cada plugin se ejecuta en su **propio** entorno JS (su propio motor QuickJS en Android, Apple y Web; su propio WebView2 sin interfaz en Windows), así que no ve las variables globales de los demás; el puente nativo sabe qué entorno lo llama, por lo que un script no puede hacerse pasar por otro plugin.
+- Cada plugin se ejecuta en su **propio** entorno JS (QuickJS), así que no ve las variables globales de los demás; el puente nativo sabe qué entorno lo llama, por lo que un script no puede hacerse pasar por otro plugin.
 - Cada plugin tiene su **propio almacén de cookies**: sus solicitudes solo llevan y guardan sus cookies.
 - Las cookies Secure nunca se envían por HTTP. Abrir páginas de verificación e importar cookies del navegador se comprueba contra los `domains` del plugin instalado, conservando los atributos de seguridad y la caducidad disponibles. Borrar las cookies de un sitio o desinstalarlo también cierra su sesión del navegador y borra sus cookies del navegador; esas cookies las comparte el sistema, así que los plugins que declaren el mismo sitio se ven afectados por esa limpieza.
 - `domains` declara a qué sitios pertenece un plugin (dominios registrables, con subdominios). Solo las cookies de esos sitios se sincronizan con el navegador integrado (compartido por la verificación de Cloudflare y el inicio de sesión web), y `network.origin` en modo navegador debe pertenecer a ellos. Si falta, se deduce de `homepage`, `network.origin` y `account.cookieUrl/loginUrl`.
@@ -360,7 +358,7 @@ Implementa `searchSuggestions(keyword, context = {})` para exportar `capabilitie
 
 Usa `coverImages` si la publicación carece de portada estándar. `authorSearch` acepta una consulta o la URL verificada del autor.
 
-Un resultado `type: "search"` para la lista completa de un creador puede incluir `authorPlaylist: true`. La fuente debe implementar `videos` y devolver todas las páginas del mismo creador mediante `searchLink`, en el orden del sitio. Android puede guardar la lista localmente.
+Un resultado `type: "search"` para la lista completa de un creador puede incluir `authorPlaylist: true`. La fuente debe implementar `videos` y devolver todas las páginas del mismo creador mediante `searchLink`, en el orden del sitio.
 
 ```js
 {
@@ -430,7 +428,7 @@ Devuelve `[{ quality: 1080, label: '1080P', url, headers?, format?, preferred?, 
 - `type: 'video', category: 'live'` identifica directos públicos en 3D con tarjetas solo de imagen. `videos()` devuelve el HLS de la sala pública actual; no inventes resultados reproducibles para salas privadas, de pago o desconectadas. Se usan listas móviles sin progreso VOD ni descargas. La grabación requiere una acción explícita y solo guarda segmentos posteriores a la ventana inicial. Termina al detenerla o salir de la aplicación, sin reanudarse al reiniciar. Una sesión independiente y una tarea en segundo plano validan y descifran cada segmento y guardan una lista local completa. Al reconectar se resuelve de nuevo el medio; los cambios de codificación y las grabaciones largas pueden crear nuevas partes. Se conservan los datos guardados si falla. Solo se admite MPEG-TS multiplexado; MAP/fMP4, PART de baja latencia, BYTERANGE y GAP no se admiten.
 - VOD requiere listas MPEG-TS o fMP4 completas y continuas con `#EXT-X-ENDLIST`. fMP4 admite un solo segmento de inicialización `#EXT-X-MAP` antes de los medios, sin cambios ni rangos de bytes. Se autorizan, validan y reescriben localmente ambos tipos de segmento; la reproducción sin conexión y la exportación conservan la inicialización. Los directos siguen usando MPEG-TS con listas móviles y discontinuidades. Ambos descifran `METHOD=AES-128`, `KEYFORMAT=identity` con CBC/PKCS7 y claves de 16 bytes. El IV de los medios es explícito o derivado de la secuencia; la inicialización cifrada exige un IV explícito. Las claves permanecen en la memoria de la sesión. No se admiten SAMPLE-AES, otros KEYFORMAT, BYTERANGE ni GAP; VOD tampoco admite discontinuidades. Se elimina `#EXT-X-TOKEN`.
 - Las listas HLS y los segmentos MPEG-TS admiten envolturas PNG `roUd` (sin compresión o con zlib). Se extraen antes de analizar, validar o descifrar, con límites de 2 MiB por lista y 32 MiB por segmento extraído. Los plugins siguen devolviendo `format: 'hls'` sin permisos adicionales.
-- La reproducción usa un puerto aleatorio ligado a `127.0.0.1` y un token aleatorio, y sirve bajo demanda segmentos verificados desde un registro limitado de URL; cerrar la sesión cancela las solicitudes. Las descargas HLS sin conexión solo funcionan en Android por ahora: cada segmento se verifica y se guarda su SHA-256, se pueden reanudar y cancelar, y Media3 crea al final un MP4; solo los archivos completos llegan a la biblioteca sin conexión. fMP4 conserva la inicialización y los medios en orden, sin conversión TS mediante Media3.
+- La reproducción usa un puerto aleatorio ligado a `127.0.0.1` y un token aleatorio, y sirve bajo demanda segmentos verificados desde un registro limitado de URL; cerrar la sesión cancela las solicitudes. HLS sin conexión conserva la lista de reproducción y los segmentos en el dispositivo.
 
 ### Novelas: `textChapter`
 
@@ -451,9 +449,6 @@ async textChapter(id, chapterId) {
 ### Juegos en línea: `onlineGame`
 
 Los plugins de juegos en línea declaran `type: 'game', category: 'onlineGame'` y las obras usan `mediaKind: 'game'`. Al jugar, `onlineGame(workId)` devuelve `{kind: 'html', url, storageId?}`; para Flash devuelve `{kind: 'flash', url, player, storageId?}` con un SWF y un script Ruffle del mismo host. Las URL deben ser HTTPS en el puerto 443 y no contener credenciales. `storageId` es la identidad estable del juego en el sitio; si se omite se usa workId y no debe incluir credenciales.
-
-En Web, la lista opcional `resourceDomains` admite hasta 32 dominios para los subrecursos del juego. Los permisos de navegación vigentes se siguen aplicando al documento principal y a los iframes.
-
 
 ### Juegos: `gameResources` / `resolveGameResource`
 
@@ -657,7 +652,7 @@ Un repositorio es un solo `index.json` en cualquier alojamiento estático. Los u
 
 ### Versiones y reglas de actualización
 
-- Los plugins deben declarar minAppVersion (por ejemplo, 0.9.2), coincidente con el índice oficial. El apiVersion actual es 2 y requiere HentaiPark 0.9.2 o posterior. Las actualizaciones y las instalaciones por URL comprueban la compatibilidad antes de sustituir el plugin; si no es compatible, se conserva el instalado. Los avisos automáticos separan las actualizaciones compatibles de las que requieren una app más reciente. Ignorar esta versión solo silencia las versiones de la app o de los plugins indicadas, persiste tras reiniciar y no afecta a las comprobaciones manuales.
+- Los plugins deben declarar minAppVersion (por ejemplo, 0.9.2), coincidente con el índice oficial. El apiVersion actual es 2. La versión del entorno de plugins procede de `plugin_host_version` en `pubspec.yaml` y es independiente de la versión de Eroko. Las actualizaciones y las instalaciones por URL comprueban la compatibilidad antes de sustituir el plugin; si no es compatible, se conserva el instalado. Los avisos automáticos separan las actualizaciones compatibles de las que requieren una app más reciente. Ignorar esta versión solo silencia las versiones de la app o de los plugins indicadas, persiste tras reiniciar y no afecta a las comprobaciones manuales.
 
 - Las versiones son tres enteros no negativos separados por puntos y sin ceros a la izquierda (p. ej. `0.0.1`), comparados numéricamente por partes; se rechazan partes de menos o de más y sufijos de prelanzamiento.
 - Las actualizaciones oficiales deben aportar el `sha256` del texto UTF-8 del script (sin recortar espacios ni convertir saltos de línea), y la `key` y la `version` del script deben coincidir con el índice; `apiVersion` debe ser exactamente la del entorno de la app o se rechaza la actualización.
@@ -665,19 +660,18 @@ Un repositorio es un solo `index.json` en cualquier alojamiento estático. Los u
 
 ### Actualizaciones oficiales en la app
 
-- «Buscar actualizaciones de plugins al iniciar», en Más → Sitios y Más → Acerca de → Actualizaciones, está activado por defecto: cada arranque solo lee el índice oficial, avisa de versiones nuevas y descarga, verifica e instala solo tras confirmar el usuario. Al volver al primer plano se respeta un intervalo de 12 horas y los fallos también registran la hora. Con las comprobaciones automáticas apagadas siguen funcionando las manuales. Solo se comprueban los plugins integrados y oficiales instalados; no se instalan plugins nuevos automáticamente ni se sustituyen plugins de terceros con la misma key.
-- La instalación vuelve a verificar identidad, versión, origen, API y resumen, y solo termina cuando la inicialización y el guardado del estado salen bien; si falla, se conservan el script antiguo y el estado del usuario, y una instalación interrumpida se recupera en el siguiente arranque. Arrancar nunca sobrescribe plugins instalados con los scripts incluidos; si falta un script, se conservan su registro y sus datos hasta que el usuario lo restaure o actualice. «Restaurar la versión integrada» vuelve, tras confirmar, a la versión incluida en el paquete actual.
-- Las actualizaciones de la app también se comprueban por defecto: en Android, tras confirmar, la app descarga el APK oficial adecuado, verifica tamaño, SHA-256, nombre de paquete, versión y firma y abre el instalador del sistema, con progreso, cancelación y reintento; la página oficial de versiones es la alternativa.
+- Si activas la comprobación automática, la gestión de sitios buscará actualizaciones de plugins al abrirse. Revisa el origen y la versión antes de confirmar. Los plugins compatibles se actualizan por separado.
+- El instalador comprueba la identidad, la versión, el origen, la compatibilidad de la API y el SHA-256. Si la actualización falla, se conservan el plugin anterior y los datos del usuario.
 
 ### Publicar los plugins oficiales
 
-Los plugins oficiales se mantienen en `assets/sources/index.json`. `tools/publish_sources.mjs` comprueba el índice y las declaraciones del entorno sin conexión y genera un índice de publicación con URL inmutables y SHA-256. No inicia sesión ni llama a métodos del sitio y no sustituye la verificación real. Los pasos de compilación y publicación están en la [guía de desarrollo](../../DEVELOPMENT.md).
+Los plugins oficiales se mantienen en `assets/sources/index.json`. `tools/publish_sources.mjs` comprueba el índice y las declaraciones del entorno sin conexión y genera un índice de publicación con URL inmutables y SHA-256. No inicia sesión ni llama a métodos del sitio y no sustituye la verificación real. Los pasos de compilación y publicación están en la [guía de desarrollo](../../UPSTREAM.md).
 
 ### Plugins generados
 
 La única implementación del plugin de Telegram es `assets/sources/telegram_entry.mjs`; `assets/sources/telegram.js` se genera y no debe editarse a mano:
 
-```powershell
+```sh
 npm ci --prefix 'tools/source-runner'
 node tools/build_subscription_sources.mjs
 ```
@@ -686,10 +680,9 @@ Usa [@mtproto/core 6.3.0](https://github.com/alik0211/mtproto-core) (GPL-3.0, [l
 
 ### `webVideo(id, episodeId)`
 
-
 La reproducción web resuelve Cloudflare en una sesión temporal aislada. Solo permite el marco de verificación exacto `challenges.cloudflare.com`, nunca la navegación principal a ese host. `network.confirmation` solo se aplica a los dominios declarados por la fuente, no a reproductores externos. Si la verificación automática no termina, la página permanece disponible para el usuario; no se importan ni exportan cookies del reproductor. `CONFIRM_REQUIRED` conserva el mensaje del plugin y permite completar la verificación en la app y sincronizar la sesión de la fuente, sin repetir la operación original.
 
-Los proveedores compatibles de iXXX y TubeSafari priorizan la reproducción nativa, con reanudación y guardado sin conexión. Los demás usan reproducción web integrada, que puede requerir confirmación del sitio y no permite descargas de la app ni reanudación precisa. En Android, la reproducción web requiere un Android System WebView reciente con sesiones aisladas.
+Los proveedores compatibles de iXXX y TubeSafari priorizan la reproducción nativa, con reanudación y guardado sin conexión. Los demás usan reproducción web integrada, que puede requerir confirmación del sitio y no permite descargas de la app ni reanudación precisa.
 
 El entorno exporta `capabilities.webVideo` automáticamente. Si solo se implementa `webVideo`, abre una página web integrada. Si se implementan `videos` y `webVideo`, prioriza la reproducción nativa y solo pasa a la web cuando `videos` devuelve `UNSUPPORTED`. Los errores de HTTP, red, Cloudflare, inicio de sesión, análisis, contenido eliminado y cancelación se muestran sin cambios. Las descargas requieren medios nativos resueltos correctamente y nunca pasan a una página web.
 
@@ -702,10 +695,11 @@ return { url: "https://player.example.com/watch/1", navigationDomains: ["player.
 
 `rankings` declara listas mediante `key`, `label`, `category`, `metric` y `options`. Los complementos oficiales de clasificaciones y fichas usan `metadataOnly: true`; `rankingOptions(board)` ofrece las opciones dinámicas. `ranking(board, {page, offset, cursor, options})` devuelve una página de obras con `id`, `rank` original, `title`, `cover` y campos opcionales `keyword`, `subtitle` y `url` HTTPS del producto. Se conservan los empates. Una fuente existente puede declarar `feed`: hereda sus opciones si se omiten y reutiliza `feed()`, conserva los campos y añade `workId` y el puesto si falta, para abrir los detalles. Las entradas comerciales buscan en la categoría declarada.
 
-El código y catálogo único se mantienen en `main`. Las ramas `sources`, `reverse-search` y `metadata` distribuyen sitios, búsqueda inversa e información independiente. Las clasificaciones y la información de obras comparten `metadata`; el canal independiente de clasificaciones se ha retirado. Cada rama contiene un índice con URL inmutables y SHA-256. La app lee los tres canales por separado, rechaza marcas incorrectas y claves duplicadas y pide confirmación antes de actualizar. Las etiquetas usan `tag-translations`.
+El código y catálogo único se mantienen en `main`. Las ramas `sources`, `reverse-search` y `metadata` distribuyen sitios, búsqueda inversa e información independiente. Las clasificaciones y la información de obras comparten `metadata`; el canal independiente de clasificaciones se ha retirado. Cada rama contiene un índice con URL inmutables y SHA-256. La app lee los tres canales por separado, rechaza marcas incorrectas y claves duplicadas y pide confirmación antes de actualizar.
 
-```powershell
-node tools/publish_sources.mjs --commit '<SHA>' --channel metadata --output '<本地输出文件>'
+```sh
+mkdir -p test
+node tools/publish_sources.mjs --commit "$(git rev-parse HEAD)" --channel metadata --output test/metadata.json
 ```
 
 ## Comentarios y enlaces de contenido
@@ -776,11 +770,10 @@ liveChatEvent(state, event) {
 
 `browseLayout: 'list'` o `'grid'` controla la navegación, categorías, resultados filtrados y búsqueda del sitio. Las novelas usan listas de texto; artículos y publicaciones conservan su presentación, y las carpetas de audio su jerarquía real. Inicio y páginas de categorías generales siempre usan tarjetas e iconos de contenido cuando falta una portada.
 
-
 Lee acciones de formularios, campos ocultos, paginación y redirecciones del sitio sin listas fijas de rutas, campos o parámetros. Los encabezados nativos usan `requestHeaders: {'x-cdn-auth': {scope: 'playback-origin'}}` y solo se envían a recursos autorizados del origen de reproducción actual, sin limitar extensiones.
 
 ## Taberna
 
 Una fuente de taberna declara `type: 'tavern', category: 'tavern'` y usa `mediaKind: 'tavern'` y `tavernKind: 'character' | 'lorebook'` en sus elementos. `tavernAsset(id)` publica esa capacidad: devuelve el JSON completo como `{kind, format: 'json', data}`, o un PNG con metadatos de tarjeta como `{kind: 'character', format: 'png', url}`. La URL y cada redirección deben usar HTTPS público sin credenciales dentro de los dominios declarados; límite: 12 MiB. No devuelvas una imagen que solo sea portada ni ejecutes scripts externos.
 
-Los clientes que usan el servicio compartido de Rust y el servidor web también aceptan `{kind: 'character', format: 'charx', url}`. Guardan el archivo `card.json` de la raíz como ficha JSON. El archivo comprimido se guarda en un archivo temporal de hasta 192 MiB. La ficha extraída tiene un límite de 12 MiB.
+El servicio compartido de Rust acepta tarjetas de personaje con el formato `{kind: 'character', format: 'charx', url}`. Guarda el archivo `card.json` de la raíz como ficha JSON. El archivo comprimido se guarda en un archivo temporal de hasta 192 MiB. La ficha extraída tiene un límite de 12 MiB.

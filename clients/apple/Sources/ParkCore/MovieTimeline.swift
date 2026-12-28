@@ -28,6 +28,19 @@ public struct MovieTimeline: Equatable, Sendable {
     }
   }
 
+  /// Inline players share the edges with system navigation. In a multi-item
+  /// gallery only the timeline or a fullscreen player owns horizontal drags.
+  public static func acceptsPan(startX: Double, width: Double, fullscreen: Bool, inMediaPager: Bool) -> Bool {
+    guard width > 0 else { return false }
+    return fullscreen || (!inMediaPager && startX >= 24 && startX <= width - 24)
+  }
+
+  /// A full-width swipe covers up to two minutes, relative to touch-down.
+  public func panTarget(from start: Double, translation: Double, width: Double) -> Double {
+    let span = min(120, bounds.upperBound - bounds.lowerBound)
+    return clamped(start + translation / max(1, width) * span)
+  }
+
   /// Drawing stays proportional to the complete duration, even across seek gaps.
   public func fraction(_ seconds: Double) -> Double {
     guard seconds > bounds.lowerBound else { return 0 }

@@ -30,16 +30,7 @@ pub(crate) fn source_key(key: &str) -> bool {
 
 #[cfg(test)]
 fn test_polyfills() -> String {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../clients");
-    let web = root.join("web/assets/runtime/polyfills.js");
-    let apple = root.join("apple/Generated/ParkSources/park_polyfills.js");
-    std::fs::read_to_string(web)
-        .or_else(|e| {
-            if e.kind() == std::io::ErrorKind::NotFound {
-                std::fs::read_to_string(apple)
-            } else {
-                Err(e)
-            }
-        })
-        .expect("build the Web polyfills or generate the Apple resource bundle")
+    let apple = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../clients/apple/Generated/ParkSources/park_polyfills.js");
+    std::fs::read_to_string(apple).expect("generate the Apple resource bundle before testing")
 }

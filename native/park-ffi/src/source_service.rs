@@ -44,7 +44,6 @@ pub use manual_read::{BrowseResult, ManualRead, PlaybackConfirmation};
 mod reverse;
 pub use reverse::{ReverseCandidates, ReverseHistory, ReverseQuery};
 mod library_updates;
-mod updates;
 pub use library_updates::HostFavoriteCheck;
 mod subscriptions;
 pub use subscriptions::{SubscriptionDimension, SubscriptionSite};
@@ -55,7 +54,6 @@ pub use recordings::LiveRecording;
 mod live_chat;
 pub use live_chat::{ChatMessage, LiveChatOutput};
 pub use plugins::{BundledScripts, PluginChange, PluginOffer, PluginUpdates};
-pub use updates::{AppRelease, UpdateProgress};
 
 #[derive(Debug, thiserror::Error, uniffi::Error)]
 pub enum SourceFailure {

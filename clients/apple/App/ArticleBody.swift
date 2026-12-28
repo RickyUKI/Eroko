@@ -50,7 +50,7 @@ import ParkCore
         TabView(selection: Binding(get: { selection }, set: { select($0) })) {
           ForEach(media, id: \.self) { index in
             Group {
-              if selection == index { content(index) } else { Color.clear }
+              if selection == index { content(index, paged: media.count > 1) } else { Color.clear }
             }.tag(index)
           }
         }.tabViewStyle(.page(indexDisplayMode: .never))
@@ -66,7 +66,7 @@ import ParkCore
     }.nextCanvas()
   }
 
-  @ViewBuilder private func content(_ index: Int) -> some View {
+  @ViewBuilder private func content(_ index: Int, paged: Bool = false) -> some View {
     switch blocks[index] {
     case .image(let address):
       ArticlePicture(session: session, library: library, site: site, address: address,
@@ -74,7 +74,7 @@ import ParkCore
     case .video(let id, _):
       MovieReader(key: ChapterKey(source: site, workId: work.id, chapterId: id),
         title: work.title, incognito: true, showBack: false, tr: tr, back: { select(nil) },
-        library: library, postAttachment: work.videoAttachment(id)).id(index)
+        library: library, postAttachment: work.videoAttachment(id), inMediaPager: paged).id(index)
     case .text: EmptyView()
     }
   }

@@ -4,7 +4,7 @@
 
 [Quick start](#quick-start) · [Manifest fields](#manifest-fields) · [Methods](#methods) · [Runtime API](#runtime-api) · [Error codes](#error-codes) · [Localization](#localization) · [Publishing](#publishing)
 
-Every site in HentaiPark is a standalone JavaScript plugin. The app loads plugins at runtime; they can be installed from a repository, updated, enabled or disabled **without rebuilding the app**. The official plugins live in [`assets/sources/`](../../../assets/sources/) and make good examples.
+Every site in Eroko is a standalone JavaScript plugin. The app loads plugins at runtime; they can be installed from a repository, updated, enabled or disabled **without rebuilding the app**. The official plugins live in [`assets/sources/`](../../../assets/sources/) and make good examples.
 
 The Simplified Chinese version of this document is authoritative. Site rules stay in the plugin; networking, caching and images are provided by the framework, which never special-cases a site by name.
 
@@ -12,7 +12,7 @@ The Simplified Chinese version of this document is authoritative. Site rules sta
 
 ### Runtime environment
 
-- Plugins run in their own JS engine inside the app (embedded QuickJS in the core on Android and Apple, QuickJS in a server-side subprocess on Web, a headless WebView2 on Windows), with modern JS and `DOMParser`. The native layer provides crypto, cookies and native HTTP; native HTTP has no CORS restrictions, while browser networking and media follow their own rules below.
+- Plugins run in their own JS engine inside the app (QuickJS), with modern JS and `DOMParser`. The native layer provides crypto, cookies and native HTTP; native HTTP has no CORS restrictions, while browser networking and media follow their own rules below.
 - The host starts and releases runtimes as needed. Do not assume the script runs at app startup or that global variables persist between calls.
 - The same runtime ([`assets/runtime/park_runtime.js`](../../../assets/runtime/park_runtime.js)) also runs in Node, so you can smoke-test against real sites while developing. The Node host is a development tool, not a security sandbox for untrusted scripts.
 
@@ -52,14 +52,15 @@ Park.register({
 Use a temporary ignored local validation script; verify the relevant source flows with real requests.
 
 ```js
+// test/validate.mjs
 import { loadSource } from '../tools/source-runner/host.mjs';
 const { manifest } = await loadSource('nhentai.js');
 console.log(manifest.key, manifest.version);
 ```
 
-```powershell
+```sh
 npm ci --prefix 'tools/source-runner'
-node <local-validation-script>
+node test/validate.mjs
 ```
 
 ## Manifest fields
@@ -163,8 +164,6 @@ Sources that allow anonymous access but require login for recommendations declar
 
 The client reserves `siteUserAgent`, `siteRequestHeaders`, and `siteCookieImport`. Plugins do not declare these site settings and cannot read them through `this.config`.
 
-Android browser requests apply supported custom site headers and reject automatic redirects to prevent header leakage to other origins. Headers forbidden by the browser cause a configuration error. Site windows attach these headers to the initial navigation only and block cross-host redirects when custom headers are present.
-
 `feeds[].options`, `searchFilters` and `settings` share one format:
 
 ```js
@@ -267,10 +266,9 @@ media: { mode: 'native', scope: 'session', origin: 'https://example.com' },
 - Optional `media.referrerDomains` is limited to native video media and at most 16 valid public domains (including subdomains). It explicitly extends only the allowed `Referer` origins beyond the site domains above. It grants no extra `Origin`, media URL, document navigation or cookie permissions, and is invalid for `imageNetwork` or browser media.
 - Responses are size-limited while streaming and their final address is re-checked: playlists up to 2 MiB, segments up to 32 MiB, AES-128 keys exactly 16 bytes. Oversized or empty responses and disallowed addresses are rejected.
 
-
 ### Isolation and security
 
-- Each plugin runs in its **own** JS environment (its own QuickJS engine on Android, Apple and Web; its own headless WebView2 on Windows), so plugins can't see each other's globals; the native bridge knows which environment called it, so a script can't impersonate another plugin.
+- Each plugin runs in its **own** JS environment (QuickJS), so plugins can't see each other's globals; the native bridge knows which environment called it, so a script can't impersonate another plugin.
 - Each plugin has its **own cookie jar**: its requests carry and store only its own cookies.
 - Secure cookies are never sent over HTTP. Opening verification pages and importing browser cookies are checked against the installed plugin's `domains`, keeping available security attributes and expiry. Clearing a site's cookies or uninstalling also closes its browser session and clears that site's browser cookies; browser cookies are shared by the system, so plugins declaring the same site are affected by that clean-up.
 - `domains` declares which sites a plugin belongs to (registrable domains, subdomains included). Only these sites' cookies sync with the built-in browser (shared by Cloudflare verification and web sign-in), and `network.origin` in browser mode must belong to them. If omitted, they're derived from `homepage`, `network.origin` and `account.cookieUrl/loginUrl`.
@@ -360,7 +358,7 @@ Implement `searchSuggestions(keyword, context = {})` to export `capabilities.sea
 
 Use the publisher’s `coverImages` when a post has no standard cover. `authorSearch` accepts a search query or a verified author URL.
 
-For a complete creator video list, a `type: "search"` result may set `authorPlaylist: true`. The source must implement `videos` and return all pages for the same creator in site order via `searchLink`. Android can save the results as a local playlist.
+For a complete creator video list, a `type: "search"` result may set `authorPlaylist: true`. The source must implement `videos` and return all pages for the same creator in site order via `searchLink`.
 
 ```js
 {
@@ -430,7 +428,7 @@ Returns `[{ quality: 1080, label: '1080P', url, headers?, format?, preferred?, f
 - `type: 'video', category: 'live'` identifies public live streams in 3D, with image-only home and domain cards. `videos()` returns the current public room's HLS; never fabricate playable results for private, paid or offline rooms. Playback uses rolling playlists without VOD resume positions or downloads. Recording requires an explicit user action and saves only segments newer than the initial live window. It ends on stop or app exit and never resumes after restart. An independent media session and background task validate and decrypt each segment and commit a complete local playlist. Reconnection resolves fresh media; encoding boundaries and long recordings may start new parts. Previously committed content survives failure. Only muxed MPEG-TS is supported; MAP/fMP4, low-latency PART, BYTERANGE and GAP are unsupported.
 - VOD requires a complete, continuous MPEG-TS or fMP4 playlist with `#EXT-X-ENDLIST`. fMP4 accepts one `#EXT-X-MAP` initialization segment before media segments; changing initialization segments and byte ranges are unsupported. Initialization and media segments are authorized, validated and rewritten locally; offline playback and export retain the initialization segment. Live streams still require MPEG-TS and accept rolling playlists and discontinuities. Both decrypt `METHOD=AES-128`, `KEYFORMAT=identity` with CBC/PKCS7 and exactly 16-byte keys. Media IVs are explicit or sequence-derived; encrypted initialization segments require an explicit IV. Keys stay in session memory. SAMPLE-AES, other KEYFORMATs, BYTERANGE and GAP are unsupported; VOD also rejects discontinuities. Non-standard `#EXT-X-TOKEN` tags are removed.
 - HLS playlists and MPEG-TS segments support PNG `roUd` wrapping (raw or zlib-compressed). Unwrapping precedes parsing, validation or decryption, with decoded limits of 2 MiB per playlist and 32 MiB per segment. Plugins still return `format: 'hls'`; no extra permissions are required.
-- Playback uses a random port bound to `127.0.0.1` and a random token, serving verified segments on demand from a limited URL registry; closing the session cancels requests. HLS offline downloads are Android-only for now: each segment is verified and its SHA-256 saved, downloads can resume and be cancelled, and MPEG-TS is finally muxed with Media3 while fMP4 retains its initialization and media segments in order — only complete files reach the offline library.
+- Playback uses a random port bound to `127.0.0.1` and a random token, serving verified segments on demand from a limited URL registry; closing the session cancels requests. Offline HLS keeps the playlist and segments on device.
 
 ### Novels: `textChapter`
 
@@ -451,9 +449,6 @@ async textChapter(id, chapterId) {
 ### Online games: `onlineGame`
 
 Online game plugins declare `type: 'game', category: 'onlineGame'`; works set `mediaKind: 'game'`. On play, `onlineGame(workId)` returns `{kind: 'html', url, storageId?}`; Flash returns `{kind: 'flash', url, player, storageId?}`, with a SWF URL and a Ruffle script on the same host. URLs must use HTTPS on port 443 without credentials. `storageId` is the stable site-specific game identity, falling back to workId, and must not contain credentials.
-
-On Web, the optional `resourceDomains` array can list up to 32 domains for game subresources. The existing navigation permissions still apply to the main document and iframes.
-
 
 ### Games: `gameResources` / `resolveGameResource`
 
@@ -657,7 +652,7 @@ A repository is a single `index.json` on any static host. Users enter its addres
 
 ### Versions and update rules
 
-- Plugins must declare minAppVersion (for example 0.9.2), matching the official index. The current apiVersion is 2 and requires HentaiPark 0.9.2 or later. Updates and URL installations validate compatibility before replacing an installed plugin; incompatible updates leave the installed plugin unchanged. Automatic notifications separate compatible updates from those requiring a newer app. Ignore this version only suppresses the listed app or plugin versions, persists after restart, and does not affect manual checks.
+- Plugins must declare minAppVersion (for example 0.9.2), matching the official index. The current apiVersion is 2. The plugin host version comes from `plugin_host_version` in `pubspec.yaml`, independently of the Eroko release number. Updates and URL installations validate compatibility before replacing an installed plugin; incompatible updates leave the installed plugin unchanged. Automatic notifications separate compatible updates from those requiring a newer app. Ignore this version only suppresses the listed app or plugin versions, persists after restart, and does not affect manual checks.
 
 - Versions are three dot-separated non-negative integers without leading zeros (e.g. `0.0.1`), compared numerically per part; missing parts, extra parts and pre-release suffixes are rejected.
 - Official updates must provide the `sha256` of the script's UTF-8 text (no trimming or newline conversion), and the script's `key` and `version` must match the index; `apiVersion` must equal the app runtime's exactly, otherwise the update is refused.
@@ -665,19 +660,18 @@ A repository is a single `index.json` on any static host. Users enter its addres
 
 ### Official updates in the app
 
-- "Check plugin updates at startup", in More → Sites and More → About → Updates, is on by default: each launch reads only the official index, announces new versions, and downloads, verifies and installs only after the user confirms. Returning to the foreground keeps a 12-hour interval, and failures still record the check time. With automatic checks off, manual checks still work. Only installed built-in and official plugins are checked; new plugins aren't installed automatically and third-party plugins with the same key aren't taken over.
-- Installation re-verifies identity, version, origin, API and digest, and completes only after initialization and state persistence succeed; failures keep the old script and user state, and an interrupted install is recovered on next launch. Launching never overwrites installed plugins with bundled scripts; a missing script keeps its record and data until the user restores or updates it. "Restore built-in version" rolls back to the version in the current app package after confirmation.
-- App updates are also checked by default: on Android, after the user confirms, the app downloads the matching official APK, verifies size, SHA-256, package name, version and signature, then opens the system installer, with progress, cancel and retry; the official release page is the fallback.
+- When automatic checks are on, Eroko looks for plugin updates each time you open site management. Review the source and version, then confirm installation. Compatible plugins can update independently of the app.
+- The installer verifies identity, version, origin, API compatibility and SHA-256. A failed update preserves the previous plugin and user data.
 
 ### Publishing official plugins
 
-Official plugins are maintained in `assets/sources/index.json`. `tools/publish_sources.mjs` checks the index against runtime declarations offline and generates a release index with immutable script URLs and SHA-256. It does not sign in or call site methods, and cannot replace live verification. See the [development guide](../../DEVELOPMENT.md) for build and publishing steps.
+Official plugins are maintained in `assets/sources/index.json`. `tools/publish_sources.mjs` checks the index against runtime declarations offline and generates a release index with immutable script URLs and SHA-256. It does not sign in or call site methods, and cannot replace live verification. See the [development guide](../../UPSTREAM.md) for build and publishing steps.
 
 ### Generated plugins
 
 The Telegram plugin's only implementation is `assets/sources/telegram_entry.mjs`; `assets/sources/telegram.js` is generated and must not be edited by hand:
 
-```powershell
+```sh
 npm ci --prefix 'tools/source-runner'
 node tools/build_subscription_sources.mjs
 ```
@@ -686,10 +680,9 @@ It uses [@mtproto/core 6.3.0](https://github.com/alik0211/mtproto-core) (GPL-3.0
 
 ### `webVideo(id, episodeId)`
 
-
 Web playback handles Cloudflare in an isolated temporary session. Only the exact `challenges.cloudflare.com` verification frame is allowed, never main-frame navigation to that host. Age confirmation uses `network.confirmation` only on source-declared domains, not external players. If automatic checks cannot finish, the page remains available for manual handling; player cookies are never imported or exported. `CONFIRM_REQUIRED` preserves the plugin message and opens an in-app confirmation page to synchronize the source session after explicit completion, without replaying the original operation.
 
-Supported providers in iXXX and TubeSafari prefer native playback, with resume and offline saving. Other providers use in-app web playback, which may require site confirmation and does not support app downloads or precise resume. Android web playback requires a recent Android System WebView with isolated-session support.
+Supported providers in iXXX and TubeSafari prefer native playback, with resume and offline saving. Other providers use in-app web playback, which may require site confirmation and does not support app downloads or precise resume.
 
 The runtime exports `capabilities.webVideo` automatically. A plugin implementing only `webVideo` opens an in-app web page. When both `videos` and `webVideo` are implemented, native playback is preferred and falls back to the web page only when `videos` returns `UNSUPPORTED`. HTTP, network, Cloudflare, login, parse, removed-content and cancellation errors remain visible. Downloads require successfully resolved native media and never fall back to a web page.
 
@@ -702,10 +695,11 @@ return { url: "https://player.example.com/watch/1", navigationDomains: ["player.
 
 `rankings` declares boards with `key`, `label`, `category`, `metric` and `options`. Official ranking and metadata plugins use `metadataOnly: true`; `rankingOptions(board)` supplies dynamic options. `ranking(board, {page, offset, cursor, options})` returns a work page; each item includes `id`, original `rank`, `title`, `cover`, optional `keyword`, `subtitle` and an HTTPS product `url`. Preserve tied ranks. An existing source may declare `feed` on its board: options are inherited when omitted, and the runtime reuses `feed()` while retaining work fields and adding `workId` and any missing rank. Those entries open work details; commercial entries search the declared category.
 
-Source scripts and the single catalog stay on `main`. The `sources`, `reverse-search` and `metadata` branches distribute resource, reverse-search-only and information-only plugins respectively. Rankings and work information share `metadata`; the standalone rankings channel is retired. Each branch stores an index with immutable source URLs and SHA-256. The app reads all three independently, rejects mismatched channel markers and duplicate keys, and asks for confirmation before updates. Tag translations use `tag-translations`.
+Source scripts and the single catalog stay on `main`. The `sources`, `reverse-search` and `metadata` branches distribute resource, reverse-search-only and information-only plugins respectively. Rankings and work information share `metadata`; the standalone rankings channel is retired. Each branch stores an index with immutable source URLs and SHA-256. The app reads all three independently, rejects mismatched channel markers and duplicate keys, and asks for confirmation before updates.
 
-```powershell
-node tools/publish_sources.mjs --commit '<SHA>' --channel metadata --output '<本地输出文件>'
+```sh
+mkdir -p test
+node tools/publish_sources.mjs --commit "$(git rev-parse HEAD)" --channel metadata --output test/metadata.json
 ```
 
 ## Comments and content links
@@ -776,11 +770,10 @@ liveChatEvent(state, event) {
 
 `browseLayout: 'list'` or `'grid'` controls site browsing, categories, filtered results and site search. Novels default to text lists; article and community feeds retain their own presentation. Real audio folders retain their hierarchy. Home and domain pages always use cards; missing covers use content icons.
 
-
 Read form actions, hidden fields, pagination and redirects from the site without fixed path, field or parameter allow-lists. Native media headers use `requestHeaders: {'x-cdn-auth': {scope: 'playback-origin'}}`; values apply only to authorized resources at the current playback origin, regardless of extension.
 
 ## Tavern
 
 A tavern source declares `type: 'tavern', category: 'tavern'` and returns list items with `mediaKind: 'tavern'` and `tavernKind: 'character' | 'lorebook'`. Implementing `tavernAsset(id)` exports that capability. Return a complete JSON object as `{kind, format: 'json', data}`, or a PNG containing standard card metadata as `{kind: 'character', format: 'png', url}`. The URL and every redirect must use credential-free public HTTPS within declared domains; the limit is 12 MiB. Do not return a cover-only image or execute external scripts.
 
-Clients using the shared Rust service and the Web server also accept character cards as `{kind: 'character', format: 'charx', url}`. They read the root `card.json` and save it as a JSON character card. The archive is streamed to a temporary file with a 192 MiB limit. The extracted card is limited to 12 MiB.
+The shared Rust service accepts character cards as `{kind: 'character', format: 'charx', url}`. It reads the root `card.json` and saves it as a JSON character card. The archive is streamed to a temporary file with a 192 MiB limit. The extracted card is limited to 12 MiB.

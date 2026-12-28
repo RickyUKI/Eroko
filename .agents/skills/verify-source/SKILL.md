@@ -1,6 +1,6 @@
 ---
 name: verify-source
-description: 用真实请求验证一个或多个 HentaiPark 站点插件是否可用（首页、分页、搜索、详情、封面解码、章节/视频/正文/游戏资源）。修改插件后、发布前，或用户报告某站点失效时使用。
+description: 在修改或发布 Eroko 站点插件、排查站点故障时，验证首页、分页、搜索、详情、封面解码及声明的章节、视频、正文或游戏资源。
 ---
 
 # 验证站点插件
@@ -9,9 +9,9 @@ description: 用真实请求验证一个或多个 HentaiPark 站点插件是否�
 
 ## 准备
 
-验证时默认使用已成年状态，无需询问用户。仅在隔离测试环境中设置，原生端使用 `adultConfirmed: true`，Web 测试实例使用 `ageConfirmed: true`。直接创建 Web 浏览器执行器时传入 `adultConfirmed: () => true`。
+在独立的 Apple 模拟器或设备环境中验证。遵守原站的登录、年龄与访问要求，保留正常的网页确认流程。
 
-```powershell
+```sh
 npm ci --prefix 'tools/source-runner'
 ```
 
@@ -38,9 +38,9 @@ const page1 = await call('feed', manifest.defaultFeed, { page: 1, options: {} })
 
 ## 解读结果
 
-- `CLOUDFLARE`、`CONFIRM_REQUIRED` 或 HTTP 200 验证页：优先使用项目已有的无感交互框架处理，按 `docs/SOURCE_API.md` 的网络章节检查插件的 `network.mode`、`network.origin` 与 `network.confirmation`。Node 运行时无法完成浏览器验证，应转到具备框架能力的设备环境验证，不能直接判定插件失效。
-- 自动验证失败时定位插件接入、识别或完成条件，并复核原请求。修复任务中，站点规则改在插件，通用问题改在框架；保留 TLS 校验、域名限制和会话隔离。
-- 无感交互使用无预置验证 Cookie 的隔离设备会话，检查验证自动完成且原业务请求得到真实内容，再继续上述检查。保持框架的只读重试和写操作不重放限制，不自动执行登录、付费或回复。
+- `CLOUDFLARE`、`CONFIRM_REQUIRED` 或返回网页确认内容时，按 `docs/SOURCE_API.md` 核对插件声明。Node 无法完成浏览器确认，转到 Apple 客户端复核。
+- 网页确认结束后复核原请求。站点规则改在插件，通用问题改在框架。保留 TLS 校验、域名限制和会话隔离。
+- 使用无预置验证 Cookie 的独立会话测试从列表进入详情、阅读或播放。保留只读重试和写操作不重放限制，不自动执行登录、付费或回复。
 - 缺少设备时记录已检查的规则、失败步骤和仍需设备验证的行为。
 - `LOGIN_REQUIRED`：需要账号的功能，记录为未验证；不要使用或索要用户的真实账号。
 - `NETWORK` / 超时：先确认是不是需要代理（`network.vpnHint`），换网络重试一次再下结论。
@@ -50,4 +50,4 @@ const page1 = await call('feed', manifest.defaultFeed, { page: 1, options: {} })
 
 用表格列出每个站点每一步的结果和关键数据（条数、图片格式与尺寸、媒体类型），并单独列出没有验证到的步骤和原因。
 
-遇到站点验证时，补充无感交互所用平台、验证类型、自动处理结果及原业务请求结果；失败时说明根因、修复与复验结果，未解决时说明具体阻塞。
+遇到站点验证时记录设备、验证类型、用户确认后的原业务请求结果。失败时说明根因、修复和复验结果，未解决时说明具体阻塞。

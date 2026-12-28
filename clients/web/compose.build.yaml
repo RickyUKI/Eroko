@@ -1,7 +1,0 @@
-# Source builds only. Use after -f clients/web/compose.yaml.
-services:
-  web:
-    image: hentai-park-web:local
-    build:
-      context: ../..
-      dockerfile: clients/web/Dockerfile

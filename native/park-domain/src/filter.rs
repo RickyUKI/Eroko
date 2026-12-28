@@ -18,8 +18,7 @@ struct Preset {
     strong_entries: Vec<String>,
 }
 
-pub const BLOCK_VOCABULARY: &str =
-    include_str!("../../../clients/web/packages/domain-model/src/block-vocabulary.json");
+pub const BLOCK_VOCABULARY: &str = include_str!("block-vocabulary.json");
 static VOCABULARY: LazyLock<Vocabulary> = LazyLock::new(|| {
     serde_json::from_str(BLOCK_VOCABULARY).expect("invalid packaged block vocabulary")
 });

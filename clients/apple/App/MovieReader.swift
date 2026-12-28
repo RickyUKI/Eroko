@@ -1204,6 +1204,7 @@ struct MovieReader: View {
   var library: SourceLibrary? = nil
   var liveStream = false
   var postAttachment: Data? = nil
+  var inMediaPager = false
   var bundle: ChapterKey? = nil
   var recording: RecordingVolume? = nil
   var captions: [VoiceNode] = []
@@ -1681,7 +1682,7 @@ struct MovieReader: View {
     #if os(iOS)
       MovieTouchPlayer(player: player, enabled: phase == .active && !obscured && !changing && !transitioned,
         automaticNowPlaying: !voiceAudio && !incognito && !obscured,
-        chat: chatActive ? chat : nil, tr: tr,
+        chat: chatActive ? chat : nil, tr: tr, inMediaPager: inMediaPager,
         fullScreenChanged: { [weak playback] in playback?.presentingFullScreen = $0 })
         .accessibilityIdentifier("movie-player")
     #else
@@ -1726,6 +1727,7 @@ struct MovieReader: View {
   let chat: MovieChat?
   var tr: (String) -> String = { $0 }
   var short = false
+  var inMediaPager = false
   let fullScreenChanged: (Bool) -> Void
 
   func makeUIViewController(context: Context) -> MoviePlayerController {
@@ -1733,7 +1735,7 @@ struct MovieReader: View {
   }
 
   func updateUIViewController(_ controller: MoviePlayerController, context: Context) {
-    controller.configure(player: player, enabled: enabled, short: short, tr: tr,
+    controller.configure(player: player, enabled: enabled, short: short, inMediaPager: inMediaPager, tr: tr,
                          nowPlaying: automaticNowPlaying, fullScreenChanged: fullScreenChanged)
     if let chat {
       if (controller.overlay as? UIHostingController<MovieChatCanvas>)?.rootView.chat !== chat {

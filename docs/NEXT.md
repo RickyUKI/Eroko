@@ -1,30 +1,23 @@
-# HentaiPark Next 的 Apple 客户端与 Rust 核心
+# Eroko 的 Apple 客户端与 Rust 核心
 
-这份工程从 0.17.2（93）分出，沿用版本号、应用标识、站点插件协议和书库格式。新旧工程可以放在不同的目录中。使用相同签名和应用标识安装时，新包有可能更新已有安装。首次试用可使用空白模拟器或独立的开发签名标识。切换构建前请保留书库备份。
+工程依赖和签名见 [Apple 开发指南](BUILD_APPLE.md)，数据契约见[开发说明](DEVELOPMENT.md#数据语义)。
 
 ## 运行
 
-Apple Silicon Mac 上用 Xcode 打开 `clients/apple/Park.xcodeproj`，Scheme 选 `HentaiPark`。随工程提供 Rust 静态库、Swift 绑定和内置资源。只编译 SwiftUI 界面可直接运行，真机安装需要在 Signing & Capabilities 指定自己的团队。工程保留 iOS 15、macOS 12 的部署下限。
+从仓库根目录按[首次构建](BUILD_APPLE.md#首次构建)生成绑定、静态库和站点资源。在 Xcode 打开 `clients/apple/Eroko.xcodeproj`，选择 Eroko 方案和目标设备。首次试用建议使用独立模拟器，切换签名或应用标识前先备份书库。
 
-在项目根目录执行以下命令可编译无签名的 iOS 应用。安装到真机前仍需签名。
+在命令行验证未签名的 iOS 应用时使用以下命令。安装到真机前仍需自行签名。
 
 ```sh
-xcodebuild -project clients/apple/Park.xcodeproj -scheme HentaiPark \
+xcodebuild -project clients/apple/Eroko.xcodeproj -scheme Eroko \
   -destination 'generic/platform=iOS' -configuration Release \
-  -derivedDataPath build/ios ARCHS=arm64 ONLY_ACTIVE_ARCH=YES \
+  -derivedDataPath test/ios ARCHS=arm64 ONLY_ACTIVE_ARCH=YES \
   CODE_SIGNING_ALLOWED=NO CODE_SIGN_ENTITLEMENTS= build
 ```
 
 ## 重新生成核心
 
-Rust 改动后，重新生成静态库和 Swift 绑定，再编译客户端。需使用完整 Xcode 并具备 Python 3、Rust 与相应目标的编译环境。下列命令面向 Apple Silicon，沿用交付包内原有的 Web 兼容脚本。
-
-```sh
-rustup target add aarch64-apple-ios aarch64-apple-ios-sim aarch64-apple-darwin
-python3 tools/build_apple_core.py --arm64 --reuse-polyfills
-```
-
-完整重新生成 Web 兼容脚本时，应先按原仓库的开发指南安装 Web 依赖，去掉 `--reuse-polyfills`。需要 Intel 模拟器和 Intel Mac 时，额外安装 `x86_64-apple-ios`、`x86_64-apple-darwin` 并去掉 `--arm64`。脚本在临时工程对三个目标执行链接、版本与资源比对。全部通过后才写回生成物。
+修改 Rust、版本号或内置资源后，重新运行 `python3 tools/build_apple_core.py --arm64`。已有本地兼容脚本且相关依赖未变时可以追加 `--reuse-polyfills`。打包通用 Mac 应用时还需安装 `x86_64-apple-ios`、`x86_64-apple-darwin` 并去掉 `--arm64`。
 
 ## 代码入口
 

@@ -3,11 +3,13 @@
 **Eroko 基于 [twobirdsfly/Hentai-Park](https://github.com/twobirdsfly/Hentai-Park) 重构。** 原项目版权归 HentaiPark 贡献者及相应权利人所有。Eroko 为独立维护的衍生项目。原有版权、许可与免责声明均予以保留。
 
 - 修改者为 [RickyUKI](https://github.com/RickyUKI) 和 Eroko 贡献者，修改日期为 2026 年 12 月 16 日至 29 日。
-- 基于标识为 0.17.2（构建 93）的本地源码快照。该快照含有本地修改，与上游同名标签存在差异。保留[原始项目说明](README.upstream.md)、[核心文件摘要](tools/eroko-upstream.json)和[第三方许可声明](docs/licenses/README.md)。
+- 基于标识为 0.17.2（构建 93）的本地源码快照。该快照含有本地修改，与上游同名标签存在差异。保留[上游项目与历史说明](README.upstream.md)、[核心文件摘要](tools/eroko-upstream.json)和[第三方许可声明](docs/licenses/README.md)。
 - 本项目整体根据 [GNU Affero General Public License 第 3 版](LICENSE)（SPDX 标识 `AGPL-3.0-only`）发布。可依照该许可证使用、研究、修改及再分发。在适用法律允许的范围内，本软件不提供任何担保。具体权利、义务和责任限制以许可证原文为准。
 
 ## 本次修改
 
+- 2026 年 12 月 29 日发布 Eroko 0.10.10（构建 107），更新播放器的全屏切换、双击提示和竖屏滑动定位，改进 iPhone Duo 内外屏切换，更新多语言使用说明。具体范围见[版本说明](docs/EROKO.md#01010--构建-107)。
+- 2026 年 12 月 29 日将工程收敛到 Apple 平台，保留共享核心、插件及独立更新工具。站点运行时依赖和过滤词表已移出旧版网页客户端。
 - 2026 年 12 月 29 日发布 Eroko 0.10.9（构建 106），适配 iPhone Duo 的导航、漫画阅读和半折叠播放，重新设计播放器按钮和站点管理的批量更新入口。具体范围见[版本说明](docs/EROKO.md#0109--构建-106)。
 - 2026 年 12 月 29 日发布 Eroko 0.10.8（构建 105），选择性合入 [Hentai-Park v0.18.6](https://github.com/twobirdsfly/Hentai-Park/tree/e9df6b43783740a534580d86b00b71020ef22a54) 中的站点、检索、缓存、媒体下载和备份改动，适配 Eroko 的 Apple 客户端。具体范围见[版本说明](docs/EROKO.md#0108--构建-105)。
 - 2026 年 12 月 25 日发布 Eroko 0.10.7（构建 104），将[站点发布和选择性合并工具](docs/UPSTREAM.md)迁回主仓库。站点、反搜和资料各用独立分支分发，保留 0.10.6 的内置插件版本。
@@ -38,7 +40,7 @@
 - 重构 SwiftUI 导航、发现、搜索、详情、播放、阅读、资料库和设置等界面，调整缓存、并发调度、录制、下载与站点登录。
 - 修改 Rust 核心及 Apple 桥接层，新增独立引擎和上游核心合并工具。保留协议与存储兼容性。更新站点适配和回归测试。
 - 2026 年 12 月 17 日在 Apple 和 Web 的「关于」中加入源码入口，在许可页提供完整许可证与修改说明。此前 0.10.1 构建 95 的[源码快照](https://github.com/RickyUKI/Eroko/tree/e4d26abdee86ea1eba33ed86d8dde5416a210456)保留在本仓库。
-- 将上游的 GitHub 工作流和模板存放在 [tools/upstream-github](tools/upstream-github)，供查阅原构建流程使用，避免在衍生仓库自动执行上游发布任务。参考[工程说明](docs/EROKO.md)了解验证范围。
+- [上游工作流和模板存档](https://github.com/RickyUKI/Eroko/tree/v0.10.9/tools/upstream-github)可供查阅原构建流程。参考[工程说明](docs/EROKO.md)了解验证范围。
 
 ## 对应源代码
 

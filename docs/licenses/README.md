@@ -7,4 +7,4 @@
 - [EhTagTranslation](ehtagtranslation.txt)：标签翻译数据的许可文本。
 - [OpenCC](opencc.txt)：汉字转换数据的来源与许可。
 
-[演示素材署名](../media/CREDITS.md)列出界面展示素材和音效的来源。Flutter 依赖声明由构建工具汇总到应用的“开源许可证”页面。源站内容及服务不因客户端许可而获得转载授权。
+[演示素材署名](../media/CREDITS.md)列出界面展示素材和音效的来源。源站内容及服务不因客户端许可而获得转载授权。

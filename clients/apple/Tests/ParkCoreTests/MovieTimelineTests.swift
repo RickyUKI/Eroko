@@ -2,6 +2,27 @@ import XCTest
 import ParkCore
 
 final class MovieTimelineTests: XCTestCase {
+  func testInlineSwipeLeavesEdgesAndGalleryPagingAlone() {
+    for x in [5.0, 385.0] {
+      XCTAssertFalse(MovieTimeline.acceptsPan(startX: x, width: 390, fullscreen: false, inMediaPager: false))
+    }
+    XCTAssertTrue(MovieTimeline.acceptsPan(startX: 195, width: 390, fullscreen: false, inMediaPager: false))
+    XCTAssertFalse(MovieTimeline.acceptsPan(startX: 195, width: 390, fullscreen: false, inMediaPager: true))
+    XCTAssertTrue(MovieTimeline.acceptsPan(startX: 195, width: 390, fullscreen: true, inMediaPager: true))
+    XCTAssertFalse(MovieTimeline.acceptsPan(startX: 0, width: 0, fullscreen: true, inMediaPager: false))
+  }
+
+  func testPictureSwipeScalesWithWidthAndClampsToSeekableWindow() throws {
+    let video = try XCTUnwrap(MovieTimeline(now: 300, duration: 5400, seekable: []))
+    XCTAssertEqual(video.panTarget(from: 300, translation: 97.5, width: 390), 330)
+    XCTAssertEqual(video.panTarget(from: 300, translation: -211, width: 844), 270)
+    XCTAssertEqual(video.panTarget(from: 1, translation: -130, width: 390), 0)
+    XCTAssertEqual(video.panTarget(from: 5399, translation: 130, width: 390), 5400)
+    let live = try XCTUnwrap(MovieTimeline(now: 220, duration: .nan, seekable: [100...160, 200...240]))
+    XCTAssertEqual(live.panTarget(from: 220, translation: 100, width: 400), 230)
+    XCTAssertEqual(live.panTarget(from: 220, translation: -350, width: 400), 200)
+  }
+
   func testLocalFileWithoutSeekMetadata() throws {
     let timeline = try XCTUnwrap(MovieTimeline(now: .nan, duration: 120, seekable: []))
     XCTAssertFalse(timeline.live)

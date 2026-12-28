@@ -4,7 +4,7 @@
 
 [快速開始](#快速開始) · [manifest 欄位](#manifest-欄位) · [方法](#方法) · [執行時 API](#執行時-api) · [錯誤碼](#錯誤碼) · [國際化](#國際化) · [發布](#發布)
 
-HentaiPark 的每個站點都是一個獨立的 JavaScript 外掛。應用在執行時載入外掛，可以從倉庫安裝、更新、啟用或停用，**不需要重新編譯應用**。官方外掛位於 [`assets/sources/`](../../../assets/sources/)，可以直接當作示例。
+Eroko 的每個站點都是一個獨立的 JavaScript 外掛。應用在執行時載入外掛，可以從倉庫安裝、更新、啟用或停用，**不需要重新編譯應用**。官方外掛位於 [`assets/sources/`](../../../assets/sources/)，可以直接當作示例。
 
 本文以簡體中文版為準。站點業務規則留在外掛裡，通用網路、快取和圖片能力由框架提供；框架不按站點名稱做特例。
 
@@ -12,7 +12,7 @@ HentaiPark 的每個站點都是一個獨立的 JavaScript 外掛。應用在執
 
 ### 執行環境
 
-- 外掛執行在應用內獨立的 JS 引擎中（Android、Apple 為核心內嵌的 QuickJS，Web 為服務端子程序中的 QuickJS，Windows 為無介面 WebView2），有完整的現代 JS 與 `DOMParser`。原生層提供加解密、Cookie 和原生 HTTP；原生 HTTP 沒有 CORS 限制，瀏覽器網路和媒體請求遵循下文各自的規則。
+- 外掛執行在應用內獨立的 JS 引擎中（QuickJS），有完整的現代 JS 與 `DOMParser`。原生層提供加解密、Cookie 和原生 HTTP；原生 HTTP 沒有 CORS 限制，瀏覽器網路和媒體請求遵循下文各自的規則。
 - 宿主按需啟動或回收執行環境。外掛不能假設應用程式啟動時已執行指令碼，也不能依賴全域變數在多次呼叫之間保留。
 - 同一份執行時（[`assets/runtime/park_runtime.js`](../../../assets/runtime/park_runtime.js)）也能在 Node 中執行，開發時可以直接對真實站點做冒煙測試。Node 宿主只用於開發，不是不受信任指令碼的安全沙箱。
 
@@ -52,14 +52,15 @@ Park.register({
 Use a temporary ignored local validation script; verify the relevant source flows with real requests.
 
 ```js
+// test/validate.mjs
 import { loadSource } from '../tools/source-runner/host.mjs';
 const { manifest } = await loadSource('nhentai.js');
 console.log(manifest.key, manifest.version);
 ```
 
-```powershell
+```sh
 npm ci --prefix 'tools/source-runner'
-node <local-validation-script>
+node test/validate.mjs
 ```
 
 ## manifest 欄位
@@ -163,8 +164,6 @@ return { browser: {
 
 站點設定中的 `siteUserAgent`、`siteRequestHeaders` 和 `siteCookieImport` 由用戶端保留。外掛無需宣告這些欄位，也無法透過 `this.config` 讀取它們。
 
-Android 瀏覽器請求會套用支援的站點自訂請求標頭，並拒絕自動重新導向，避免標頭洩漏至其他來源。瀏覽器禁止腳本設定的標頭會產生設定錯誤。站點視窗只在首次導覽附加這些標頭，帶有自訂標頭的跨主機重新導向會遭到阻擋。
-
 `feeds[].options`、`searchFilters`、`settings` 使用同一種格式：
 
 ```js
@@ -256,10 +255,9 @@ media: { mode: 'native', scope: 'session', origin: 'https://example.com' },
 - `media.referrerDomains` 為選填，僅限原生影片媒體，最多 16 個有效公網網域（含子網域）。它只為 `Referer` 增加允許的來源，作為上述站點網域限制的明確例外；不擴大 `Origin`、媒體地址、文件導覽或 Cookie 權限，不得用於 `imageNetwork` 或瀏覽器媒體。
 - 響應流式限長並重新校驗響應地址：清單最多 2 MiB，單個分段最多 32 MiB，AES-128 金鑰必須 16 位元組；超限、空響應或不允許的地址一律拒絕。
 
-
 ### 隔離與安全
 
-- 每個外掛執行在**獨立的** JS 環境（Android、Apple、Web 各自一個 QuickJS 引擎，Windows 各自一個無介面 WebView2）中，彼此看不到全域性物件；原生橋只認呼叫來自哪個環境，外掛無法冒充其他外掛。
+- 每個外掛執行在**獨立的** JS 環境（QuickJS）中，彼此看不到全域性物件；原生橋只認呼叫來自哪個環境，外掛無法冒充其他外掛。
 - 每個外掛有**獨立的 Cookie 罐**：請求只會帶上、也只會儲存到自己的 Cookie。
 - Secure Cookie 不隨 HTTP 請求傳送。驗證頁開啟與瀏覽器 Cookie 匯入都按已安裝外掛的 `domains` 校驗，匯入保留可獲取的安全屬性與有效期。清除站點 Cookie 或解除安裝時，同時關閉對應瀏覽器會話並清理該站點的瀏覽器 Cookie；瀏覽器的站點 Cookie 由系統共享，因此宣告同一站點的外掛會受該站點清理的影響。
 - `domains` 宣告外掛所屬站點（可註冊域名，自動包含子域）。只有這些站點的 Cookie 會同步到內建瀏覽器（Cloudflare 驗證與網頁登入共用），瀏覽器模式的 `network.origin` 也必須屬於它們。省略時從 `homepage`、`network.origin`、`account.cookieUrl/loginUrl` 推導。
@@ -349,7 +347,7 @@ async resolveGameResource(workId, resourceId, channelId) {}
 
 貼文缺少標準封面時可提供原站的 `coverImages`。`authorSearch` 接受查詢或已確認的作者網址。
 
-對於完整的作者影片清單，`type: "search"` 結果可附加 `authorPlaylist: true`。外掛須實作 `videos`，並透過 `searchLink` 依原站順序回傳同一作者的全部分頁。Android 可將結果儲存為本機播放清單。
+對於完整的作者影片清單，`type: "search"` 結果可附加 `authorPlaylist: true`。外掛須實作 `videos`，並透過 `searchLink` 依原站順序回傳同一作者的全部分頁。
 
 ```js
 {
@@ -419,7 +417,7 @@ WorkItem 的全部欄位，再加：
 - `type: 'video', category: 'live'` 表示公開直播，歸入三次元，首頁與域頁僅顯示圖片卡片。`videos()` 只返回當前公開房間的 HLS；私密、收費或離線房間不得偽造可播放結果。應用使用滾動清單，不恢復或儲存點播進度，也不提供下載。使用者明確開始錄製後，只儲存初始視窗之後的新片段，停止或退出應用即結束，重啟不續錄。錄製使用獨立媒體會話與背景工作，逐段驗證、解密並儲存完整本地清單；斷線重新解析，編碼邊界與長錄製可分卷，失敗保留已儲存內容。僅支援音視訊多工 MPEG-TS，不支援 MAP/fMP4、低延遲 PART、BYTERANGE 或 GAP。
 - 點播要求帶 `#EXT-X-ENDLIST` 的完整、連續 MPEG-TS 或 fMP4 清單；fMP4 僅支援媒體片段之前的單個 `#EXT-X-MAP` 初始化段，不支援初始化段切換或範圍讀取。初始化段和片段都經位址授權、內容驗證與本地重寫，離線播放和匯出必須保留初始化段。直播仍僅支援 MPEG-TS，允許滾動清單與 discontinuity。兩者支援 `METHOD=AES-128`、`KEYFORMAT=identity` 的 CBC/PKCS7 解密，金鑰恰好 16 位元組，媒體 IV 明確提供或由序號推導；加密初始化段須明確提供 IV。金鑰僅留在會話記憶體。不支援 SAMPLE-AES、其他 KEYFORMAT、BYTERANGE、GAP；點播另不支援 discontinuity。非標準的 `#EXT-X-TOKEN` 會被移除。
 - HLS 清單與 MPEG-TS 分段支援 PNG `roUd` 封裝（原始或 zlib 壓縮）；框架先解包再解析、驗證或解密，解包後仍受清單 2 MiB、分段 32 MiB 限制。插件繼續回傳 `format: 'hls'`，不需額外權限。
-- 播放時使用只繫結 `127.0.0.1` 的隨機埠和隨機令牌，透過有限 URL 登錄檔按需讀取已驗證的分段，關閉會話即取消請求。HLS 離線下載目前只支援 Android：逐段驗證並儲存 SHA-256，可恢復、可取消，MPEG-TS 最後由 Media3 封裝為 MP4，fMP4 依序儲存初始化段與片段，完整成品才進入離線庫。
+- 播放時使用只繫結 `127.0.0.1` 的隨機埠和隨機令牌，透過有限 URL 登錄檔按需讀取已驗證的分段，關閉會話即取消請求。HLS 離線儲存會在裝置上保留播放清單和分段。
 
 ### 小說：`textChapter`
 
@@ -440,9 +438,6 @@ async textChapter(id, chapterId) {
 ### 線上遊戲: `onlineGame`
 
 線上遊戲外掛宣告 `type: 'game', category: 'onlineGame'`，作品填寫 `mediaKind: 'game'`。使用者開始遊玩時，`onlineGame(workId)` 回傳 `{kind: 'html', url, storageId?}`；Flash 回傳 `{kind: 'flash', url, player, storageId?}`，`url` 是 SWF，`player` 是同主機的 Ruffle 腳本。網址須為不含憑證、使用 443 埠的 HTTPS。`storageId` 是站點內穩定的作品識別碼；省略時使用 workId，不得包含憑證。
-
-Web 可透過選填的 `resourceDomains` 宣告最多 32 個遊戲子資源網域。此清單僅授權載入資源，主頁面與 iframe 繼續使用既有的導覽權限。
-
 
 ### 遊戲：`gameResources` / `resolveGameResource`
 
@@ -646,7 +641,7 @@ Park.register({
 
 ### 版本與更新規則
 
-- 外掛必須宣告 minAppVersion（例如 0.9.2），並與官方清單一致。目前 apiVersion 為 2，需要 HentaiPark 0.9.2 或更新版本。更新與網址安裝均在替換前檢查相容性；不相容時保留已安裝外掛。自動提示會區分可更新外掛與需要新版應用程式的外掛。「不再提醒」僅忽略目前列出的應用程式或外掛版本，重新啟動後保留，手動檢查不受影響。
+- 外掛必須宣告 minAppVersion（例如 0.9.2），並與官方清單一致。目前 apiVersion 為 2。外掛相容性採用 `pubspec.yaml` 的 `plugin_host_version`，與 Eroko 發布版本分開管理。更新與網址安裝均在替換前檢查相容性；不相容時保留已安裝外掛。自動提示會區分可更新外掛與需要新版應用程式的外掛。「不再提醒」僅忽略目前列出的應用程式或外掛版本，重新啟動後保留，手動檢查不受影響。
 
 - 版本必須是三段、點分隔、無前導零的非負整數（如 `0.0.1`），逐段按數字比較；不接受缺段、多段或預發布字尾。
 - 官方更新必須提供指令碼 UTF-8 原文的 `sha256`（不修剪空白、不轉換換行），指令碼宣告的 `key`、`version` 必須與索引一致；`apiVersion` 必須與當前應用執行時完全一致，否則拒絕更新。
@@ -654,19 +649,18 @@ Park.register({
 
 ### 應用內的官方更新
 
-- 「我的 → 站點」和「我的 → 關於 → 更新」中的「啟動時檢查外掛更新」預設開啟：每次啟動只讀取官方索引，發現新版本後提示，使用者確認後才下載、校驗並安裝。回到前臺時保留 12 小時間隔，失敗也記錄檢查時間。關閉自動檢查後仍可手動檢查。只檢查已安裝的內建外掛和官方外掛，不自動安裝新外掛，也不接管使用者自裝的同名第三方外掛。
-- 確認安裝時再次驗證身份、版本、來源、API 和摘要，等待初始化和狀態持久化成功才算完成；失敗保留舊指令碼和使用者狀態，安裝期間中斷的話下次啟動先恢復。啟動不會用安裝包內建的指令碼覆蓋已有外掛；指令碼缺失時保留登記資訊和使用者資料，等使用者明確恢復或更新。「恢復內建版本」經使用者確認後回退到當前安裝包中的版本。
-- 應用自身更新同樣預設檢查：Android 上使用者確認後在應用內下載適合裝置的官方 APK，校驗大小、SHA-256、包名、版本與簽名後調起系統安裝介面；支援進度、取消與重試，官方發布頁作為備用入口。
+- 開啟自動檢查後，每次進入「站點管理」都會檢查更新。請核對來源和版本，再確認安裝。相容的外掛可以獨立更新。
+- 安裝時會核對識別碼、版本、來源、API 相容性和 SHA-256。更新失敗時會保留原有外掛和使用者資料。
 
 ### 官方外掛的發布
 
-官方外掛維護 `assets/sources/index.json`，使用 `tools/publish_sources.mjs` 離線核對清單與執行時宣告，再產生含不可變指令碼網址和 SHA-256 的發布索引。離線檢查不執行登入或站點方法，不能取代真實請求驗證。建置與發布操作見[開發說明](../../DEVELOPMENT.md)。
+官方外掛維護 `assets/sources/index.json`，使用 `tools/publish_sources.mjs` 離線核對清單與執行時宣告，再產生含不可變指令碼網址和 SHA-256 的發布索引。離線檢查不執行登入或站點方法，不能取代真實請求驗證。建置與發布操作見[開發說明](../../UPSTREAM.md)。
 
 ### 構建生成的外掛
 
 Telegram 外掛的唯一實現是 `assets/sources/telegram_entry.mjs`，`assets/sources/telegram.js` 由構建生成，不得手改：
 
-```powershell
+```sh
 npm ci --prefix 'tools/source-runner'
 node tools/build_subscription_sources.mjs
 ```
@@ -675,10 +669,9 @@ node tools/build_subscription_sources.mjs
 
 ### `webVideo(id, episodeId)`
 
-
 網頁播放器在獨立暫存工作階段內處理 Cloudflare 驗證，只允許精確的 `challenges.cloudflare.com` 驗證子框架，不開放其主框架導覽。年齡確認僅在來源宣告網域內使用 `network.confirmation`，不套用至外部播放器。無法自動完成時保留網頁供使用者處理，不匯入或匯出播放器 Cookie。`CONFIRM_REQUIRED` 保留外掛提示，透過應用程式內「去確認」頁面處理，明確完成後同步來源工作階段，不自動重播原操作。
 
-iXXX 與 TubeSafari 已適配的來源優先使用原生播放器，支援續播與離線儲存；未適配的來源使用應用程式內網頁播放。網頁播放可能需要站點確認，不支援應用程式下載與精確續播；Android 需要支援獨立工作階段的較新版本 Android System WebView。
+iXXX 與 TubeSafari 已適配的來源優先使用原生播放器，支援續播與離線儲存；未適配的來源使用應用程式內網頁播放。網頁播放可能需要站點確認，不支援應用程式下載與精確續播。
 
 執行時自動匯出 `capabilities.webVideo`。僅實作 `webVideo` 時使用應用程式內網頁；同時實作 `videos` 和 `webVideo` 時優先原生播放。只有 `videos` 回傳 `UNSUPPORTED` 才自動轉用網頁；`HTTP`、`NETWORK`、`CLOUDFLARE`、登入、解析、下架或取消錯誤照常顯示。下載僅支援成功解析的原生媒體，不轉用網頁。
 
@@ -691,10 +684,11 @@ return { url: "https://player.example.com/watch/1", navigationDomains: ["player.
 
 `rankings` 以 `key`、`label`、`category`、`metric`、`options` 宣告榜單。官方排行榜與資料插件使用 `metadataOnly: true`；動態選項由 `rankingOptions(board)` 提供。`ranking(board, {page, offset, cursor, options})` 回傳作品頁；條目包含 `id`、原站 `rank`、`title`、`cover`，以及可選的 `keyword`、`subtitle`、HTTPS 商品 `url`，保留並列名次。現有內容源可宣告 `feed`：未指定選項時繼承該 feed，執行時複用 `feed()` 並保留作品欄位、補上 `workId` 和缺失名次，開啟作品詳情。商業榜則搜尋指定分類。
 
-原始碼與唯一清單在 `main` 維護。`sources`、`reverse-search`、`metadata` 分別分發資源站點、獨立反搜與獨立資料插件。排行榜與作品資料統一由 `metadata` 分發，獨立排行榜頻道已停用。各分支只保存固定提交 URL 與 SHA-256 的索引；應用程式獨立讀取三個頻道，拒絕標記不符與重複 key，更新前需使用者確認。標籤翻譯以 `tag-translations` 另行發布。
+原始碼與唯一清單在 `main` 維護。`sources`、`reverse-search`、`metadata` 分別分發資源站點、獨立反搜與獨立資料插件。排行榜與作品資料統一由 `metadata` 分發，獨立排行榜頻道已停用。各分支只保存固定提交 URL 與 SHA-256 的索引；應用程式獨立讀取三個頻道，拒絕標記不符與重複 key，更新前需使用者確認。
 
-```powershell
-node tools/publish_sources.mjs --commit '<SHA>' --channel metadata --output '<本地输出文件>'
+```sh
+mkdir -p test
+node tools/publish_sources.mjs --commit "$(git rev-parse HEAD)" --channel metadata --output test/metadata.json
 ```
 
 ## 留言與內容連結
@@ -765,11 +759,10 @@ liveChatEvent(state, event) {
 
 `browseLayout: 'list'` 或 `'grid'` 控制站內瀏覽、分類、篩選結果與搜尋。小說預設使用文字列表，文章與社群保留各自內容流，音聲目錄保留真實層級。首頁和領域頁一律使用卡片；缺少封面時使用內容圖示。
 
-
 表單 action、隱藏欄位、分頁與重新導向直接依原站解析，不維護路徑、欄位或參數白名單。原生媒體標頭使用 `requestHeaders: {'x-cdn-auth': {scope: 'playback-origin'}}`，不按副檔名限制，僅傳送至目前播放來源已授權的同源資源。
 
 ## 酒館
 
 酒館來源宣告 `type: 'tavern', category: 'tavern'`，列表作品填寫 `mediaKind: 'tavern'` 和 `tavernKind: 'character' | 'lorebook'`。實作 `tavernAsset(id)` 會自動匯出同名能力：回傳完整 JSON 物件 `{kind, format: 'json', data}`，或含標準卡片中繼資料的 PNG `{kind: 'character', format: 'png', url}`。下載位址與每次重新導向必須是宣告域內無憑據的公開 HTTPS；資源上限 12 MiB。不可回傳只有封面的圖片或執行外部腳本。
 
-共用 Rust 服務的用戶端和 Web 服務端也接受角色卡 `{kind: 'character', format: 'charx', url}`。用戶端讀取封裝根目錄的 `card.json`，並存為 JSON 角色卡。用戶端將最多 192 MiB 的封裝寫入暫存檔。解壓後的角色卡上限為 12 MiB。
+共用 Rust 服務也接受角色卡 `{kind: 'character', format: 'charx', url}`。用戶端讀取封裝根目錄的 `card.json`，並存為 JSON 角色卡。用戶端將最多 192 MiB 的封裝寫入暫存檔。解壓後的角色卡上限為 12 MiB。

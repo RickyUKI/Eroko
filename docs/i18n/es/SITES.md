@@ -4,7 +4,7 @@
 
 [Volver al inicio del proyecto](README.md)
 
-> **18+** Solo para adultos y donde lo permita la ley local. El contenido procede de sitios externos; HentaiPark no lo aloja.
+> **18+** Solo para adultos y donde lo permita la ley local. El contenido procede de sitios externos; Eroko no lo aloja.
 
 La lectura, reproducción, comentarios, suscripciones y descargas dependen de cada sitio. Consulta las opciones disponibles en la app. Las actualizaciones de sitios pueden exigir actualizar la app.
 
@@ -51,8 +51,6 @@ Puedes abrir publicaciones de myfans.jp desde las listas, las búsquedas, las cl
 xHamster y las grabaciones de KoreanBJ.club usan primero el reproductor nativo. Para formatos exclusivos del sitio, la aplicación abre la página de reproducción. La reproducción web no permite descargas en la aplicación.
 
 Juegos Shuishi ofrece recomendaciones, actualizaciones de recursos, filtros por etiquetas y búsqueda de juegos. Los recursos abren la página de descarga original, donde el usuario completa el reto matemático y Turnstile (si está activado). La aplicación no obtiene ni guarda URL temporales de archivos.
-
-En Android, toca el creador en un vídeo de Pornhub para ver su lista completa. Reproducir todo reúne todas las páginas antes de reproducirlas en el orden del sitio. La lista y el progreso se guardan localmente y pueden retomarse desde la página del creador o la biblioteca.
 
 El audio organizado en carpetas utiliza tarjetas en las listas y búsquedas, con un icono de auriculares cuando no hay portada. Al abrir una carpeta se puede explorar su jerarquía. La reproducción unida carga el audio y los subtítulos al seleccionar cada pista; la línea de tiempo completa aparece cuando se conocen todas las duraciones. Puede haber una breve espera entre pistas.
 

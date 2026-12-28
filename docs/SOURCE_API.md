@@ -4,7 +4,7 @@
 
 [快速开始](#快速开始) · [manifest 字段](#manifest-字段) · [方法](#方法) · [运行时 API](#运行时-api) · [错误码](#错误码) · [国际化](#国际化) · [发布](#发布)
 
-HentaiPark 的每个站点都是一个独立的 JavaScript 插件。应用在运行时加载插件，可以从仓库安装、更新、启用或停用，**不需要重新编译应用**。官方插件位于 [`assets/sources/`](../assets/sources/)，可以直接当作示例。
+Eroko 的每个站点都是一个独立的 JavaScript 插件。应用在运行时加载插件，可以从仓库安装、更新、启用或停用，**不需要重新编译应用**。官方插件位于 [`assets/sources/`](../assets/sources/)，可以直接当作示例。
 
 本文是插件协议的唯一说明。站点业务规则留在插件里，通用网络、缓存和图片能力由框架提供；框架不按站点名称做特例。
 
@@ -12,7 +12,7 @@ HentaiPark 的每个站点都是一个独立的 JavaScript 插件。应用在运
 
 ### 运行环境
 
-- 插件运行在应用内独立的 JS 引擎中（Android、Apple 为核心内嵌的 QuickJS，Web 为服务端子进程中的 QuickJS，Windows 为无界面 WebView2），有完整的现代 JS 与 `DOMParser`。原生层提供加解密、Cookie 和原生 HTTP；原生 HTTP 没有 CORS 限制，浏览器网络和媒体请求遵循下文各自的规则。
+- 插件运行在应用内独立的 JS 引擎中（QuickJS），有完整的现代 JS 与 `DOMParser`。原生层提供加解密、Cookie 和原生 HTTP；原生 HTTP 没有 CORS 限制，浏览器网络和媒体请求遵循下文各自的规则。
 - 宿主按需启动或回收运行时。插件不能假定应用启动时已执行脚本，也不能依赖全局变量在多次调用之间保留。
 - 同一份运行时（[`assets/runtime/park_runtime.js`](../assets/runtime/park_runtime.js)）也能在 Node 中运行，开发时可以直接对真实站点做冒烟测试。Node 宿主只用于开发，不是不受信任脚本的安全沙箱。
 
@@ -49,7 +49,7 @@ Park.register({
 
 ### 在 Node 中试跑
 
-在本地安装共享 runner 依赖，并在被忽略的本地验证目录中创建临时冒烟脚本。示例只载入 manifest；修改插件时还要用真实请求验证首页、第二页、搜索、详情、封面解码，以及章节或视频媒体。
+在本地安装共享 runner 依赖，并在被忽略的本地验证目录中创建临时验证脚本 `test/validate-source.mjs`。示例只载入 manifest；修改插件时还要用真实请求验证首页、第二页、搜索、详情、封面解码，以及章节或视频媒体。
 
 ```js
 import { loadSource } from '../tools/source-runner/host.mjs';
@@ -57,9 +57,9 @@ const { manifest } = await loadSource('nhentai.js');
 console.log(manifest.key, manifest.version);
 ```
 
-```powershell
+```sh
 npm ci --prefix 'tools/source-runner'
-node <local-validation-script>
+node test/validate-source.mjs
 ```
 
 ## manifest 字段
@@ -197,8 +197,6 @@ return { browser: {
 
 站点设置中的 `siteUserAgent`、`siteRequestHeaders` 和 `siteCookieImport` 由客户端保留。插件无需声明这些字段，也不能通过 `this.config` 读取它们。
 
-Android 浏览器请求会应用支持的站点自定义请求头，并拒绝自动重定向，避免将请求头带到其他来源。浏览器禁止脚本设置的请求头会产生配置错误。站点窗口只在首次导航附加这些请求头，带自定义头的跨主机重定向会被阻止。
-
 `feeds[].options`、`searchFilters`、`settings` 使用同一种格式：
 
 ```js
@@ -311,7 +309,7 @@ media: { mode: 'native', origin: 'https://example.com', domains: ['media.example
 
 ### 隔离与安全
 
-- 每个插件运行在**独立的** JS 环境（Android、Apple、Web 各自一个 QuickJS 引擎，Windows 各自一个无界面 WebView2）中，彼此看不到全局对象；原生桥只认调用来自哪个环境，插件无法冒充其他插件。
+- 每个插件运行在**独立的** QuickJS 环境中，彼此看不到全局对象；原生桥只认调用来自哪个环境，插件无法冒充其他插件。
 - 每个插件有**独立的 Cookie 罐**：请求只会带上、也只会保存到自己的 Cookie。
 - Secure Cookie 不随 HTTP 请求发送。验证页打开与浏览器 Cookie 导入都按已安装插件的 `domains` 校验，导入保留可获取的安全属性与有效期。清除站点 Cookie 或卸载时，同时关闭对应浏览器会话并清理该站点的浏览器 Cookie；浏览器的站点 Cookie 由系统共享，因此声明同一站点的插件会受该站点清理的影响。
 - `domains` 声明插件所属站点（可注册域名，自动包含子域）。只有这些站点的 Cookie 会同步到内置浏览器（Cloudflare 验证与网页登录共用），浏览器模式的 `network.origin` 也必须属于它们。省略时从 `homepage`、`network.origin`、`account.cookieUrl/loginUrl` 推导。
@@ -424,7 +422,7 @@ async resolveGameResource(workId, resourceId, channelId) {}
 
 - `authors` 为原站提供的作者名称数组，`uploader` 为上传者标识，用于源内作者屏蔽。列表应尽量提供这些字段；不得从标题或含义不明的副标题猜测作者。列表缺失时，长按屏蔽作者会尝试从详情补充。
 - 详情的 `authorSearch` 可提供 `{keyword, filters?}` 或 `{url}`：后者必须为原站明确的作者主页，经过 `resolveContentLink` 识别；支持作品列表时由 `searchLink` 分页浏览，否则保留原网页入口。多个作者不得共用一个无关作者的主页地址。
-- 对于完整、可分页的作者视频列表，`resolveContentLink` 可在 `type: "search"` 结果中附加 `authorPlaylist: true`。插件须支持 `videos`，并让 `searchLink` 按原站顺序返回同一作者的全部分页。Android 可将结果保存为本地播放列表。
+- 对于完整、可分页的作者视频列表，`resolveContentLink` 可在 `type: "search"` 结果中附加 `authorPlaylist: true`。插件须支持 `videos`，并让 `searchLink` 按原站顺序返回同一作者的全部分页。
 
 - 小说列表统一提供 `id`、`title`、`cover: ''`、`mediaKind: 'novel'`、`language`、`authors: []`、`subtitle`（简介或摘要）、`category`、`tags: []`、`uploaded`（原站日期）。缺失文本用空字符串，缺失集合用空数组；不补造作者、日期、分类或简介，不为列表逐项请求详情。插件负责把原站明确标注的作者、分类从标题中分离，保留作品名和原始 ID；论坛回帖标记、字节数、导航链接与占位简介不作为作品内容。共用小说行按标题、作者、简介、日期及分类标签展示真实信息。
 
@@ -488,7 +486,7 @@ WorkItem 的全部字段，再加：
 - `type: 'video', category: 'live'` 表示公开直播，归入三次元，主页和域页仅展示图片卡片。实现 `videos()` 返回当前公开房间的 HLS 地址；私密、收费或下线房间不得返回伪造可播结果。应用为直播启用滚动清单播放，不恢复或保存点播进度，也不提供下载。录制由用户显式开始，只保存初始直播窗口之后的新分片，用户停止或应用退出后结束，重启不续录。录制复用独立媒体会话与后台任务，逐段验证、解密并保存本地完整清单；断线重新解析媒体，编码边界与长录制可分卷，失败保留已提交内容。支持音视频复用的 MPEG-TS 和带单个 MAP 初始化段的 fMP4，fMP4 录制保留初始化段，窗口间初始化段变化时分卷；不支持低延迟 PART、BYTERANGE 或 GAP。
 - 点播要求带 `#EXT-X-ENDLIST` 的完整、连续 MPEG-TS 或 fMP4 清单；fMP4 只支持媒体分片之前的单个 `#EXT-X-MAP` 初始化段，不支持单个清单内初始化段切换或范围读取。初始化段与媒体分片都经过地址授权、内容校验及本地重写，离线播放与导出必须保留初始化段。直播允许滚动清单及 discontinuity，每次刷新独立注册并保留当前及上一窗口的初始化段与分片。两者支持 `METHOD=AES-128`、`KEYFORMAT=identity` 的 CBC/PKCS7 解密，密钥恰好 16 字节，媒体 IV 显式提供或由序号推导；加密初始化段必须显式提供 IV。密钥仅留在会话内存。不支持 SAMPLE-AES、其他 KEYFORMAT、BYTERANGE、GAP；点播另不支持 discontinuity。非标准的 `#EXT-X-TOKEN` 会被移除。
 - HLS 清单和 MPEG-TS 分段支持 PNG `roUd` 封装（原始或 zlib 压缩）；框架先解包再解析、校验或解密，解包后仍遵守清单 2 MiB、分段 32 MiB 的限制。插件继续返回 `format: 'hls'`，无需额外权限。
-- 播放时使用只绑定 `127.0.0.1` 的随机端口和随机令牌，通过有限 URL 注册表按需读取已验证的分段，关闭会话即取消请求。HLS 离线下载目前只支持 Android：逐段验证并保存 SHA-256，可恢复、可取消，MPEG-TS 最后由 Media3 封装为 MP4，fMP4 按顺序保存初始化段与媒体分片，完整成品才进入离线库。
+- 播放时使用只绑定 `127.0.0.1` 的随机端口和随机令牌，通过有限 URL 注册表按需读取已验证的分段，关闭会话即取消请求。
 
 ### 应用内网页视频：`webVideo`
 
@@ -767,7 +765,7 @@ async ranking(board, { page = 1, offset = 0, cursor, options = {} }) {
 
 ### 版本与更新规则
 
-- 插件必须声明 `minAppVersion`（如 `0.9.1`），表示最低本体版本；官方清单与脚本声明必须一致。当前协议为 `apiVersion: 2`。官方更新与手动 URL 安装均在替换旧插件前校验，不满足要求时保留旧插件。发布器不允许缺失、格式错误或不一致的声明。
+- 插件必须声明 `minAppVersion`（如 `0.9.1`），表示最低插件宿主版本，Apple 客户端通过 [plugin_host_version](../pubspec.yaml) 独立维护此版本；官方清单与脚本声明必须一致。当前协议为 `apiVersion: 2`。官方更新与手动 URL 安装均在替换旧插件前校验，不满足要求时保留旧插件。发布器不允许缺失、格式错误或不一致的声明。
 - 自动提示分别显示可直接更新的插件数量，以及按最低本体版本分组的受限插件数量。只有兼容的插件参与安装。
 - 本体与插件更新均可选择“不再提醒”，只忽略当前提示中的版本，重启后保留；后续新版本重新提示，手动检查不受影响。
 
@@ -777,19 +775,19 @@ async ranking(board, { page = 1, offset = 0, cursor, options = {} }) {
 
 ### 应用内的官方更新
 
-- “我的 → 站点”和“我的 → 关于 → 更新”中的“启动时检查插件更新”默认开启：每次启动只读取官方索引，发现新版本后提示，用户确认后才下载、校验并安装。回到前台时保留 12 小时间隔，失败也记录检查时间。关闭自动检查后仍可手动检查。只检查已安装的内置插件和官方插件，不自动安装新插件，也不接管用户自装的同名第三方插件。
-- 确认安装时再次验证身份、版本、来源、API 和摘要，等待初始化和状态持久化成功才算完成；失败保留旧脚本和用户状态，安装期间中断的话下次启动先恢复。启动不会用安装包内置的脚本覆盖已有插件；脚本缺失时保留登记信息和用户数据，等用户明确恢复或更新。“恢复内置版本”经用户确认后回退到当前安装包中的版本。
-- 应用自身更新同样默认检查：Android 上用户确认后在应用内下载适合设备的官方 APK，校验大小、SHA-256、包名、版本与签名后调起系统安装界面；支持进度、取消与重试，官方发布页作为备用入口。
+- 在「站点管理」可手动检查更新或打开自动检查。官方插件按来源、版本和兼容性判断是否可更新。详情见[独立站点更新](EROKO.md#独立站点更新)。
+- 安装前核对插件身份、版本、来源、API 和 SHA-256。覆盖安装新版应用时，内置站点按[内置站点升级规则](EROKO.md#内置站点随-apple-客户端更新)处理。
+- 客户端更新通过 [Eroko 发布页](https://github.com/RickyUKI/Eroko/releases/latest)获取。插件可独立更新，无需等待新版 IPA。
 
 ### 官方插件的发布
 
-官方插件维护 `assets/sources/index.json`，使用 `tools/publish_sources.mjs` 离线校验清单与运行时声明，再生成带不可变脚本地址和 SHA-256 的发布索引。离线校验不执行登录或站点方法，不能代替真实请求验证。构建与发布操作见 [开发说明](DEVELOPMENT.md)。
+官方插件维护在 `assets/sources/index.json`。使用 `node tools/publish.mjs` 离线校验清单与脚本声明，生成带不可变脚本地址和 SHA-256 的三个频道索引。离线校验不执行登录或站点方法。详见[独立发布站点](UPSTREAM.md#独立发布站点)。
 
 ### 构建生成的插件
 
 Telegram 插件的唯一实现是 `assets/sources/telegram_entry.mjs`，`assets/sources/telegram.js` 由构建生成，不得手改：
 
-```powershell
+```sh
 npm ci --prefix 'tools/source-runner'
 node tools/build_subscription_sources.mjs
 ```
@@ -874,4 +872,4 @@ liveChatEvent(state, event) {
 
 酒馆源声明 `type: 'tavern', category: 'tavern'`，列表作品填写 `mediaKind: 'tavern'` 和 `tavernKind: 'character' | 'lorebook'`。实现 `tavernAsset(id)` 后运行时自动导出同名能力：返回 `{kind, format: 'json', data}`（完整 JSON 对象），或 `{kind: 'character', format: 'png', url}`（含标准卡片元数据的 PNG）。下载地址及每次重定向必须属于声明域的无凭据公网 HTTPS；资源上限 12 MiB。不要返回只有封面的图片或执行外部脚本。
 
-共享 Rust 客户端和 Web 服务端还支持角色卡 `{kind: 'character', format: 'charx', url}`。客户端从包内根目录读取 `card.json`，按 JSON 角色卡保存。客户端将最多 192 MiB 的压缩包写入临时文件。解压后的角色卡上限为 12 MiB。
+共享 Rust 核心还支持角色卡 `{kind: 'character', format: 'charx', url}`。客户端从包内根目录读取 `card.json`，按 JSON 角色卡保存。客户端将最多 192 MiB 的压缩包写入临时文件。解压后的角色卡上限为 12 MiB。

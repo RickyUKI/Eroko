@@ -115,6 +115,9 @@ import UIKit
   private static let collapseDiameter: CGFloat = 44
   private let back = collapseBackground()
   private var tr: (String) -> String = { $0 }
+  var onInnerDisplay = false {
+    didSet { if onInnerDisplay != oldValue { setNeedsLayout() } }
+  }
   var bookLayout: MovieOverlayLayout? {
     didSet { if bookLayout != oldValue { setNeedsLayout() } }
   }
@@ -162,7 +165,7 @@ import UIKit
     return button
   }
 
-  private static func pill() -> UIVisualEffectView {
+  static func pill() -> UIVisualEffectView {
     let effect: UIVisualEffect
     if #available(iOS 26, *) {
       effect = UIGlassEffect(style: .regular)
@@ -233,7 +236,6 @@ import UIKit
   func configure(full: Bool, filled: Bool, tr: @escaping (String) -> String) {
     self.tr = tr
     back.isHidden = !full
-    rotate.isHidden = !full
     setIcon(collapse, "chevron.backward", "退出全屏")
     setIcon(rotate, "rotate.right", "切换横竖屏")
     setIcon(pip, "pip.enter", "画中画")
@@ -241,8 +243,11 @@ import UIKit
     tracks.accessibilityLabel = tr("音轨") + " · " + tr("字幕")
     setIcon(fit, filled ? "rectangle.center.inset.filled" : "aspectratio",
             filled ? "适应屏幕" : "铺满屏幕", size: 19)
-    setIcon(fullscreen, full ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
-            full ? "退出全屏" : "全屏", size: 17)
+    let exitSymbol: String
+    if #available(iOS 18, *) { exitSymbol = "arrow.down.right.and.arrow.up.left.rectangle" }
+    else { exitSymbol = "arrow.down.right.and.arrow.up.left" }
+    setIcon(fullscreen, full ? exitSymbol : "viewfinder.rectangular",
+            full ? "退出全屏" : "全屏", size: 19)
     backward.setImage(UIImage(systemName: "gobackward.10"), for: .normal)
     forward.setImage(UIImage(systemName: "goforward.10"), for: .normal)
     backward.accessibilityLabel = tr("后退 10 秒")
@@ -310,6 +315,8 @@ import UIKit
     let row = safe.maxY - (compact ? 49 : 56)
     let trackY = row - (compact ? 44 : 46)
     shade.frame = CGRect(x: 0, y: max(0, row - 116), width: bounds.width, height: bounds.maxY - row + 116)
+    // iPhone Duo's inner display only rotates with the device.
+    rotate.isHidden = back.isHidden || onInnerDisplay
     let buttons = [tracks, rotate, fit, pip, route].filter { !$0.isHidden }
     let toolWidth = CGFloat(buttons.count) * 44 + 8
     tools.frame = CGRect(x: safe.maxX - pad - toolWidth, y: top, width: toolWidth, height: 44)

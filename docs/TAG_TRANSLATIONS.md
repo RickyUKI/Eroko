@@ -10,13 +10,13 @@ E-Hentai 名称列来自 [EhTagTranslation/Database](https://github.com/EhTagTra
 
 重建流程：`tools/import_tag_translations.mjs --input <上游快照目录> --commit <固定提交>`；采样后 `tools/build_reviewed_tag_packs.mjs --inventory <采样文件> --report <根test目录中的报告文件>`。采样中每站提供`source`、`scope`与`tags`；标签提供原始`name`、`namespace`，人工译文用`reviewed: true`和`translation`明确声明，已确认专名可用`preserve: true`。原始采样与审校报告只保存于根`test/`。再次采样时，只复用实际出现且已有审校记录的译文，不保留未观察到的旧词。需要简化中文译文时用安装有OpenCC的Python执行`tools/normalize_tag_chinese.py`。
 
-运行时从实际 Flutter 资源清单发现内置词包，不按固定八站限制解析或安装；新增内置词包需在 `pubspec.yaml` 声明对应资源目录。官方菜单可检查并发现经过身份、地址、版本与摘要校验的远端索引，按实际站点和语言展示可安装包。没有专用词包的域或站点可开启内容翻译，未命中标签交由机器翻译，原标签保持不变。
+Apple 构建脚本自动收集 `assets/tag_translations/<source>/<locale>.json`，复制到应用内的 `ParkSources/tag_translations/`。官方菜单可检查并发现经过身份、地址、版本与摘要校验的远端索引，按实际站点和语言展示可安装包。没有专用词包的域或站点可开启内容翻译，未命中标签交由机器翻译，原标签保持不变。
 
 格式包含 `schema: 1`、`source`、`locale`、三段 `version` 与 `tags` 映射。键为源站标签，命名空间键写作 `namespace:label`，优先于普通 `label`；查找忽略大小写，但不改变用于搜索、屏蔽或保存的原标签。译文不得为空或使用TODO等占位符。明确保留的同名专名不计作新增译文。每次重新采集时都必须保留原始键，不从已简化的展示值反推原文。
 
 非上游包必须包含`coverage`：`scope`说明目录/样本范围，`complete: false`明确不是全站完整词典；`observed`是去重观察数，`translated`、`preserved`、`unchanged`、`unreviewed`分别表示审校译文、专名原样、审校确认不需改变、未审校条目。只把前两类写入词表，且必须有实际译文才分发。发布器检查计数与词表一致；语义准确性仍需逐项审校，计数不代替质量保证。
 
-修改词包时提高该词包版本。执行 `node tools/publish_tag_translations.mjs` 离线校验。官方工作流向独立 `tag-translations` 分支发布索引，词包地址固定到完整 Git 提交，并附 SHA-256；不修改源插件的 `sources` 分支。
+修改词包时提高该词包版本。执行 `node tools/publish_tag_translations.mjs` 离线校验。词包更新沿用[公共配置](../assets/public-contract.json)指定的上游 `tag-translations` 索引，词包地址固定到完整 Git 提交，并附 SHA-256。Eroko 的三个站点发布分支不分发词包。
 
 词包随应用附带，首次引导经用户选择后只安装当前站点、当前语言的词包；也可选择下次提醒或永久关闭提醒。设置中可手动安装、更新和移除，原标签与搜索参数不变。远端更新失败保留已安装词表。单包最大 8 MiB、100,000 条，远端下载验证身份、版本和 SHA-256。
 

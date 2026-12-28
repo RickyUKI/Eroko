@@ -60,7 +60,7 @@ def source_resources(destination, *, existing_polyfills=False):
     if existing_polyfills:
         shutil.copyfile(APPLE / 'Generated/ParkSources/park_polyfills.js', destination / 'park_polyfills.js')
     else:
-        run('node', 'clients/web/scripts/build-polyfills.mjs', destination / 'park_polyfills.js')
+        run('node', 'tools/apple-polyfills/build.mjs', destination / 'park_polyfills.js')
 
 
 def verify_resources(resources, bundled):
@@ -176,7 +176,7 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--arm64', action='store_true', help='仅构建 Apple Silicon、arm64 设备及 arm64 模拟器')
     parser.add_argument('--reuse-polyfills', action='store_true',
-                        help='沿用当前工程已生成的 park_polyfills.js，仅用于未改动 Web 依赖的本地构建')
+                        help='沿用当前工程已生成的 park_polyfills.js，仅用于未改动站点运行时依赖的本地构建')
     args = parser.parse_args()
     (ROOT / 'build').mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(dir=ROOT / 'build') as temp:

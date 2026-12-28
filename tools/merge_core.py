@@ -8,10 +8,21 @@ import shutil
 import subprocess
 import tempfile
 import time
+import tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
 BASE = Path("tools/eroko-upstream.json")
-TREES = ("native", "tools/park-bindgen", "assets/sources")
+# Only import the shared crates used by the Apple workspace. The local
+# engine, filter vocabulary and other clients' bindings remain out of scope.
+CRATES = ("native/park-domain", "native/park-ffi", "native/park-media",
+          "native/park-net", "native/park-runtime", "native/park-storage", "tools/park-bindgen")
+TREES = (*CRATES, "assets/sources")
+EXCLUDED = {
+    "native/park-domain/src/block-vocabulary.json",
+    "native/park-domain/src/updates.rs",
+    "native/park-ffi/src/source_service/updates.rs",
+    "native/park-ffi/uniffi.toml",
+}
 TOP = ("Cargo.toml", "Cargo.lock")
 
 
@@ -19,8 +30,7 @@ def safe(name):
     p = Path(name)
     if p.is_absolute() or ".." in p.parts or str(p) != name:
         return False
-    return name in TOP or (any(name.startswith(t + "/") for t in TREES)
-                            and not name.startswith("native/park-engine/"))
+    return name in TOP or (name not in EXCLUDED and any(name.startswith(t + "/") for t in TREES))
 
 
 def files(root):
@@ -89,6 +99,12 @@ def plan(old, local, remote, base=None):
                     edits[name] = result
                 continue
         conflicts.append(name)
+    if "Cargo.toml" in edits:
+        # A clean three-way text merge can still reintroduce other clients.
+        workspace = tomllib.loads(edits["Cargo.toml"].decode())["workspace"]
+        if set(workspace["members"]) != {*CRATES, "native/park-engine"}:
+            del edits["Cargo.toml"]
+            conflicts.append("Cargo.toml")
     return edits, conflicts
 
 

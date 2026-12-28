@@ -7,6 +7,8 @@ version=$(node tools/platform_build.mjs metadata)
 name=$(sed -n 's/^version=//p' <<< "$version")
 number=$(sed -n 's/^build_number=//p' <<< "$version")
 prefix="Eroko-$name-$number"
+ipa="$prefix-ios-arm64-unsigned.ipa"
+mac_zip="$prefix-macos-universal-adhoc.zip"
 derived="$out/apple-derived"
 mkdir -p "$out/distribution" "$out/apple-payload/Payload"
 
@@ -26,7 +28,7 @@ test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleVersion' "$ios/Info.plist")" =
 test "$(/usr/libexec/PlistBuddy -c 'Print UIDeviceFamily:0' "$ios/Info.plist")" -eq 1
 test "$(/usr/libexec/PlistBuddy -c 'Print UIDeviceFamily:1' "$ios/Info.plist")" -eq 2
 ditto "$ios" "$out/apple-payload/Payload/Eroko.app"
-ditto -c -k --keepParent "$out/apple-payload/Payload" "$out/distribution/$prefix-ios-arm64-unsigned.ipa"
+ditto -c -k --keepParent "$out/apple-payload/Payload" "$out/distribution/$ipa"
 
 build_app macOS ARCHS='arm64 x86_64' ONLY_ACTIVE_ARCH=NO CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM=
 mac="$derived/Build/Products/Release/Eroko.app"
@@ -34,10 +36,10 @@ lipo "$mac/Contents/MacOS/Eroko" -verify_arch arm64 x86_64
 codesign --verify --deep --strict "$mac"
 test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$mac/Contents/Info.plist")" = "$name"
 test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleVersion' "$mac/Contents/Info.plist")" = "$number"
-ditto -c -k --keepParent "$mac" "$out/distribution/$prefix-macos-universal-adhoc.zip"
+ditto -c -k --keepParent "$mac" "$out/distribution/$mac_zip"
 (
   cd "$out/distribution"
-  for package in *.ipa *.zip; do
+  for package in "$ipa" "$mac_zip"; do
     shasum -a 256 "$package" > "$package.sha256"
   done
 )

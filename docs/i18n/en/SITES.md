@@ -4,7 +4,7 @@
 
 [Back to project home](README.md)
 
-> **18+** Adults only, where permitted by local law. Content comes from third-party sites; HentaiPark does not host it.
+> **18+** Adults only, where permitted by local law. Content comes from third-party sites; Eroko does not host it.
 
 Reading, playback, comments, subscriptions and downloads vary by site. Check what the app offers for each site. Site updates may require an app upgrade.
 
@@ -51,8 +51,6 @@ Open individual myfans.jp posts from feeds, search results, rankings or favorite
 xHamster and KoreanBJ.club recordings use native playback first. For formats supported only by the site player, the app opens the playback page. In-app downloads are unavailable during web playback.
 
 Shuishi Games supports editor picks, resource updates, tag filters and game search. Resource links open the original download page, where users complete the math challenge and Turnstile (when enabled). The app does not resolve or store temporary file URLs.
-
-On Android, tap the creator on a Pornhub video to browse their full video list. Play all collects every page before playing in site order. Lists and progress are saved locally and can be resumed from the creator page or library.
 
 Folder-based audio uses work cards in browsing and search, with a headphone icon when no cover is available. Open a folder to browse its hierarchy. Joined playback loads audio and subtitles when you select a track; a combined timeline appears once all track durations are known. Brief buffering may occur between tracks.
 

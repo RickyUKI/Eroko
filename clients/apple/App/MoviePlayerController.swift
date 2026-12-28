@@ -34,7 +34,7 @@ import UIKit
 /// while the control surface moves independently across the fold.
 @MainActor private final class MovieViewport: UIView {
   let picture = MoviePicture()
-  let indicators = UIView()
+  let feedback = MovieFeedback()
   let controls = MovieControls()
   var separationChanged: (() -> Void)?
 
@@ -42,8 +42,7 @@ import UIKit
     super.init(frame: frame)
     backgroundColor = .black
     addSubview(picture)
-    indicators.isUserInteractionEnabled = false
-    picture.addSubview(indicators)
+    picture.addSubview(feedback)
     addSubview(controls)
   }
 
@@ -52,15 +51,18 @@ import UIKit
   override func layoutSubviews() {
     super.layoutSubviews()
     // UIKit observes reserved-region changes here even if bounds stay fixed.
-    let layout = MoviePaneLayout(bounds: bounds, fold: DisplayFold.read(in: self))
+    let fold = DisplayFold.read(in: self)
+    let layout = MoviePaneLayout(bounds: bounds, fold: fold)
     picture.frame = layout.picture
     controls.frame = layout.controls
+    controls.onInnerDisplay = fold != nil
     let book = layout.verticalGap.map {
       MovieOverlayLayout(safe: controls.bounds.inset(by: safeAreaInsets),
                          verticalGap: convert($0, to: controls))
     }
     controls.bookLayout = book
-    indicators.frame = book?.feedbackArea ?? picture.bounds
+    feedback.frame = picture.bounds
+    feedback.bookLayout = book
     if controls.separated != layout.isSeparated {
       controls.separated = layout.isSeparated
       separationChanged?()
@@ -69,42 +71,93 @@ import UIKit
 }
 
 @MainActor private final class MovieFeedback: UIView {
-  let label = UILabel()
+  enum Action: String {
+    case backward = "gobackward.10"
+    case forward = "goforward.10"
+    case play = "play.fill"
+    case pause = "pause.fill"
+  }
+
+  let spinner = UIActivityIndicatorView(style: .large)
+  private let surface = MovieControls.pill()
+  private let label = UILabel()
+  private let icon = UIImageView()
+  private var action: Action?
+  var bookLayout: MovieOverlayLayout? {
+    didSet { if bookLayout != oldValue { setNeedsLayout() } }
+  }
 
   override init(frame: CGRect) {
     super.init(frame: frame)
-    if #available(iOS 26, *) {
-      let surface = UIVisualEffectView(effect: UIGlassEffect(style: .regular))
-      surface.overrideUserInterfaceStyle = .dark
-      surface.cornerConfiguration = .capsule()
-      surface.frame = bounds
-      surface.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-      addSubview(surface)
-    } else {
-      backgroundColor = .black.withAlphaComponent(0.76)
-    }
-    isHidden = true
+    isUserInteractionEnabled = false
+    overrideUserInterfaceStyle = .dark
+    spinner.color = .white
+    addSubview(spinner)
+    surface.alpha = 0
+    addSubview(surface)
+    surface.contentView.addSubview(label)
+    surface.contentView.addSubview(icon)
     label.accessibilityIdentifier = "movie.feedback"
     label.textAlignment = .center
     label.textColor = .white
     label.font = .monospacedDigitSystemFont(ofSize: 16, weight: .semibold)
     label.adjustsFontSizeToFitWidth = true
     label.minimumScaleFactor = 0.7
-    label.translatesAutoresizingMaskIntoConstraints = false
-    addSubview(label)
-    NSLayoutConstraint.activate([
-      label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
-      label.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
-      label.topAnchor.constraint(equalTo: topAnchor, constant: 7),
-      label.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -7)
-    ])
+    icon.tintColor = .white
+    icon.contentMode = .center
   }
 
   required init?(coder: NSCoder) { fatalError() }
 
+  func show(_ text: String, action: Action?) {
+    self.action = action
+    label.isHidden = action != nil
+    icon.isHidden = action == nil
+    label.text = action == nil ? text : nil
+    if let action {
+      let skip = action == .backward || action == .forward
+      let config = UIImage.SymbolConfiguration(pointSize: skip ? 28 : 23, weight: .semibold)
+      icon.image = UIImage(systemName: action.rawValue, withConfiguration: config)
+      icon.accessibilityLabel = text
+      if !UIAccessibility.isReduceMotionEnabled {
+        icon.addSymbolEffect(.bounce, options: .nonRepeating)
+      }
+    }
+    surface.alpha = 1
+    spinner.alpha = 0
+    setNeedsLayout()
+  }
+
+  func hide(animated: Bool = false) {
+    UIView.animate(withDuration: animated && !UIAccessibility.isReduceMotionEnabled ? 0.16 : 0,
+                   delay: 0, options: [.beginFromCurrentState, .allowUserInteraction]) {
+      self.surface.alpha = 0
+      self.spinner.alpha = 1
+    }
+  }
+
   override func layoutSubviews() {
     super.layoutSubviews()
-    if #unavailable(iOS 26) { layer.cornerRadius = min(bounds.width, bounds.height) / 2 }
+    let area = bookLayout?.feedbackArea ?? bounds
+    spinner.center = CGPoint(x: area.midX, y: area.midY)
+    var center = spinner.center
+    if action == .backward || action == .forward {
+      let left = action == .backward
+      if let gap = bookLayout?.gap {
+        center.x = left ? (bounds.minX + gap.minX) / 2 : (gap.maxX + bounds.maxX) / 2
+      } else {
+        center.x = area.minX + area.width * (left ? 0.2 : 0.8)
+      }
+    }
+    let size = action == nil
+      ? CGSize(width: min(max(0, area.width - 24), ceil(label.intrinsicContentSize.width) + 24),
+               height: ceil(label.font.lineHeight) + 14)
+      : CGSize(width: 56, height: 56)
+    surface.bounds.size = size
+    surface.center = center
+    if #unavailable(iOS 26) { surface.layer.cornerRadius = size.height / 2 }
+    label.frame = surface.bounds.insetBy(dx: 12, dy: 7)
+    icon.frame = surface.bounds
   }
 }
 
@@ -112,6 +165,14 @@ import UIKit
   override var prefersStatusBarHidden: Bool { true }
   override var prefersHomeIndicatorAutoHidden: Bool { true }
   private let orientation = ReaderSceneOrientation.Monitor()
+  // A scene geometry request can pin the inner display after unfolding.
+  // Scope an outer-display rotation to this controller and clear it on handoff.
+  private var coverOrientation: UIInterfaceOrientationMask? {
+    didSet { if coverOrientation != oldValue { setNeedsUpdateOfSupportedInterfaceOrientations() } }
+  }
+  override var supportedInterfaceOrientations: UIInterfaceOrientationMask {
+    coverOrientation ?? super.supportedInterfaceOrientations
+  }
   private var initialOrientation: UIInterfaceOrientationMask?
   private var foldActive: Bool?
   var hasHinge = false
@@ -141,6 +202,7 @@ import UIKit
     let active = DisplayFold.read(in: view)?.isActive
     guard active != foldActive else { return }
     foldActive = active
+    coverOrientation = nil
     initialOrientation = nil
     orientation.preferred = "auto"
     orientation.release(restoring: nil)
@@ -159,18 +221,25 @@ import UIKit
     action?(coordinator)
   }
 
-  func align(entering: Bool, videoSize: CGSize,
-             animate: @escaping (UIViewControllerTransitionCoordinator?) -> Void) {
+  private func currentOrientation(in scene: UIWindowScene) -> UIInterfaceOrientationMask {
+    let current = scene.effectiveGeometry.interfaceOrientation
+    if current == .unknown { return view.bounds.width > view.bounds.height ? .landscape : .portrait }
+    return current.isLandscape ? .landscape : .portrait
+  }
+
+  func align(entering: Bool, animate: @escaping (UIViewControllerTransitionCoordinator?) -> Void) {
     guard let scene = view.window?.windowScene else { animate(nil); return }
-    let current: UIInterfaceOrientationMask = scene.interfaceOrientation.isLandscape ? .landscape : .portrait
+    let current = currentOrientation(in: scene)
     let needsRotation: Bool
     if entering {
       foldActive = DisplayFold.read(in: view)?.isActive
-      initialOrientation = current
-      needsRotation = !hasHinge && foldActive == nil && scene.traitCollection.userInterfaceIdiom == .phone
-        && current == .portrait && videoSize.width > videoSize.height
+      // The outer display follows iPhone conventions. Even a flat inner
+      // display reports a division and keeps its current window orientation.
+      needsRotation = scene.traitCollection.userInterfaceIdiom == .phone && current == .portrait
+        && foldActive == nil && (!hasHinge || scene.traitCollection.horizontalSizeClass == .compact)
+      initialOrientation = needsRotation ? current : nil
     } else {
-      needsRotation = orientation.requestedOrientations != nil && initialOrientation != nil && initialOrientation != current
+      needsRotation = initialOrientation != nil && initialOrientation != current
     }
     if needsRotation {
       pendingResize = animate
@@ -182,13 +251,16 @@ import UIKit
       }
     }
     if !entering { restoreOrientation() }
-    else if needsRotation { rotate() }
+    else if needsRotation { request(.landscape) }
     if !needsRotation { animate(nil) }
   }
 
   private func restoreOrientation() {
+    let restore = initialOrientation
+    initialOrientation = nil
+    coverOrientation = nil
     orientation.preferred = "auto"
-    orientation.release(restoring: initialOrientation)
+    orientation.release(restoring: restore)
   }
 
   func cancelTransition() {
@@ -198,18 +270,18 @@ import UIKit
   }
 
   func rotate() {
-    guard let scene = view.window?.windowScene else { return }
-    // A persistent orientation restriction can follow a video onto the other
-    // display. On hinged devices ask only for this rotation, leaving subsequent
-    // changes in device position to the system.
-    if hasHinge || foldActive != nil {
-      let next: UIInterfaceOrientationMask = scene.interfaceOrientation.isLandscape ? .portrait : .landscape
-      scene.requestGeometryUpdate(.iOS(interfaceOrientations: next)) { [weak self] _ in
-        self?.resolveResize(nil)
-      }
+    guard foldActive == nil, let scene = view.window?.windowScene else { return }
+    let current = currentOrientation(in: scene)
+    if initialOrientation == nil { initialOrientation = current }
+    request(current == .landscape ? .portrait : .landscape)
+  }
+
+  private func request(_ next: UIInterfaceOrientationMask) {
+    if hasHinge {
+      coverOrientation = next
       return
     }
-    orientation.preferred = scene.interfaceOrientation.isLandscape ? "portrait" : "landscape"
+    orientation.preferred = next == .landscape ? "landscape" : "portrait"
     orientation.apply()
   }
 }
@@ -221,8 +293,7 @@ import UIKit
   private let viewport = MovieViewport()
   private var picture: MoviePicture { viewport.picture }
   private var controls: MovieControls { viewport.controls }
-  private let spinner = UIActivityIndicatorView(style: .large)
-  private let feedback = MovieFeedback()
+  private var feedback: MovieFeedback { viewport.feedback }
   private var screen: MovieScreen?
   private var hasHinge = false
   private var switching = false
@@ -230,10 +301,12 @@ import UIKit
   private var tr: (String) -> String = { $0 }
   private var enabled = false
   private var short = false
+  private var inMediaPager = false
   private var player: AVPlayer? { picture.video.player }
   private var pip: AVPictureInPictureController?
   private var nowPlaying: MPNowPlayingSession?
   private var subscriptions = Set<AnyCancellable>()
+  private var itemStatus: AnyCancellable?
   private var timeToken: Any?
   private var hideJob: Task<Void, Never>?
   private var feedbackJob: Task<Void, Never>?
@@ -284,21 +357,6 @@ import UIKit
       self.setShown(true)
     }
     moveStage(to: self)
-    spinner.color = .white
-    let indicators = viewport.indicators
-    for child in [spinner, feedback] {
-      child.isUserInteractionEnabled = false
-      child.translatesAutoresizingMaskIntoConstraints = false
-      indicators.addSubview(child)
-      NSLayoutConstraint.activate([
-        child.centerXAnchor.constraint(equalTo: indicators.centerXAnchor),
-        child.centerYAnchor.constraint(equalTo: indicators.centerYAnchor)
-      ])
-    }
-    let maxWidth = feedback.widthAnchor.constraint(lessThanOrEqualTo: indicators.widthAnchor, constant: -24)
-    // Prefer shrinking long time labels, but allow the player to start at zero width.
-    maxWidth.priority = UILayoutPriority(999)
-    maxWidth.isActive = true
     controls.backward.addAction(UIAction { [weak self] _ in self?.jump(-1) }, for: .touchUpInside)
     controls.forward.addAction(UIAction { [weak self] _ in self?.jump(1) }, for: .touchUpInside)
     controls.play.addTarget(self, action: #selector(toggle), for: .touchUpInside)
@@ -334,11 +392,12 @@ import UIKit
     }
   }
 
-  func configure(player: AVPlayer, enabled: Bool, short: Bool, tr: @escaping (String) -> String,
+  func configure(player: AVPlayer, enabled: Bool, short: Bool, inMediaPager: Bool, tr: @escaping (String) -> String,
                  nowPlaying: Bool, fullScreenChanged: @escaping (Bool) -> Void) {
     loadViewIfNeeded()
     self.fullScreenChanged = fullScreenChanged
     self.short = short
+    self.inMediaPager = inMediaPager
     self.tr = tr
     let changed = self.player !== player
     let reactivated = enabled && !self.enabled
@@ -385,6 +444,13 @@ import UIKit
         guard let self, let player, self.player === player, player.currentItem === item else { return }
         self.cancelInteraction()
         self.loadTracks(item)
+        // A paused item can become seekable without a rate or playhead change.
+        self.itemStatus = item?.publisher(for: \.status, options: [.new])
+          .receive(on: DispatchQueue.main)
+          .sink { [weak self, weak player, weak item] _ in
+            guard let self, let player, let item, self.player === player, player.currentItem === item else { return }
+            self.refreshStatus()
+          }
         self.refreshStatus()
       }.store(in: &subscriptions)
     player.publisher(for: \.timeControlStatus).combineLatest(player.publisher(for: \.rate))
@@ -413,12 +479,13 @@ import UIKit
 
   private func unbind() {
     subscriptions.removeAll()
+    itemStatus = nil
     cancelInteraction()
     trackJob?.cancel()
     trackJob = nil
     controls.tracks.menu = nil
     controls.tracks.isHidden = true
-    spinner.stopAnimating()
+    feedback.spinner.stopAnimating()
     if let timeToken { player?.removeTimeObserver(timeToken) }
     timeToken = nil
     clearSession()
@@ -437,7 +504,7 @@ import UIKit
     endHold()
     hideJob?.cancel()
     feedbackJob?.cancel()
-    feedback.isHidden = true
+    feedback.hide()
   }
 
   func stop() {
@@ -513,7 +580,7 @@ import UIKit
 
   private func resizeStage(in host: MovieScreen, entering: Bool) {
     viewport.autoresizingMask = []
-    host.align(entering: entering, videoSize: player?.currentItem?.presentationSize ?? .zero) {
+    host.align(entering: entering) {
       [weak self, weak host] coordinator in
       guard let self, let host, self.screen === host else { return }
       // Only the backdrop fades. The live layer stays opaque and moves with UIKit's rotation.
@@ -588,8 +655,8 @@ import UIKit
     guard let player else { return }
     controls.updatePlay(playing)
     controls.updateVolume(Double(player.volume), muted: player.isMuted)
-    if player.timeControlStatus == .waitingToPlayAtSpecifiedRate { spinner.startAnimating() }
-    else { spinner.stopAnimating() }
+    if player.timeControlStatus == .waitingToPlayAtSpecifiedRate { feedback.spinner.startAnimating() }
+    else { feedback.spinner.stopAnimating() }
     if speed != player.defaultRate {
       speed = player.defaultRate
       let title = Self.rateText(speed)
@@ -664,14 +731,13 @@ import UIKit
     }
   }
 
-  private func toast(_ value: String, sticky: Bool = false) {
+  private func toast(_ value: String, action: MovieFeedback.Action? = nil, sticky: Bool = false) {
     feedbackJob?.cancel()
-    feedback.label.text = value
-    feedback.isHidden = false
+    feedback.show(value, action: action)
     guard !sticky else { return }
     feedbackJob = Task { [weak self] in
       do { try await Task.sleep(for: .milliseconds(750)) } catch { return }
-      self?.feedback.isHidden = true
+      self?.feedback.hide(animated: true)
     }
   }
 
@@ -761,7 +827,7 @@ import UIKit
     let destination = target
     scrub = nil
     target = nil
-    feedback.isHidden = true
+    feedback.hide()
     if commit, let destination { seek(to: destination) }
     else { updateTime() }
     scheduleHide()
@@ -777,7 +843,7 @@ import UIKit
     let next = span.clamped(time + Double(step * 10))
     guard time.isFinite, time != next else { return }
     seek(to: next)
-    toast(step > 0 ? "+10 s" : "−10 s")
+    toast(step > 0 ? tr("前进 10 秒") : tr("后退 10 秒"), action: step > 0 ? .forward : .backward)
   }
 
   /// Commit once on touch-up. Keep the user's chosen position on screen while
@@ -811,8 +877,14 @@ import UIKit
     guard gestureRecognizer === pan else { return true }
     let velocity = pan.velocity(in: picture)
     horizontal = abs(velocity.x) > abs(velocity.y)
-    // Leave horizontal article paging and vertical short-video paging alone.
-    if horizontal { return full && window != nil }
+    if horizontal {
+      // A pan is recognized after the finger moves. Check the original
+      // touch so edge navigation doesn't turn into a seek on a fast swipe.
+      let start = pan.location(in: picture).x - pan.translation(in: picture).x
+      return MovieTimeline.acceptsPan(startX: start, width: picture.bounds.width,
+                                      fullscreen: full, inMediaPager: inMediaPager)
+        && player?.currentItem?.status == .readyToPlay && window != nil
+    }
     adjustingVolume = pan.location(in: picture).x > picture.bounds.width * 0.67
     return adjustingVolume ? (full || !short) : full && velocity.y > 0
   }
@@ -825,8 +897,10 @@ import UIKit
     if fraction < 1 / 3 { jump(-1) }
     else if fraction > 2 / 3 { jump(1) }
     else {
+      guard player?.currentItem?.status == .readyToPlay else { return }
+      let pause = playing
       toggle()
-      toast(playing ? tr("播放") : tr("暂停"))
+      toast(pause ? tr("暂停") : tr("播放"), action: pause ? .pause : .play)
     }
   }
 
@@ -846,7 +920,7 @@ import UIKit
   private func endHold() {
     guard let rate = restoreRate else { return }
     restoreRate = nil
-    feedback.isHidden = true
+    feedback.hide()
     guard let player, player.rate == 2, playing else { return }
     if rate == 0 { player.pause() } else { player.rate = rate }
   }
@@ -861,10 +935,11 @@ import UIKit
     }
     guard let origin = panStart else { return }
     let finished = pan.state != .began && pan.state != .changed
-    if horizontal, let span = scrub {
-      let spanSeconds = min(120, span.bounds.upperBound - span.bounds.lowerBound)
-      preview(span.clamped(origin.time + delta.x / max(1, picture.bounds.width) * spanSeconds))
-      if finished { finishScrub(commit: pan.state == .ended) }
+    if horizontal {
+      if let span = scrub {
+        preview(span.panTarget(from: origin.time, translation: delta.x, width: picture.bounds.width))
+        if finished { finishScrub(commit: pan.state == .ended) }
+      }
     } else if adjustingVolume && (full || !short) {
       changeVolume(origin.volume - delta.y / max(100, min(300, picture.bounds.height * 0.65)))
     } else if full, pan.state == .ended, delta.y > 70 {
