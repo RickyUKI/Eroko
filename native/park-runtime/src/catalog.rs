@@ -904,6 +904,65 @@ mod tests {
     }
 
     #[test]
+    fn konachan_consumes_the_visible_post_list_without_another_request() {
+        let directory = tempfile::tempdir().unwrap();
+        let (mut catalog, digest, gate) = challenge_catalog(
+            directory.path(),
+            "konachan",
+            include_str!("../../../assets/sources/konachan.js"),
+        );
+        // The live plugin uses auto mode. Neither a native trip nor a
+        // second browser request can produce the result in this test.
+        let offline = url::Url::parse("http://127.0.0.1:1").unwrap();
+        catalog.transport =
+            Arc::new(Transport::new(Some(offline), Transport::public_roots()).unwrap());
+        let page =
+            url::Url::parse("https://konachan.com/post.json?tags=order%3Aid_desc&limit=20&page=1")
+                .unwrap();
+        let window = catalog
+            .manual_read_window("konachan", &digest, &page, &call())
+            .unwrap();
+        let session = catalog
+            .sessions
+            .partition("konachan", park_net::Purpose::Source)
+            .unwrap();
+        let trace = park_net::ReadScope::observe();
+        trace
+            .browser_read(&page, &http::Method::GET, false, &session)
+            .unwrap();
+        let key = session.browser_partition(&digest, &page).unwrap();
+        trace.note_listing_challenge(&page, Some(&key));
+        let ticket = Arc::new(trace.replay(&page).unwrap());
+        let grant = window.with_browser_partition(&digest, &ticket);
+        assert_eq!(grant.browser_partition(), Some(key.as_str()));
+        let posts = serde_json::json!([{
+            "id": 42, "tags": "sky scenic", "rating": "s", "width": 600, "height": 300,
+            "preview_url": "https://konachan.com/data/preview/demo.jpg",
+            "file_url": "https://konachan.com/image/42/demo.png"
+        }]);
+        assert!(ticket.stage_verified_listing(&page, posts.to_string()));
+        let (_, response) = catalog
+            .invoke(
+                "konachan",
+                "feed",
+                &["latest".into(), serde_json::json!({"page": 1})],
+                call().with_read_scope(ticket.clone()),
+            )
+            .unwrap();
+        assert_eq!(response["value"]["items"][0]["id"], "42", "{response}");
+        assert!(ticket.take_verified_listing(&page).is_none());
+        let (_, detail) = catalog
+            .invoke("konachan", "detail", &["42".into()], call())
+            .unwrap();
+        assert_eq!(detail["value"]["id"], "42", "{detail}");
+        let (_, chapter) = catalog
+            .invoke("konachan", "chapter", &["42".into(), "_".into()], call())
+            .unwrap();
+        assert_eq!(chapter["value"]["pages"][0]["url"], posts[0]["file_url"]);
+        assert!(gate.0.lock().unwrap().is_empty());
+    }
+
+    #[test]
     fn iwara_uses_the_api_origin_for_detail_and_playback() {
         let directory = tempfile::tempdir().unwrap();
         let (catalog, digest, gate) = challenge_catalog(

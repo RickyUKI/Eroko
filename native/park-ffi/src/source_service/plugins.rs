@@ -1,6 +1,8 @@
 use super::*;
 use crate::recovery::{Browser, RecoveryBrowser};
 use park_runtime::{release, PluginPreview};
+#[cfg(test)]
+mod removal_tests;
 use serde_json::{json, Value};
 use std::{
     collections::{HashMap, HashSet},
@@ -120,7 +122,10 @@ fn valid_entry(row: &Value, channel: &str) -> bool {
     let Some(raw) = row["url"].as_str() else {
         return false;
     };
-    let Some(rest) = raw.strip_prefix(sources_base()).and_then(|s| s.strip_prefix('/')) else {
+    let Some(rest) = raw
+        .strip_prefix(sources_base())
+        .and_then(|s| s.strip_prefix('/'))
+    else {
         return false;
     };
     let Some((commit, path)) = rest.split_once('/') else {
@@ -628,6 +633,37 @@ impl SourceService {
             origin: if official { "official" } else { "url" }.into(),
         }))
     }
+    /// Only a previously removed key may be reinstalled from the host's bundle.
+    /// A remote or personal installation with the same key must never be replaced.
+    pub fn preview_removed_builtin(
+        &self,
+        key: String,
+        assets: Box<dyn BundledScripts>,
+        app: String,
+        request: Arc<Request>,
+    ) -> Result<Arc<PluginOffer>> {
+        let registry = self.catalog.management(&budget(&request))?;
+        if !registry["removedOfficial"]
+            .as_array()
+            .is_some_and(|keys| keys.iter().any(|k| k == &key))
+        {
+            return Err(SourceFailure::Unsupported);
+        }
+        let bytes = assets
+            .asset(format!("{key}.js"))
+            .ok_or(SourceFailure::Unavailable)?;
+        let preview =
+            self.catalog
+                .preview(bytes, String::new(), None, api(), &app, budget(&request))?;
+        if preview.manifest["key"] != key || preview.existing.is_some() {
+            return Err(SourceFailure::Unsupported);
+        }
+        Ok(Arc::new(PluginOffer {
+            preview: Some(preview),
+            removed: None,
+            origin: "builtin".into(),
+        }))
+    }
     pub fn preview_installed_plugin(
         &self,
         expected: String,
@@ -647,11 +683,11 @@ impl SourceService {
         }
         let official = park_storage::plugins::is_official(&old);
         let (bytes, url, origin) = match action.as_str() {
-            "uninstall" if !official => {
+            "uninstall" => {
                 return Ok(Arc::new(PluginOffer {
                     preview: None,
                     removed: Some(old),
-                    origin: "url".into(),
+                    origin: if official { "official" } else { "url" }.into(),
                 }))
             }
             "update" if !official => {
@@ -667,6 +703,13 @@ impl SourceService {
                 String::new(),
                 "builtin",
             ),
+            // A user may have installed a personal Konachan script before
+            // this key shipped in the app. Only an explicit review can switch it.
+            "replaceWithBuiltin" if key == "konachan" && old["origin"] == "url" => (
+                bundled.ok_or(SourceFailure::Unsupported)?,
+                String::new(),
+                "builtin",
+            ),
             _ => return Err(SourceFailure::Unsupported),
         };
         let mut preview = self
@@ -675,7 +718,12 @@ impl SourceService {
         if preview.manifest["key"] != key || preview.existing.as_ref() != Some(&old) {
             return Err(SourceFailure::Unsupported);
         }
-        if !official {
+        if action == "replaceWithBuiltin"
+            && release(value(&old, "version")?)? >= release(value(&preview.manifest, "version")?)?
+        {
+            return Err(SourceFailure::Unsupported);
+        }
+        if origin == "url" {
             preview.repository_url = old["repositoryUrl"].as_str().map(str::to_owned);
         }
         Ok(Arc::new(PluginOffer {
@@ -782,6 +830,54 @@ impl SourceService {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn personal_konachan_requires_explicit_review_of_a_newer_bundled_script() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("park");
+        std::fs::create_dir(&root).unwrap();
+        let row = json!({
+            "key":"konachan", "version":"0.0.3", "origin":"url",
+            "url":"https://example.org/site.js", "repositoryUrl":"https://example.org/index.json"
+        });
+        let registry = json!({"sources":[row], "removedOfficial":[]});
+        std::fs::write(root.join("sources.json"), registry.to_string()).unwrap();
+        let service = SourceService::new(
+            dir.path().display().to_string(),
+            dir.path().display().to_string(),
+            String::new(),
+            String::new(),
+            vec![],
+        )
+        .unwrap();
+        let review = |action: &str, key: &str, version: &str| {
+            let manifest = json!({
+                "key":key, "name":"Demo", "version":version, "minAppVersion":"0.1.0",
+                "homepage":"https://example.org/", "domains":["example.org"]
+            });
+            service.preview_installed_plugin(
+                row.to_string(),
+                action.into(),
+                Some(format!("Park.register({manifest});").into_bytes()),
+                "1.0.0".into(),
+                Request::new(),
+            )
+        };
+        assert!(review("restore", "konachan", "0.0.4").is_err());
+        assert!(review("replaceWithBuiltin", "other", "0.0.4").is_err());
+        assert!(review("replaceWithBuiltin", "konachan", "0.0.3").is_err());
+        assert!(review("replaceWithBuiltin", "konachan", "0.0.2").is_err());
+        let offer = review("replaceWithBuiltin", "konachan", "0.0.4").unwrap();
+        assert_eq!(offer.origin, "builtin");
+        let preview = offer.preview.as_ref().unwrap();
+        assert!(preview.url.is_empty());
+        assert!(preview.repository_url.is_none());
+        let unchanged = service
+            .catalog
+            .management(&budget(&Request::new()))
+            .unwrap();
+        assert_eq!(unchanged, registry);
+    }
 
     #[test]
     fn official_plugins_only_accept_pinned_eroko_source_urls() {

@@ -30,7 +30,7 @@ final class VerifiedListingTests: XCTestCase {
     }
   }
 
-  @MainActor private func document(_ body: String, at address: String? = nil) async throws -> WKWebView {
+  @MainActor private func document(_ body: String, at address: String? = nil, mimeType: String = "text/html") async throws -> WKWebView {
     #if os(macOS)
     _ = NSApplication.shared
     #endif
@@ -39,7 +39,11 @@ final class VerifiedListingTests: XCTestCase {
     let view = WKWebView(frame: CGRect(x: 0, y: 0, width: 390, height: 700), configuration: config)
     let url = try XCTUnwrap(URL(string: address ?? weekly))
     let head = #"<meta http-equiv="Content-Security-Policy" content="default-src 'none'">"#
-    view.loadHTMLString("<!doctype html><head>" + head + "</head><body>" + body + "</body>", baseURL: url)
+    if mimeType == "text/html" {
+      view.loadHTMLString("<!doctype html><head>" + head + "</head><body>" + body + "</body>", baseURL: url)
+    } else {
+      view.load(Data(body.utf8), mimeType: mimeType, characterEncodingName: "utf-8", baseURL: url)
+    }
     // A cold simulator can take several seconds just to launch WebContent.
     let deadline = ContinuousClock.now.advanced(by: .seconds(20))
     while ContinuousClock.now < deadline {
@@ -47,6 +51,159 @@ final class VerifiedListingTests: XCTestCase {
       if !view.isLoading, view.url == url { return view }
     }
     throw URLError(.timedOut)
+  }
+
+  private let postsURL = "https://konachan.com/post.json?tags=order%3Aid_desc&limit=20&page=1"
+
+  func testPostHandoffIsLimitedToThePluginsPublicRequests() throws {
+    XCTAssertNil(VerifiedPostResponse(source: "other", address: postsURL))
+    XCTAssertNil(VerifiedListing(source: "konachan", address: postsURL))
+    let category = "https://konachan.com/post.json?tags=scenic%20order%3Aid_desc&limit=20&page=2"
+    let request = try XCTUnwrap(VerifiedPostResponse(source: "konachan", address: category))
+    XCTAssertNil(request.work)
+    for address in [
+      postsURL + "&page=2", postsURL + "&user=demo", postsURL + "#fragment",
+      postsURL.replacingOccurrences(of: "konachan.com", with: "konachan.com.example.org"),
+      postsURL.replacingOccurrences(of: "post.json", with: "tag.json"),
+      postsURL.replacingOccurrences(of: "page=1", with: "page=0"),
+      postsURL.replacingOccurrences(of: "limit=20", with: "limit=1"),
+      "https://konachan.com/post.json?tags=id%3A42%20other&limit=1"
+    ] {
+      XCTAssertNil(VerifiedPostResponse(source: "konachan", address: address), address)
+    }
+  }
+
+  @MainActor func testCompletedPostJSONProjectsOnlyPublicListAndImageFields() async throws {
+    let body = #"""
+      [{"id":42,"tags":"sky scenic","rating":"s","created_at":1700000000,"score":-1,"status":"pending",
+        "preview_url":"https://konachan.com/data/preview/demo.jpg","preview_width":150,"preview_height":92,
+        "file_url":"https://konachan.com/image/42/demo%20sky.png","width":2400,"height":1600,
+        "source":"discard","author":"discard","creator_id":123,"sample_url":"https://invalid.example/sample/discard",
+        "jpeg_url":"https://konachan.com/jpeg/demo.jpg?private=discard"},
+       {"id":41,"status":"deleted","tags":"discard"}]
+      """#
+    let view = try await document(body, at: postsURL, mimeType: "application/json")
+    let page = try XCTUnwrap(VerifiedPostResponse(source: "konachan", address: postsURL))
+    let captured = try await page.capture(in: view)
+    let result = try XCTUnwrap(captured)
+    XCTAssertFalse(result.contains("discard"))
+    XCTAssertFalse(result.contains("creator_id"))
+    let rows = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(result.utf8)) as? [[String: Any]])
+    XCTAssertEqual(rows.compactMap { $0["id"] as? Int }, [42, 41])
+    XCTAssertEqual(rows[0]["file_url"] as? String, "https://konachan.com/image/42/demo%20sky.png")
+    XCTAssertEqual(rows[0]["score"] as? Int, -1)
+    XCTAssertEqual(rows[0]["preview_height"] as? Int, 92)
+    XCTAssertEqual(rows[1]["status"] as? String, "deleted")
+    let next = try XCTUnwrap(VerifiedPostResponse(source: "konachan", address: String(postsURL.dropLast()) + "2"))
+    let mismatched = try await next.capture(in: view)
+    XCTAssertNil(mismatched)
+  }
+
+  @MainActor func testChartHandoffAcceptsFortyPostsOnlyForTheRequestedChart() async throws {
+    let day = "https://konachan.com/post/popular_by_day.json"
+    let week = "https://konachan.com/post/popular_by_week.json"
+    let chart = try XCTUnwrap(VerifiedPostResponse(source: "konachan", address: day))
+    let input = (1...41).map { id in
+      #"{"id":\#(id),"tags":"sky","rating":"s","preview_url":"/data/preview/\#(id).jpg"}"#
+    }
+    func body(_ count: Int) -> String { "[" + input.prefix(count).joined(separator: ",") + "]" }
+    let full = try await document(body(40), at: day, mimeType: "application/javascript")
+    let captured = try await chart.capture(in: full)
+    let result = try XCTUnwrap(captured)
+    let rows = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(result.utf8)) as? [[String: Any]])
+    XCTAssertEqual(rows.compactMap { $0["id"] as? Int }, Array(1...40))
+    let other = try XCTUnwrap(VerifiedPostResponse(source: "konachan", address: week))
+    let mismatched = try await other.capture(in: full)
+    XCTAssertNil(mismatched)
+    for (url, count) in [(day, 41), (postsURL, 21)] {
+      let view = try await document(body(count), at: url, mimeType: "application/json")
+      let request = try XCTUnwrap(VerifiedPostResponse(source: "konachan", address: url))
+      let oversized = try await request.capture(in: view)
+      XCTAssertNil(oversized)
+    }
+  }
+
+  @MainActor func testMixedPostPageKeepsOrderAndOnlyMinimalPaginationPlaceholders() async throws {
+    let input: [[String: Any]] = (0..<20).map { index in
+      let id = 150 - index
+      var post: [String: Any] = [
+        "id": id, "tags": "sky", "rating": "q", "status": "pending",
+        "preview_url": "https://konachan.com/data/preview/\(id).jpg"
+      ]
+      switch index {
+      case 2: post.removeValue(forKey: "rating")
+      case 7: post.removeValue(forKey: "preview_url")
+      case 13: post["private"] = true
+      case 18: post["status"] = "deleted"
+      default: break
+      }
+      return post
+    }
+    let body = String(decoding: try JSONSerialization.data(withJSONObject: input), as: UTF8.self)
+    let view = try await document(body, at: postsURL, mimeType: "application/json")
+    let page = try XCTUnwrap(VerifiedPostResponse(source: "konachan", address: postsURL))
+    let captured = try await page.capture(in: view)
+    let result = try XCTUnwrap(captured)
+    let rows = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(result.utf8)) as? [[String: Any]])
+    XCTAssertEqual(rows.count, 20)
+    XCTAssertEqual(rows.compactMap { $0["id"] as? Int }, Array((131...150).reversed()))
+    for (index, row) in rows.prefix(input.count).enumerated() {
+      if [2, 7, 13, 18].contains(index) {
+        XCTAssertEqual(Set(row.keys), ["id", "status"])
+        XCTAssertEqual(row["status"] as? String, "deleted")
+      } else {
+        XCTAssertEqual(row["preview_url"] as? String, input[index]["preview_url"] as? String)
+        XCTAssertEqual(row["rating"] as? String, "q")
+      }
+    }
+  }
+
+  @MainActor func testPostListAcceptsBOMAndPlainText() async throws {
+    let page = try XCTUnwrap(VerifiedPostResponse(source: "konachan", address: postsURL))
+    let body = #"[{"id":42,"tags":"sky","rating":"s","file_url":"/image/42/demo.png"}]"#
+    for (prefix, mime) in [("\u{FEFF}", "application/json"), ("", "text/plain"),
+                           ("", "application/javascript"), ("", "text/javascript")] {
+      let view = try await document(prefix + body, at: postsURL, mimeType: mime)
+      let captured = try await page.capture(in: view)
+      let result = try XCTUnwrap(captured, mime)
+      let rows = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(result.utf8)) as? [[String: Any]])
+      XCTAssertEqual(rows.compactMap { $0["id"] as? Int }, [42], mime)
+      XCTAssertEqual(rows.first?["file_url"] as? String, "https://konachan.com/image/42/demo.png", mime)
+    }
+  }
+
+  @MainActor func testPostListDistinguishesEmptyFromEntirelyInvalidOrPrivate() async throws {
+    let page = try XCTUnwrap(VerifiedPostResponse(source: "konachan", address: postsURL))
+    for body in [
+      #"[{"id":42,"tags":"sky","rating":"s"},{"id":41,"tags":"sea","file_url":"/image/41/demo.png"}]"#,
+      #"[{"id":42,"tags":"sky","rating":"s","file_url":"/image/42/demo.png","private":true}]"#
+    ] {
+      let view = try await document(body, at: postsURL, mimeType: "application/json")
+      let captured = try await page.capture(in: view)
+      XCTAssertNil(captured, body)
+    }
+    let empty = try await document("[]", at: postsURL, mimeType: "application/json")
+    let captured = try await page.capture(in: empty)
+    XCTAssertEqual(captured, "[]")
+  }
+
+  @MainActor func testPostHandoffRejectsHTMLAndWrongWorkAndAcceptsEmptyJSON() async throws {
+    let address = "https://konachan.com/post.json?tags=id%3A42&limit=1"
+    let detail = try XCTUnwrap(VerifiedPostResponse(source: "konachan", address: address))
+    XCTAssertEqual(detail.work, "42")
+    let row = #"[{"id":42,"tags":"sky","rating":"s","file_url":"/image/42/demo.png"}]"#
+    for (body, mime, valid) in [
+      (row, "application/json", true), ("[]", "text/plain", true),
+      (row.replacingOccurrences(of: "42", with: "43"), "application/json", false),
+      ("callback(" + row + ")", "application/javascript", false),
+      ("window.data = " + row, "text/javascript", false),
+      ("<pre>" + row + "</pre>", "text/html", false), ("{", "application/json", false),
+      (#"{"message":"login"}"#, "application/json", false)
+    ] {
+      let view = try await document(body, at: address, mimeType: mime)
+      let result = try await detail.capture(in: view)
+      XCTAssertEqual(result != nil, valid, mime)
+    }
   }
 
   @MainActor func testLazyCardAndPaginationWithoutPageOrFormData() async throws {

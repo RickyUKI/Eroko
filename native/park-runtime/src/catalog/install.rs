@@ -444,9 +444,17 @@ impl SourceCatalog {
         engine.close(call.clone())?;
         let _lock = self.lock(true, &call)?;
         let list = registry(&self.root).map_err(|_| Error::Storage)?;
-        let mut row = snapshot.source.clone().unwrap_or_else(
-            || json!({"key":key,"order":list["sources"].as_array().unwrap().len(),"enabled":true}),
-        );
+        let mut row = snapshot.source.clone().unwrap_or_else(|| {
+            // Removing a site leaves gaps. Append without reordering the other installations.
+            let order = list["sources"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|row| row["order"].as_i64())
+                .max()
+                .map_or(0, |last| last.saturating_add(1));
+            json!({"key":key,"order":order,"enabled":true})
+        });
         if let Some(meta) = restored.filter(|_| snapshot.source.is_none()) {
             row["enabled"] = json!(meta["enabled"] != false);
             if meta["order"].is_i64() {

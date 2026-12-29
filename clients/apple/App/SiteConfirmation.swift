@@ -127,10 +127,10 @@ func siteMessage(_ error: Error) -> String {
     visit = nil
     let now = ContinuousClock.now
     if let origin = current.origin {
-      if replay && current.read.canReadAgain() {
+      if replay && reviewed && current.read.canReadAgain() {
         verifiedAtByOrigin[origin] = now
         ParkArtwork.shared.verified(source: current.read.sourceKey())
-      } else if !reviewed {
+      } else if !replay && !reviewed {
         dismissedAtByOrigin[origin] = now
       }
     }
@@ -185,6 +185,8 @@ extension View {
   private weak var view: WKWebView?
   private var initialRequest: URLRequest?
   @Published private(set) var stepTitle = "正在加载验证页"
+  @Published private(set) var pendingPosts: VerifiedPostResponse?
+  private(set) var returnedPostsOnly = false
   private var progress = SiteVerificationProgress()
   private var initialClearance = Set<String>()
   private var generation = 0
@@ -254,6 +256,7 @@ extension View {
     generation += 1
     stepTitle = "正在加载验证页"
     successfulResponse = false
+    pendingPosts = nil
     awaitingListing = false
     awaitingDetail = false
     progress.navigating()
@@ -263,6 +266,14 @@ extension View {
     guard self.view === view else { return }
     stepTitle = challenge ? "需要通过人机验证" : "正在确认站点响应"
     successfulResponse = (200..<300).contains(status) && !challenge
+    pendingPosts = nil
+    // A public post array can also be served as JavaScript. Keep HTML
+    // verification pages interactive. The exact URL, DOM and JSON schema
+    // are checked again before a single result can leave the window.
+    let mime = mimeType?.split(separator: ";").first?.trimmingCharacters(in: .whitespaces).lowercased()
+    if status == 200, !challenge, let read, mime != "text/html", mime != "application/xhtml+xml" {
+      pendingPosts = VerifiedPostResponse(source: read.sourceKey(), address: read.url())
+    }
     if imageHost != nil {
       successfulResponse = successfulResponse && mimeType?.lowercased().hasPrefix("image/") == true
       return
@@ -335,6 +346,30 @@ extension View {
     guard progress.canConfirm else { throw VerificationState.pending }
     awaitingListing = false
     awaitingDetail = false
+    // A direct 200 can arrive without a new clearance. Deliver that exact
+    // public response once, without authorizing other reads or changing the
+    // session unless the ordinary verification flow independently succeeded.
+    if let posts = pendingPosts, let read, url.absoluteString == address,
+       posts.work.map({ read.canStageVerifiedDetail(work: $0) }) ?? read.canStageVerifiedListing() {
+      guard !automatic || progress.stableDocument else { throw VerificationState.pending }
+      let result = try await posts.capture(in: view)
+      try checkCurrent()
+      guard let result else { throw SourceFailure.Parse }
+      if confirmed || !automatic {
+        let rows = SiteWindowCookies.headers(cookies, host: host, url: url)
+        try session.finishVerification(address: address, cookies: rows, userAgent: userAgent)
+      }
+      let staged: Bool
+      if let work = posts.work {
+        staged = read.stageVerifiedDetail(address: address, work: work, html: result)
+      } else {
+        staged = read.stageVerifiedListing(address: address, html: result)
+      }
+      guard staged else { throw SourceFailure.Cancelled }
+      returnedPostsOnly = automatic && !confirmed
+      finished = true
+      return true
+    }
     if automatic && !confirmed { return false }
     // The visible browser may already have the exact requested catalogue.
     // Keep it open while cards are missing or the user has navigated away.
@@ -434,8 +469,21 @@ extension View {
         VStack(spacing: 0) {
           IsolatedSitePage(policy: .verification(url), verification: window, ready: $ready, failed: $failed)
             .id(attempt)
+            .accessibilityHidden(window.pendingPosts != nil)
             .overlay(alignment: .top) {
-              if !ready && !failed && !slow { ProgressView().progressViewStyle(.linear).allowsHitTesting(false) }
+              if window.pendingPosts != nil {
+                ZStack {
+                  Rectangle().fill(.background)
+                  if failed || canConfirm {
+                    Image(systemName: failed ? "exclamationmark.triangle" : "photo.on.rectangle")
+                      .font(.largeTitle).foregroundStyle(.secondary)
+                  } else {
+                    ProgressView(tr("正在确认站点响应"))
+                  }
+                }
+              } else if !ready && !failed && !slow {
+                ProgressView().progressViewStyle(.linear).allowsHitTesting(false)
+              }
             }
           if failed {
             Text(tr(message ?? "站点加载失败，请重试")).font(.callout).padding(.top, 8)
@@ -489,7 +537,7 @@ extension View {
           }
           guard visible, !Task.isCancelled, manual == committing else { return }
           if try await window.commitIfReady(automatic: !manual) {
-            finish(true, true)
+            finish(true, !window.returnedPostsOnly)
             return
           }
           // A normal document may still be populating the requested work.

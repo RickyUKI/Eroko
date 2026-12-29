@@ -276,7 +276,7 @@ private enum DiscoveryRow: Identifiable {
     let tr: (String) -> String
     let search: (String) -> Void
     let references: (String, [InstalledSite]) -> Void
-    let open: (InstalledSite) -> Void
+    let open: (InstalledSite, HomeFeedStart?) -> Void
     let preview: (InstalledSite, SiteWork) -> Void
     @ViewBuilder let shortcuts: () -> Shortcuts
 
@@ -424,7 +424,7 @@ private enum DiscoveryRow: Identifiable {
             Divider()
             HStack(spacing: 6) {
                 if group.sources.count == 1, let only = group.sources.first {
-                    Button { open(only) } label: {
+                    Button { open(only, nil) } label: {
                         Label(tr(category.label), systemImage: category.symbol).font(.title2.bold())
                             .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading).contentShape(Rectangle())
                     }.buttonStyle(.plain).accessibilityIdentifier("home-domain-" + group.id)
@@ -484,31 +484,39 @@ private enum DiscoveryRow: Identifiable {
         .accessibilityIdentifier("domain-actions-" + group.id)
     }
 
+    private func shelfHeader(_ site: InstalledSite, hasPreview: Bool, start: HomeFeedStart?) -> some View {
+        Button { open(site, start) } label: {
+            HStack(spacing: 9) {
+                ParkSiteAvatar(key: site.key, name: site.name ?? site.key, brandColor: site.brandColor, size: 27)
+                Text(site.name ?? site.key).font(.subheadline.weight(.semibold))
+                    .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 6)
+                if hasPreview && !textSize.isAccessibilityCategory {
+                    Text(tr("查看全部")).font(.footnote.weight(.medium)).foregroundStyle(.secondary)
+                }
+                Image(systemName: "chevron.forward").font(.caption.bold()).foregroundStyle(.secondary)
+            }.frame(minHeight: 44).contentShape(Rectangle())
+        }.buttonStyle(.plain).accessibilityIdentifier("home-site-" + site.key)
+            .contextMenu {
+                Button { optionsSite = site } label: { Label(tr("站点设置"), systemImage: "gearshape") }
+                Toggle(tr("显示该站点的作品并自动加载"), isOn: Binding(get: { !directory.hidden.contains(site.key) }, set: { value in
+                    directory.setVisible(site.key, visible: value, session: session)
+                }))
+            }.padding(.horizontal, ParkGap.page)
+    }
+
     private func shelf(_ site: InstalledSite, width: CGFloat) -> some View {
         let hasPreview = savingMode.showsHomeFeeds && site.entryFeed != nil && !directory.hidden.contains(site.key)
         return VStack(alignment: .leading, spacing: 8) {
-            Button { open(site) } label: {
-                HStack(spacing: 9) {
-                    ParkSiteAvatar(key: site.key, name: site.name ?? site.key, brandColor: site.brandColor, size: 27)
-                    Text(site.name ?? site.key).font(.subheadline.weight(.semibold))
-                        .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
-                    Spacer(minLength: 6)
-                    if hasPreview && !textSize.isAccessibilityCategory {
-                        Text(tr("查看全部")).font(.footnote.weight(.medium)).foregroundStyle(.secondary)
-                    }
-                    Image(systemName: "chevron.forward").font(.caption.bold()).foregroundStyle(.secondary)
-                }.frame(minHeight: 44).contentShape(Rectangle())
-            }.buttonStyle(.plain).accessibilityIdentifier("home-site-" + site.key)
-                .contextMenu {
-                    Button { optionsSite = site } label: { Label(tr("站点设置"), systemImage: "gearshape") }
-                    Toggle(tr("显示该站点的作品并自动加载"), isOn: Binding(get: { !directory.hidden.contains(site.key) }, set: { value in
-                        directory.setVisible(site.key, visible: value, session: session)
-                    }))
-                }.padding(.horizontal, ParkGap.page)
             if hasPreview {
                 HomeFeedPreview(session: session, library: library, site: site, locale: locale,
                                 incognito: incognito, preferLatest: preferLatest, tr: tr, translation: translation,
-                                revision: directory.previews, visibility: visibility, viewport: width, open: { open(site) }, preview: { preview(site, $0) })
+                                revision: directory.previews, visibility: visibility, viewport: width,
+                                open: { open(site, nil) }, preview: { preview(site, $0) }) { start in
+                    shelfHeader(site, hasPreview: true, start: start)
+                }
+            } else {
+                shelfHeader(site, hasPreview: false, start: nil)
             }
         }.padding(.bottom, hasPreview ? 14 : 4)
     }
@@ -655,7 +663,22 @@ private actor PreviewReads {
     }
 }
 
-@MainActor private struct HomeFeedPreview: View {
+/// Only the shelf the user tapped is carried into its destination. No shared
+/// result cache or browser credentials. A disk snapshot has no continuation.
+struct HomeFeedStart {
+    let identity: String
+    let incognito: Bool
+    let selection: DiscoveryFeedSelection?
+    let window: DiscoveryWindow
+    let loadedAt: ContinuousClock.Instant?
+    let needsConfirmation: Bool
+
+    static func source(_ site: InstalledSite, locale: String, preferLatest: Bool) -> String {
+        [preferLatest ? "latest-v3" : "default-v3", site.key, site.entryFeed?.previewIdentity ?? "", locale].joined(separator: "|")
+    }
+}
+
+@MainActor private struct HomeFeedPreview<Header: View>: View {
     let session: ProgressSession
     let library: SourceLibrary
     let site: InstalledSite
@@ -669,6 +692,7 @@ private actor PreviewReads {
     let viewport: CGFloat
     let open: () -> Void
     let preview: (SiteWork) -> Void
+    @ViewBuilder let header: (HomeFeedStart?) -> Header
 
     @Environment(\.sizeCategory) private var size
     @Environment(\.colorScheme) private var scheme
@@ -690,6 +714,7 @@ private actor PreviewReads {
     @State private var continuation = false
     @State private var login = false
     @State private var selection: DiscoveryFeedSelection?
+    @State private var loadedAt: ContinuousClock.Instant?
 
     private struct Request: Hashable {
         let source: String
@@ -700,7 +725,7 @@ private actor PreviewReads {
     }
 
     private var key: Request {
-        Request(source: [preferLatest ? "latest-v3" : "default-v3", site.key, site.entryFeed?.previewIdentity ?? "", locale].joined(separator: "|"),
+        Request(source: HomeFeedStart.source(site, locale: locale, preferLatest: preferLatest),
                 revision: revision, visibility: visibility, request: request, incognito: incognito)
     }
 
@@ -719,7 +744,16 @@ private actor PreviewReads {
         return min(max(110, viewport - 46), suggested * (aspect > 1 ? 1.23 : 1.10))
     }
 
+    private var start: HomeFeedStart? {
+        guard site.key == "konachan", let cachedIdentity, source == key.source,
+              !window.works.isEmpty, (delivered?.incognito ?? false) == incognito
+        else { return nil }
+        return HomeFeedStart(identity: cachedIdentity, incognito: incognito, selection: selection,
+                             window: window, loadedAt: loadedAt, needsConfirmation: pendingRead != nil && !continuation)
+    }
+
     var body: some View {
+        header(start)
         VStack(alignment: .leading, spacing: 6) {
             if window.works.isEmpty && (loading || delivered == nil && problem == nil) {
                 placeholder
@@ -777,6 +811,7 @@ private actor PreviewReads {
             problem = nil
             source = nil
             cachedIdentity = nil
+            loadedAt = nil
             selection = nil
             delivered = nil
         }
@@ -865,21 +900,21 @@ private actor PreviewReads {
         do {
             // A stored projection is only safe in the originating account, site and block context.
             // It is never used to reconstruct a cursor or supply a private detail payload.
-            if !append && !incognito && site.detail {
+            if !append && site.detail && (!incognito || site.key == "konachan") {
                 let partition = await PreviewReads.shared.partition(session, library: library, site: site)
                 try Task.checkCancellation()
                 guard key == current else { return }
                 let identity = partition.map { current.source + "|" + $0 }
                 if identity != cachedIdentity { window = DiscoveryWindow() }
                 cachedIdentity = identity
-                if let identity {
+                if !incognito, let identity {
                     if first && !manual {
                         let snapshot = await HomePreviewCache.load(site: site.key, identity: identity)
                         try Task.checkCancellation()
                         guard key == current else { return }
                         if let snapshot { window.useSnapshot(snapshot) }
                     }
-                } else {
+                } else if !incognito {
                     HomePreviewCache.clear(site: site.key)
                 }
             }
@@ -913,6 +948,7 @@ private actor PreviewReads {
             try Task.checkCancellation()
             guard key == current else { return }
             window.accept(page.items, page: page, replacing: !append, emptyLimit: 3)
+            if !append { loadedAt = .now }
             delivered = current
             if !incognito, site.detail, let identity = cachedIdentity {
                 if window.works.isEmpty { HomePreviewCache.clear(site: site.key) }
@@ -924,6 +960,9 @@ private actor PreviewReads {
             guard !Task.isCancelled, key == current else { return }
             if case SiteReadError.confirmation(let read) = error, read.canReadAgain() {
                 challenge = (current, read)
+                // Keep the pending read when this row reappears. A tap or
+                // refresh changes the request key and can still retry it.
+                delivered = current
             }
             problem = siteMessage(error)
             switch error {

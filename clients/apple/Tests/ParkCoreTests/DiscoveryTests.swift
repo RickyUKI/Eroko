@@ -3,6 +3,30 @@ import XCTest
 @testable import ParkCore
 
 final class DiscoveryTests: XCTestCase {
+  func testBundleRenamesOnlyOlderOfficialScriptsWithMatchingDigest() throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let index = #"{"sources":[{"key":"demo","name":"New","version":"0.0.10"}]}"#
+    try Data(index.utf8).write(to: directory.appendingPathComponent("index.json"))
+    let library = SourceLibrary(resources: directory, cache: directory)
+    let rows = #"[{"key":"demo","name":"Old","scriptDigest":"abc"}]"#
+    for (origin, version, digest, expected) in [
+      ("official", "0.0.9", "abc", "New"), ("builtin", "0.0.9", "abc", "New"),
+      ("url", "0.0.9", "abc", "Old"), ("official", "0.0.11", "abc", "Old"),
+      ("official", "0.0.9", "other", "Old")
+    ] {
+      let result = try library.discoveryRows(rows) {
+        #"{"sources":[{"key":"demo","origin":"\#(origin)","version":"\#(version)","sha256":"\#(digest)"}]}"#
+      }
+      XCTAssertEqual(result.first?["name"] as? String, expected)
+    }
+    _ = try library.discoveryRows(#"[{"key":"demo","name":"New","scriptDigest":"abc"}]"#) {
+      XCTFail("Unchanged labels should not issue a second registry read")
+      return ""
+    }
+  }
+
   func testBundledUpdateListProtectsLocalChoices() throws {
     let cases = [
       ("older", "builtin", "0.0.9", true), ("newer", "builtin", "0.0.11", true),
@@ -476,10 +500,13 @@ final class SiteVerificationTests: XCTestCase {
     XCTAssertFalse(progress.canConfirm)
     XCTAssertFalse(progress.observe(.ready, at: url, clearance: .existing))
     XCTAssertFalse(progress.canConfirm)
+    XCTAssertFalse(progress.stableDocument)
     XCTAssertFalse(progress.observe(.ready, at: url, clearance: .existing))
     XCTAssertTrue(progress.canConfirm)
+    XCTAssertTrue(progress.stableDocument)
     XCTAssertFalse(progress.observe(.login, at: url, clearance: .existing))
     XCTAssertFalse(progress.canConfirm)
+    XCTAssertFalse(progress.stableDocument)
   }
 
   func testClearanceMustMatchBothDocumentAndRequest() throws {
@@ -497,6 +524,76 @@ final class SiteVerificationTests: XCTestCase {
     XCTAssertEqual(try clearance(domain: "other.example.org"), .missing)
     XCTAssertEqual(try clearance(initial: ["fixture"]), .existing)
     XCTAssertEqual(try clearance(expires: Date().addingTimeInterval(-600)), .missing)
+  }
+
+  func testJSONFeedDoesNotNavigateAndFetchTheSameURLTwice() throws {
+    let address = "https://konachan.com/post.json?tags=order%3Aid_desc&limit=20&page=1"
+    var input: [String: Any] = ["url": address, "method": "GET", "origin": "https://konachan.com/"]
+    XCTAssertTrue(BrowserContext(input).syncCookies)
+    XCTAssertNil(BrowserContext(input).document)
+    input["headers"] = ["accept": "text/html"]
+    XCTAssertEqual(BrowserContext(input).document?.absoluteString, address)
+    input["headers"] = nil
+    input["url"] = "https://konachan.com/post?tags=scenic"
+    XCTAssertEqual(BrowserContext(input).document?.path, "/post")
+
+    input["url"] = address
+    input["verifiedPartition"] = String(repeating: "a", count: 64)
+    input["allowDocument"] = false
+    input["allowChallenge"] = false
+    input["allowConfirmation"] = false
+    input["foregroundRecovery"] = false
+    input["syncVerifiedSession"] = true
+    input["redirect"] = "error"
+    let read = try XCTUnwrap(VerifiedSiteSession.Read(source: "konachan", input: input))
+    XCTAssertTrue(read.replay)
+    XCTAssertEqual(read.address, address)
+    input["headers"] = ["referer": "https://konachan.com/"]
+    XCTAssertNil(VerifiedSiteSession.Read(source: "konachan", input: input))
+    input["headers"] = nil
+    input["url"] = "https://cdn.konachan.com/post.json"
+    XCTAssertNil(VerifiedSiteSession.Read(source: "konachan", input: input))
+  }
+
+  func testOnlyApprovedKonachanReadsUseThePostDocument() {
+    let address = "https://konachan.com/post.json?tags=order%3Aid_desc&limit=20&page=1"
+    let input: [String: Any] = ["url": address, "method": "GET", "origin": "https://konachan.com/",
+                                "headers": [String: String](), "responseType": NSNull(), "body": NSNull()]
+    let context = BrowserContext(input, sourceKey: "konachan")
+    XCTAssertEqual(context.document?.absoluteString, address)
+    XCTAssertNotNil(context.posts)
+    XCTAssertNil(BrowserContext(input, sourceKey: "other").document)
+    for period in ["day", "week", "month"] {
+      var chart = input
+      let url = "https://konachan.com/post/popular_by_\(period).json"
+      chart["url"] = url
+      let request = BrowserContext(chart, sourceKey: "konachan")
+      XCTAssertEqual(request.document?.absoluteString, url)
+      XCTAssertNotNil(request.posts)
+      XCTAssertNil(request.posts?.work)
+      XCTAssertNil(BrowserContext(chart, sourceKey: "other").document)
+      for invalid in [url + "?page=1", url + "#fragment", url.replacingOccurrences(of: ".com/", with: ".com.example/"),
+                      url.replacingOccurrences(of: "https:", with: "http:")] {
+        XCTAssertNil(VerifiedPostResponse(source: "konachan", address: invalid))
+      }
+    }
+    var detail = input
+    detail["url"] = "https://konachan.com/post.json?tags=id%3A42&limit=1"
+    XCTAssertEqual(BrowserContext(detail, sourceKey: "konachan").posts?.work, "42")
+    let changes: [String: Any] = [
+      "origin": "https://example.org/", "method": "POST", "body": "data", "bodyBase64": "AQ==",
+      "headers": ["referer": "https://konachan.com/"], "allowDocument": false, "allowConfirmation": false,
+      "allowChallenge": false, "redirect": "error", "hasSiteHeaders": true, "responseType": "base64",
+      "credentials": "omit", "mediaSession": "demo", "documentDomains": ["konachan.com"],
+      "verifiedPartition": String(repeating: "a", count: 64), "url": address + "&extra=1"
+    ]
+    for (field, value) in changes {
+      var request = input
+      request[field] = value
+      let rejected = BrowserContext(request, sourceKey: "konachan")
+      XCTAssertNil(rejected.posts, field)
+      XCTAssertNil(rejected.document, field)
+    }
   }
 
   func testVerifiedReplayCanSyncWithoutNavigationOnlyForSameOriginRead() {

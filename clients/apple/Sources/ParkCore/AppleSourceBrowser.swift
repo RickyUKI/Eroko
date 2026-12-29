@@ -21,12 +21,14 @@ public struct SiteVerificationProgress {
   private var candidate: (url: URL, clearance: SiteClearance)?
   private var requiresClearance = false
   public private(set) var canConfirm = false
+  public private(set) var stableDocument = false
 
   public init() {}
 
   public mutating func navigating(challenge: Bool = false, cloudflare: Bool = false) {
     candidate = nil
     canConfirm = false
+    stableDocument = false
     if cloudflare { requiresClearance = true }
     if challenge || cloudflare { sawChallenge = true }
   }
@@ -36,12 +38,12 @@ public struct SiteVerificationProgress {
       navigating(challenge: state == .pending)
       return false
     }
-    let stable = candidate?.url == url && candidate?.clearance == clearance
+    stableDocument = candidate?.url == url && candidate?.clearance == clearance
     candidate = (url, clearance)
     // A still-valid existing clearance may be reused with explicit consent.
     // It is not evidence that the current challenge issued a new session.
-    canConfirm = !requiresClearance || stable
-    return stable && (clearance == .fresh || (sawChallenge && !requiresClearance))
+    canConfirm = !requiresClearance || stableDocument
+    return stableDocument && (clearance == .fresh || (sawChallenge && !requiresClearance))
   }
 }
 
@@ -427,7 +429,7 @@ final class AppleSourceBrowser: SourceBrowser, @unchecked Sendable {
       if DispatchTime.now() >= deadline { return #"{"error":"TIMEOUT"}"# }
     }
     defer { slots.signal() }
-    let context = BrowserContext(input)
+    let context = BrowserContext(input, sourceKey: source)
     let verifiedRead = VerifiedSiteSession.Read(source: source, input: input)
     // Only an exact, approved external image origin may use a temporary
     // viewer. The default route stays credential-free, even for redirects.
@@ -524,6 +526,8 @@ final class AppleSourceBrowser: SourceBrowser, @unchecked Sendable {
   private var status = 200
   private var syncSession = false
   private var documentURL: URL?
+  private var posts: VerifiedPostResponse?
+  private var challenged = false
   private var recovering = false
   private var challengeRetried = false
   private var submittedGeneration: Int?
@@ -573,6 +577,7 @@ final class AppleSourceBrowser: SourceBrowser, @unchecked Sendable {
     submittedGeneration = nil
     submissions = 0
     documentURL = nil
+    posts = nil
     status = 200
     syncSession = !media && input.syncCookies
     view.customUserAgent = input.agent
@@ -585,6 +590,7 @@ final class AppleSourceBrowser: SourceBrowser, @unchecked Sendable {
        url.host == origin.host, url.user == nil, url.password == nil,
        (url.port ?? 443) == (origin.port ?? 443) {
       documentURL = url
+      posts = input.posts
     }
     // The confirmed store already has WebKit's latest cookies. Re-seeding
     // it from an earlier request can overwrite a rotation by the website.
@@ -769,7 +775,7 @@ final class AppleSourceBrowser: SourceBrowser, @unchecked Sendable {
       }
       value["cookies"] = headers
       value["userAgent"] = agent
-      reusable = !recovering
+      reusable = !recovering && posts == nil
       let encoded = try? JSONSerialization.data(withJSONObject: value)
       complete(id, encoded.map { String(decoding: $0, as: UTF8.self) } ?? raw)
     }
@@ -870,7 +876,9 @@ final class AppleSourceBrowser: SourceBrowser, @unchecked Sendable {
       close(#"{"error":"BLOCKED"}"#)
       return
     }
-    status = (response.response as? HTTPURLResponse)?.statusCode ?? 200
+    let http = response.response as? HTTPURLResponse
+    status = http?.statusCode ?? 200
+    challenged = http?.value(forHTTPHeaderField: "cf-mitigated")?.lowercased() == "challenge"
     decisionHandler(.allow)
   }
 
@@ -879,6 +887,7 @@ final class AppleSourceBrowser: SourceBrowser, @unchecked Sendable {
     generation += 1
     ready = false
     status = 200
+    challenged = false
     if let job = current { complete(job.id, #"{"error":"CONNECTION"}"#) }
   }
 
@@ -887,7 +896,7 @@ final class AppleSourceBrowser: SourceBrowser, @unchecked Sendable {
   // Preserve the full navigation lifecycle for verification, forms and media.
   func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
     guard !closed, navigation === activeNavigation, !media, !recovering, !challengeRetried,
-          documentURL != nil, (200..<300).contains(status), allowed(webView.url),
+          documentURL != nil, posts == nil, (200..<300).contains(status), allowed(webView.url),
           let job = queue.first, let input = try? JSONSerialization.jsonObject(with: Data(job.payload.utf8)) as? [String:Any],
           input["confirmation"] as? [String:Any] == nil else { return }
     let version = generation
@@ -926,11 +935,55 @@ final class AppleSourceBrowser: SourceBrowser, @unchecked Sendable {
     }
     if documentURL != nil, let job = queue.first {
       inspectingGeneration = generation
+      if let posts {
+        if challenged {
+          rejectDocument(blocked: false, confirmation: true)
+          return
+        }
+        if status == 200, webView.url == documentURL {
+          readPosts(posts, job: job)
+          return
+        }
+      }
       inspectDocument(job, stable: false)
       return
     }
     guard media else { ready = true; runNext(); return }
     inspectMediaDocument(until: min(documentDeadline, .now() + 3))
+  }
+
+  // A completed public API document is already the response. Consume it
+  // once, using the same restricted projection as the visible sheet.
+  private func readPosts(_ posts: VerifiedPostResponse, job: Job) {
+    let version = generation
+    Task { @MainActor in
+      // WebKit can deliver didFinish just before isLoading settles. Wait
+      // only for this document, never across a reload or a cancellation.
+      while view.isLoading {
+        guard !closed, version == generation, queue.first?.id == job.id else { return }
+        guard DispatchTime.now() < documentDeadline else {
+          close(#"{"error":"RECEIVE_TIMEOUT"}"#)
+          return
+        }
+        try? await Task.sleep(for: .milliseconds(50))
+      }
+      guard !closed, version == generation, queue.first?.id == job.id else { return }
+      let body = try? await posts.capture(in: view)
+      guard !closed, version == generation, queue.first?.id == job.id else { return }
+      guard let body, let url = documentURL, view.url == url else {
+        // An HTML challenge or access-denied page still needs normal handling.
+        inspectDocument(job, stable: false)
+        return
+      }
+      let response: [String: Any] = ["status": status, "url": url.absoluteString,
+        "headers": ["content-type": "application/json"], "bodyBase64": Data(body.utf8).base64EncodedString()]
+      guard let bytes = try? JSONSerialization.data(withJSONObject: response) else {
+        rejectDocument(blocked: false, confirmation: false)
+        return
+      }
+      current = queue.removeFirst()
+      finishRead(job.id, String(decoding: bytes, as: UTF8.self))
+    }
   }
 
   private func inspectDocument(_ job: Job, stable: Bool, challengeSince: DispatchTime? = nil) {
@@ -1032,6 +1085,10 @@ final class AppleSourceBrowser: SourceBrowser, @unchecked Sendable {
         }
         self.current = self.queue.removeFirst()
         self.finishRead(job.id, raw)
+      } else if self.posts != nil {
+        // Preserve the HTTP status but withhold unsafe content. The plugin
+        // reports invalid JSON without a transport error triggering a retry.
+        self.rejectDocument(blocked: false, confirmation: false)
       } else {
         self.ready = true
         self.runNext()
@@ -1234,8 +1291,9 @@ struct BrowserContext: Sendable {
   let cookies: [[String: String]]
   let headers: [String: String]
   let document: URL?
+  let posts: VerifiedPostResponse?
 
-  init(_ input: [String: Any]) {
+  init(_ input: [String: Any], sourceKey: String = "") {
     allowsReuse = input["resetContext"] as? Bool != true
     let allowDocument = input["allowDocument"] as? Bool != false
     let source = input["documentDomains"] == nil && input["mediaSession"] == nil &&
@@ -1247,9 +1305,21 @@ struct BrowserContext: Sendable {
     if allowDocument, input["method"] as? String == "GET", input["redirect"] as? String != "error",
        input["responseType"] as? String != "base64", input["body"] == nil || input["body"] is NSNull,
        headers.isEmpty || (headers.count == 1 && headers["accept"]?.lowercased().contains("text/html") == true),
-       let address = input["url"] as? String {
-      document = URL(string: address)
-    } else { document = nil }
+       let address = input["url"] as? String, let url = URL(string: address) {
+      // Only the exact, public, header-free post routes have a document
+      // reader. Other JSON APIs remain fetch-only, including manual replays.
+      if source, headers.isEmpty, input["headers"] == nil || input["headers"] is [String: String],
+         input["origin"] as? String == "https://konachan.com/", input["hasSiteHeaders"] == nil,
+         input["bodyBase64"] == nil, input["confirmation"] == nil, input["verifiedPartition"] == nil,
+         input["responseType"] == nil || input["responseType"] is NSNull || input["responseType"] as? String == "text",
+         input["allowChallenge"] as? Bool != false, input["allowConfirmation"] as? Bool != false {
+        posts = VerifiedPostResponse(source: sourceKey, address: address)
+      } else { posts = nil }
+      document = posts != nil || !headers.isEmpty || url.pathExtension.lowercased() != "json" ? url : nil
+    } else {
+      posts = nil
+      document = nil
+    }
   }
 
   static func externalImage(_ input: [String: Any]) -> URL? {

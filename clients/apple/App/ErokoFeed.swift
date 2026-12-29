@@ -10,11 +10,15 @@ import ParkCore
     private(set) var loading = true
     private(set) var ticket = 0
     var problem: String?
+    var pendingConfirmation: ManualRead?
+    private(set) var waitingForRefresh = false
     @ObservationIgnored private var completed: Int?
     @ObservationIgnored private var refreshing = false
     @ObservationIgnored private(set) var userRetry = false
 
     func request(_ kind: Request) {
+        if kind != .retry { pendingConfirmation = nil }
+        waitingForRefresh = false
         switch kind {
         case .reset:
             window = DiscoveryWindow()
@@ -68,6 +72,31 @@ import ParkCore
     var page: Int { refreshing ? 1 : window.nextPage }
     var cursor: String? { refreshing ? nil : window.cursor }
 
+    // Persisted shelf cards are incomplete. Keep them visible while fetching
+    // page 1, but only a live result may supply pagination state.
+    func adopt(_ start: HomeFeedStart, token: Int, session: ProgressSession,
+               source: String, incognito: Bool) async -> Bool {
+        guard token == ticket, !Task.isCancelled else { return false }
+        if start.needsConfirmation {
+            // The shelf already tried this refresh. Do not repeat a challenged
+            // request on navigation, or transfer a browser ticket between views.
+            window.useSnapshot(start.window.works)
+            refreshing = true
+            waitingForRefresh = true
+            completed = token
+            return true
+        }
+        guard start.window.nextPage > 1, let date = start.loadedAt, date.duration(to: .now) < .seconds(60) else {
+            window.useSnapshot(start.window.works)
+            refreshing = true
+            return false
+        }
+        window = start.window
+        completed = token
+        await loadBadges(window.works, token: token, session: session, source: source, incognito: incognito)
+        return true
+    }
+
     func commit(_ result: SiteWorkPage, matches: [SiteWork], token: Int,
                 session: ProgressSession, source: String, incognito: Bool) async {
         guard token == ticket, !Task.isCancelled else { return }
@@ -76,6 +105,10 @@ import ParkCore
         window.accept(matches, page: result, replacing: refreshing, emptyLimit: 4, preserveEmpty: retain)
         refreshing = false
         completed = token
+        await loadBadges(matches, token: token, session: session, source: source, incognito: incognito)
+    }
+
+    private func loadBadges(_ matches: [SiteWork], token: Int, session: ProgressSession, source: String, incognito: Bool) async {
         guard !incognito, !matches.isEmpty else { return }
         let ids = matches.map(\.id)
         guard let snapshot = try? await session.workCardStatuses(source: source, works: ids, includeHistory: true),
@@ -97,6 +130,8 @@ import ParkCore
   var referenceDomain: String? = nil
   var startInSearch = false
   var categorySelection: SiteCategorySelection? = nil
+  var homeStart: HomeFeedStart? = nil
+  var replaceSite: ((InstalledSite) -> Void)? = nil
   @AppStorage("eroko.discovery.preferLatest") private var preferLatest = true
   @State private var directoryPage: SiteBrowseOptions.Feed?
   let close: () -> Void
@@ -413,7 +448,17 @@ import ParkCore
         Label(tr(randomError), systemImage: "exclamationmark.circle")
           .font(.footnote).foregroundStyle(.secondary).padding(.horizontal, ParkGap.page)
       }
-      BundledSiteUpdateButton(session: session, library: library, key: site.key, tr: tr) { [attempt = model.ticket] in
+      BundledSiteUpdateButton(session: session, library: library, key: site.key, tr: tr,
+                              offerSwitch: site.key == "konachan") { [attempt = model.ticket] in
+        if site.key == "konachan", let replaceSite {
+          model.stop()
+          Task {
+            if let updated = try? await session.sites(library).first(where: { $0.key == site.key }) {
+              replaceSite(updated)
+            } else { close() }
+          }
+          return
+        }
         guard model.ticket == attempt else { return }
         catalog = nil
         preferredFeed = nil
@@ -424,6 +469,15 @@ import ParkCore
         remembered = []
         restartResults()
       }.frame(maxWidth: .infinity)
+      if model.waitingForRefresh {
+        HStack(spacing: 12) {
+          Text(tr("站点需要在浏览器中确认后访问")).font(.footnote).foregroundStyle(.secondary)
+          Spacer(minLength: 0)
+          Button { model.request(.retry) } label: {
+            Label(tr("去确认"), systemImage: "safari")
+          }.parkSecondary()
+        }.padding(.horizontal, ParkGap.page)
+      }
     }
   }
 
@@ -463,7 +517,10 @@ import ParkCore
         if problem == "这个站点需要登录后才能浏览" {
           Button { settingsPanel = .login } label: { Label(tr("去登录"), systemImage: "person.crop.circle") }.parkPrimary()
         }
-        Button { model.request(.retry) } label: { Label(tr("重试"), systemImage: "arrow.clockwise") }.parkSecondary()
+        let verify = model.pendingConfirmation?.canReadAgain() == true
+        Button { model.request(.retry) } label: {
+          Label(tr(verify ? "去确认" : "重试"), systemImage: verify ? "safari" : "arrow.clockwise")
+        }.parkSecondary()
       }.frame(maxWidth: .infinity, minHeight: count == 0 ? 180 : 88).padding(16)
         .background(NextTheme.paper(scheme), in: RoundedRectangle(cornerRadius: 22))
     } else if model.loading {
@@ -631,13 +688,39 @@ import ParkCore
           model.settle(attempt)
           return
         }
+        let common = try SiteCommonRule.validated(limits[scope] ?? [:], rules: commonRules)
+        if attempt == 0, let start = homeStart, site.key == "konachan", start.incognito == incognito,
+           !searching, startingTag == nil, categorySelection == nil, referenceDomain == nil,
+           feed == (start.selection?.key ?? site.entryFeed?.key),
+           requestValues == (start.selection?.values ?? initialValues), common.isEmpty, dateRanges[scope] == nil,
+           let partition = try? await session.previewPartition(library, source: site.key),
+           start.identity == HomeFeedStart.source(site, locale: locale, preferLatest: preferLatest) + "|" + partition {
+          if await model.adopt(start, token: attempt, session: session, source: site.key, incognito: incognito) { return }
+        }
+        try Task.checkCancellation()
+        guard model.ticket == attempt, scope == requestedScope else { return }
         let number = model.page
         let token = model.cursor
-        let result = try await prompt.perform(userRetry: userRetry) { ticket in
-          try await session.sitePage(
+        let pending = userRetry ? model.pendingConfirmation : nil
+        model.pendingConfirmation = nil
+        func load(_ ticket: ManualRead?) async throws -> SiteWorkPage {
+          if ticket == nil, let pending, pending.canReadAgain() { throw SiteReadError.confirmation(pending) }
+          return try await session.sitePage(
             library, site: site, keyword: requestKeyword, page: number, cursor: token, feedKey: feed,
             values: requestValues, filterSearch: requestFilterSearch, link: startingLink, referenceDomain: referenceDomain,
-            common: try SiteCommonRule.validated(limits[scope] ?? [:], rules: commonRules), confirmation: ticket)
+            common: common, confirmation: ticket)
+        }
+        let result: SiteWorkPage
+        if site.key == "konachan", !userRetry {
+          // Navigation and automatic pagination must not open a browser over the grid.
+          do { result = try await load(nil) }
+          catch SiteReadError.confirmation(let read) {
+            guard model.ticket == attempt, !Task.isCancelled else { return }
+            model.pendingConfirmation = read
+            throw SiteReadError.confirmation(read)
+          }
+        } else {
+          result = try await prompt.perform(userRetry: userRetry, load)
         }
         try Task.checkCancellation()
         guard model.ticket == attempt, scope == requestedScope else { return }

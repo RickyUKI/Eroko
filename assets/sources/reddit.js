@@ -220,8 +220,8 @@
     return {targets,queryApplied:!!query,cursor,hasNext:!!cursor&&cursor!==options.cursor};
   }
   Park.register({
-    i18n:{'zh-Hant':{"红迪":"Reddit",'请先登录 Reddit':'請先登入 Reddit','Reddit 登录信息无效，请重新登录':'Reddit 登入資訊無效，請重新登入','Reddit 推荐、社区浏览与已加入社区':'Reddit 推薦、社群瀏覽與已加入社群'},ja:{"红迪":"Reddit",'请先登录 Reddit':'Reddit にログインしてください'},ko:{"红迪":"레딧",'请先登录 Reddit':'Reddit에 로그인하세요'},en:{"红迪":"Reddit",'请先登录 Reddit':'Sign in to Reddit first'},es:{"红迪":"Reddit",'请先登录 Reddit':'Inicia sesión en Reddit primero'},ru:{"红迪":"Reddit",'请先登录 Reddit':'Сначала войдите в Reddit'},ar:{"红迪":"ريديت",'请先登录 Reddit':'سجّل الدخول إلى Reddit أولاً'}},
-    key:'reddit',name:'红迪',version: '0.0.19', minAppVersion: '0.13.6',postShortVideos:true,type:'comic',category:'other',homepage:HOME,domains:['reddit.com','www.reddit.com','old.reddit.com','accounts.reddit.com','oauth.reddit.com'],network:{vpnHint:true},media:{mode:'native',scope:'session',origin:HOME,referrerDomains:['redgifs.com']},description:'Reddit 推荐、社区浏览与已加入社区',idExample:'r/AskReddit',defaultFeed:'recommended',feeds:[{key:'recommended',label:'推荐'},{key:'popular',label:'热门'}],
+    i18n:{'zh-Hant':{'请先登录 Reddit':'請先登入 Reddit','Reddit 登录信息无效，请重新登录':'Reddit 登入資訊無效，請重新登入','Reddit 推荐、社区浏览与已加入社区':'Reddit 推薦、社群瀏覽與已加入社群'},ja:{'请先登录 Reddit':'Reddit にログインしてください'},ko:{'请先登录 Reddit':'Reddit에 로그인하세요'},en:{'请先登录 Reddit':'Sign in to Reddit first'},es:{'请先登录 Reddit':'Inicia sesión en Reddit primero'},ru:{'请先登录 Reddit':'Сначала войдите в Reddit'},ar:{'请先登录 Reddit':'سجّل الدخول إلى Reddit أولاً'}},
+    key:'reddit',name:'Reddit',version: '0.0.20', minAppVersion: '0.13.6',postShortVideos:true,type:'comic',category:'other',homepage:HOME,domains:['reddit.com','www.reddit.com','old.reddit.com','accounts.reddit.com','oauth.reddit.com'],network:{vpnHint:true},media:{mode:'native',scope:'session',origin:HOME,referrerDomains:['redgifs.com']},description:'Reddit 推荐、社区浏览与已加入社区',idExample:'r/AskReddit',defaultFeed:'recommended',feeds:[{key:'recommended',label:'推荐'},{key:'popular',label:'热门'}],
     async comments(value, req = {}) {
       logged(this);
       const id = String(value), parent = req.parentId == null ? null : String(req.parentId);

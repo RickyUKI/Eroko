@@ -695,7 +695,7 @@ node tools/publish_sources.mjs --commit "$(git rev-parse HEAD)" --channel metada
 
 `comments`를 구현하면 런타임이 `capabilities.comments`를 자동으로 내보냅니다. `resolveContentLink`와 `searchLink`도 같은 이름의 기능을 내보냅니다. 검증된 읽기 작업만 선언하세요. 댓글·답글 작성, 추천, 신고 작업은 포함하지 않습니다.
 
-공식 댓글 구현에는 Reddit, myfans, Fansly, GalgameX, XVideos, Pornhub Shorties, PicACG, SpankBang, X / Twitter, Telegram이 포함됩니다. 읽을 수 있는 범위는 원본 사이트 권한을 따릅니다. X / Twitter와 Telegram은 로그인이 필요하며 Telegram은 토론이 활성화된 게시물을 지원합니다. 직접 표시할 수 없는 첨부에는 정확한 원본 댓글 링크를 유지합니다.
+공식 댓글 구현에는 Reddit, myfans, Fansly, GalgameX, XVideos, Pornhub Shorties, PicACG, SpankBang, X, Telegram이 포함됩니다. 읽을 수 있는 범위는 원본 사이트 권한을 따릅니다. X와 Telegram은 로그인이 필요하며 Telegram은 토론이 활성화된 게시물을 지원합니다. 직접 표시할 수 없는 첨부에는 정확한 원본 댓글 링크를 유지합니다.
 
 ```js
 // WorkItem / WorkDetail / SubscriptionPost: { ..., commentsAvailable?: boolean }

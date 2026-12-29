@@ -706,7 +706,7 @@ node tools/publish_sources.mjs --commit "$(git rev-parse HEAD)" --channel metada
 
 Implementing `comments` automatically exports `capabilities.comments`; `resolveContentLink` and `searchLink` export their matching capabilities. Declare only verified read operations. The comment interface does not post comments or replies, vote, or report content.
 
-Official comment adapters include Reddit, myfans, Fansly, GalgameX, XVideos, Pornhub Shorties, PicACG, SpankBang, X / Twitter and Telegram; readable content remains subject to the original site's permissions. X / Twitter and Telegram require sign-in, and Telegram supports posts with discussions enabled. Preserve the exact original comment link for attachments that cannot be displayed directly.
+Official comment adapters include Reddit, myfans, Fansly, GalgameX, XVideos, Pornhub Shorties, PicACG, SpankBang, X and Telegram; readable content remains subject to the original site's permissions. X and Telegram require sign-in, and Telegram supports posts with discussions enabled. Preserve the exact original comment link for attachments that cannot be displayed directly.
 
 ```js
 // WorkItem / WorkDetail / SubscriptionPost: { ..., commentsAvailable?: boolean }

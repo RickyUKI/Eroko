@@ -37,6 +37,7 @@ public final class SourceLibrary: BundledScripts, @unchecked Sendable {
 
   let resources: URL
   private let cache: URL
+  private let bundledIndex: Result<BundleIndex, Error>
   private let lock = NSLock()
   private var active: (directory: URL, proxy: String, service: SourceService, browser: AppleSourceBrowser?)?
 
@@ -51,6 +52,10 @@ public final class SourceLibrary: BundledScripts, @unchecked Sendable {
     _ = configureSiteDoh(endpoint: UserDefaults.standard.string(forKey: "siteDoh") ?? "")
     self.resources = resources
     self.cache = cache
+    bundledIndex = Result {
+      let data = try Data(contentsOf: resources.appendingPathComponent("index.json"))
+      return try JSONDecoder().decode(BundleIndex.self, from: data)
+    }
   }
 
   public func asset(name: String) -> Data? {
@@ -60,11 +65,41 @@ public final class SourceLibrary: BundledScripts, @unchecked Sendable {
     return try? Data(contentsOf: resources.appendingPathComponent(name))
   }
 
+  private struct BundleIndex: Decodable {
+    struct Entry: Decodable { let key, name, version: String }
+    let sources: [Entry]
+  }
+
   func bundledSites() throws -> [(String, String)] {
-    struct Entry: Decodable { let key: String; let name: String }
-    struct Index: Decodable { let sources: [Entry] }
-    let data = try Data(contentsOf: resources.appendingPathComponent("index.json"))
-    return try JSONDecoder().decode(Index.self, from: data).sources.map { ($0.key, $0.name) }
+    try bundledIndex.get().sources.map { ($0.key, $0.name) }
+  }
+
+  // Official updates may intentionally keep an older script across app upgrades.
+  // Use newer bundle labels only for the exact official installation we inspected.
+  func discoveryRows(_ json: String, registry: () throws -> String) throws -> [[String: Any]] {
+    guard var rows = try JSONSerialization.jsonObject(with: Data(json.utf8)) as? [[String: Any]]
+    else { throw SiteReadError.malformed }
+    let entries = Dictionary(uniqueKeysWithValues: try bundledIndex.get().sources.map { ($0.key, $0) })
+    var installed: [String: [String: Any]]?
+    for i in rows.indices {
+      guard let key = rows[i]["key"] as? String, let entry = entries[key],
+            let label = rows[i]["name"] as? String, entry.name != label,
+            let digest = rows[i]["scriptDigest"] as? String, !digest.isEmpty else { continue }
+      if installed == nil {
+        let data = Data(try registry().utf8)
+        guard let list = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let sources = list["sources"] as? [[String: Any]] else { throw SiteReadError.malformed }
+        installed = Dictionary(uniqueKeysWithValues: sources.compactMap { row in
+          (row["key"] as? String).map { ($0, row) }
+        })
+      }
+      guard let record = installed?[key], let origin = record["origin"] as? String,
+            origin == "builtin" || origin == "official", record["sha256"] as? String == digest,
+            let version = record["version"] as? String,
+            version.compare(entry.version, options: .numeric) == .orderedAscending else { continue }
+      rows[i]["name"] = entry.name
+    }
+    return rows
   }
 
   // A backup review must not seed the bundled catalog just to inspect one missing key.
@@ -795,20 +830,27 @@ extension ProgressSession {
   }
 
   public func managedSites(_ library: SourceLibrary) async throws -> [ManagedSite] {
+    try await siteManagement(library).installed
+  }
+
+  public struct RemovedSite: Identifiable, Sendable {
+    public let id, name: String
+  }
+
+  public func siteManagement(_ library: SourceLibrary) async throws -> (installed: [ManagedSite], removed: [RemovedSite]) {
     let root = directory
     return try await run { _, request in
       let service = try library.service(directory: root, request: request)
       let json = try service.pluginRegistry(request: request)
       guard let registry = try JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any],
             let rows = registry["sources"] as? [[String: Any]] else { throw SiteReadError.malformed }
-      var names = Dictionary(uniqueKeysWithValues: try library.bundledSites())
+      let bundled = try library.bundledSites()
+      var names = Dictionary(uniqueKeysWithValues: bundled)
       let available = try service.discoverySources(request: request)
-      if let items = try JSONSerialization.jsonObject(with: Data(available.utf8)) as? [[String: Any]] {
-        for item in items {
-          if let key = item["key"] as? String, let name = item["name"] as? String { names[key] = name }
-        }
+      for item in try library.discoveryRows(available, registry: { json }) {
+        if let key = item["key"] as? String, let name = item["name"] as? String { names[key] = name }
       }
-      return try rows.sorted { ($0["order"] as? Int ?? 0) < ($1["order"] as? Int ?? 0) }.map { row in
+      let installed = try rows.sorted { ($0["order"] as? Int ?? 0) < ($1["order"] as? Int ?? 0) }.map { row in
         guard let key = row["key"] as? String else { throw SiteReadError.malformed }
         let origin = row["origin"] as? String ?? "builtin"
         let data = try JSONSerialization.data(withJSONObject: row)
@@ -816,6 +858,11 @@ extension ProgressSession {
                            thirdParty: origin != "official" && origin != "builtin",
                            record: String(decoding: data, as: UTF8.self))
       }
+      let removedKeys = Set(registry["removedOfficial"] as? [String] ?? []).subtracting(installed.map(\.id))
+      let removed = bundled.compactMap { key, name in
+        removedKeys.contains(key) ? RemovedSite(id: key, name: name) : nil
+      }
+      return (installed, removed)
     }
   }
 
@@ -935,7 +982,8 @@ extension ProgressSession {
   }
 
   /// A manual retry previews the local copy before asking for confirmation.
-  public func bundledSiteUpdate(_ library: SourceLibrary, key: String, builtinOnly: Bool = false) async throws -> SiteReview? {
+  public func bundledSiteUpdate(_ library: SourceLibrary, key: String, builtinOnly: Bool = false,
+                                allowPersonalKonachan: Bool = false) async throws -> SiteReview? {
     let root = directory, app = SourceLibrary.pluginHostVersion
     return try await run { _, request in
       struct Index: Decodable {
@@ -951,7 +999,9 @@ extension ProgressSession {
       let rows = registry?["sources"] as? [[String: Any]]
       let release = #"^[0-9]+\.[0-9]+\.[0-9]+$"#
       guard let row = rows?.first(where: { $0["key"] as? String == key }),
-            let origin = row["origin"] as? String, origin == "builtin" || (!builtinOnly && origin == "official"),
+            let origin = row["origin"] as? String,
+            origin == "builtin" || (!builtinOnly && (origin == "official" ||
+              (allowPersonalKonachan && key == "konachan" && origin == "url"))),
             !builtinOnly || row["enabled"] as? Bool != false,
             let installed = row["version"] as? String,
             installed.range(of: release, options: .regularExpression) != nil,
@@ -961,7 +1011,7 @@ extension ProgressSession {
 
       let expected = try JSONSerialization.data(withJSONObject: row)
       let offer = try service.previewInstalledPlugin(expected: String(decoding: expected, as: UTF8.self),
-        action: "restore", bundled: bytes, app: app, request: request)
+        action: origin == "url" ? "replaceWithBuiltin" : "restore", bundled: bytes, app: app, request: request)
       struct Manifest: Decodable { let key, name, version: String; let domains: [String] }
       struct Detail: Decodable { let manifest: Manifest }
       let manifest = try JSONDecoder().decode(Detail.self, from: Data(offer.description().utf8)).manifest
@@ -995,18 +1045,36 @@ extension ProgressSession {
     }
   }
 
-  public func editSites(_ library: SourceLibrary, sites: [ManagedSite], action: String, category: String?) async throws {
+  public func restoreRemovedSite(_ library: SourceLibrary, site: RemovedSite) async throws {
     let root = directory, app = SourceLibrary.pluginHostVersion
     try await run { _, request in
       let service = try library.service(directory: root, request: request)
-      if action == "uninstall" {
-        for site in sites where site.thirdParty {
-          let offer = try service.previewInstalledPlugin(expected: site.record, action: action, bundled: nil, app: app, request: request)
-          try service.confirmPlugin(offer: offer, browser: SiteCookieRecovery(), request: request)
-        }
-      } else {
-        try service.editPlugins(keys: sites.map(\.id), action: action, category: category, request: request)
-      }
+      let offer = try service.previewRemovedBuiltin(key: site.id, assets: library, app: app, request: request)
+      try service.confirmPlugin(offer: offer, browser: SiteCookieRecovery(), request: request)
+    }
+  }
+
+  public func deleteSite(_ library: SourceLibrary, site: ManagedSite) async throws {
+    let root = directory, app = SourceLibrary.pluginHostVersion
+    try await run { _, request in
+      let service = try library.service(directory: root, request: request)
+      let offer = try service.previewInstalledPlugin(expected: site.record, action: "uninstall", bundled: nil,
+                                                     app: app, request: request)
+      try service.confirmPlugin(offer: offer, browser: SiteCookieRecovery(), request: request)
+    }
+    try await SiteBrowserCookies.clear(site.id)
+  }
+
+  public func editSites(_ library: SourceLibrary, sites: [ManagedSite], action: String, category: String?) async throws {
+    if action == "uninstall" {
+      // The existing batch confirmation explicitly covers third-party sites only.
+      for site in sites where site.thirdParty { try await deleteSite(library, site: site) }
+      return
+    }
+    let root = directory
+    try await run { _, request in
+      let service = try library.service(directory: root, request: request)
+      try service.editPlugins(keys: sites.map(\.id), action: action, category: category, request: request)
     }
   }
 
@@ -1050,8 +1118,7 @@ extension ProgressSession {
       let service = try library.service(directory: root, request: request)
       let snapshot = rememberDirectory ? library.catalogSnapshot(root) : nil
       let value = try service.discoverySources(request: request)
-      guard let rows = try JSONSerialization.jsonObject(with: Data(value.utf8)) as? [[String: Any]]
-      else { throw SiteReadError.malformed }
+      let rows = try library.discoveryRows(value) { try service.pluginRegistry(request: request) }
       let result = try rows.map(InstalledSite.init)
       if let snapshot, snapshot.identity == library.catalogSnapshot(root)?.identity { snapshot.write(result) }
       return result
@@ -1063,8 +1130,9 @@ extension ProgressSession {
     guard !keyword.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty,keyword.utf8.count<=32768 else{return []}
     let root=directory
     return try await run {_,request in
-      let raw=try library.service(directory:root,request:request).discoverySources(request:request)
-      guard let rows=try JSONSerialization.jsonObject(with:Data(raw.utf8)) as? [[String:Any]] else{throw SiteReadError.malformed}
+      let service = try library.service(directory: root, request: request)
+      let raw = try service.discoverySources(request: request)
+      let rows = try library.discoveryRows(raw) { try service.pluginRegistry(request: request) }
       var sites=[String:InstalledSite]()
       for row in rows where row["enabled"] as? Bool != false{
         let site=try InstalledSite(row);sites[site.id]=site

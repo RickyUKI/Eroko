@@ -68,7 +68,7 @@ enum LibraryDestination {
     case authorPlaylists, reverseImage
     case tavernHistory(String)
     case sites, manageSites, localTavern, search, subscriptions, updates(Int64?), rankings, recordings, settings, categories
-    case site(InstalledSite), preview(InstalledSite, SiteWork)
+    case site(InstalledSite, HomeFeedStart? = nil), preview(InstalledSite, SiteWork)
     case domainSearch(String)
     case references(String, [InstalledSite])
     case work(LibraryWork), chapter(ChapterKey)
@@ -338,7 +338,7 @@ enum LibraryDestination {
                         locale: access.locale, incognito: access.privacy?.incognito == true, revision: siteRevision, tr: access.tr,
                         search: { destination = .domainSearch($0) },
                         references: { destination = .references($0, $1) },
-                        open: { destination = .site($0) }, preview: { destination = .preview($0, $1) }) {
+                        open: { destination = .site($0, $1) }, preview: { destination = .preview($0, $1) }) {
                             shortcuts
                         }
                 } else {
@@ -404,9 +404,13 @@ enum LibraryDestination {
             SiteDetails(session: session, library: library, site: site, workId: work.id,
                         preview: work.hasListingSeed ? work : nil, locale: access.locale,
                         incognito: access.privacy?.incognito == true, tr: access.tr, close: back)
-        } else if case .site(let site)? = route.wrappedValue, let session = model.session, let library = InstalledSources.library {
+        } else if case .site(let site, let start)? = route.wrappedValue, let session = model.session, let library = InstalledSources.library {
             SourceResults(session: session, library: library, site: site, locale: access.locale,
-                incognito: access.privacy?.incognito == true, tr: access.tr, close: back).id(site.id)
+                incognito: access.privacy?.incognito == true, tr: access.tr, homeStart: start,
+                replaceSite: { updated in
+                    guard case .site(let current, _)? = route.wrappedValue, current.key == updated.key else { return }
+                    route.wrappedValue = .site(updated)
+                }, close: back).id(site.id + "|" + (site.entryFeed?.previewIdentity ?? ""))
         } else if case .tavernHistory(let sessionID)? = route.wrappedValue,let session=model.session{
             TavernSessionsPage(session:session,incognito:access.privacy?.incognito==true,tr:access.tr,close:back,initialSessionID:sessionID).id(sessionID)
         } else if case .work(let onlineWork)? = route.wrappedValue, let session = model.session {

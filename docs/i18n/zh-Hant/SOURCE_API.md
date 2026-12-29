@@ -695,7 +695,7 @@ node tools/publish_sources.mjs --commit "$(git rev-parse HEAD)" --channel metada
 
 實作 `comments` 後，執行階段自動匯出 `capabilities.comments`；`resolveContentLink` 與 `searchLink` 分別匯出同名能力。僅宣告已驗證的讀取能力。留言介面不包含發表、提交回覆、按讚或檢舉操作。
 
-官方留言實作包括 Reddit、myfans、Fansly、GalgameX、XVideos、Pornhub Shorties、嗶咔（PicACG）、SpankBang、X / Twitter 和 Telegram；可讀範圍仍由原站權限決定。X / Twitter 和 Telegram 需要登入，Telegram 僅支援開放討論的貼文；無法直接顯示的附件保留準確的原留言連結。
+官方留言實作包括 Reddit、myfans、Fansly、GalgameX、XVideos、Pornhub Shorties、嗶咔（PicACG）、SpankBang、X 和 Telegram；可讀範圍仍由原站權限決定。X 和 Telegram 需要登入，Telegram 僅支援開放討論的貼文；無法直接顯示的附件保留準確的原留言連結。
 
 ```js
 // WorkItem / WorkDetail / SubscriptionPost: { ..., commentsAvailable?: boolean }

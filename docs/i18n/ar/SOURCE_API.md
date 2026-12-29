@@ -699,7 +699,7 @@ node tools/publish_sources.mjs --commit "$(git rev-parse HEAD)" --channel metada
 
 يؤدي تنفيذ `comments` إلى تصدير `capabilities.comments` تلقائياً، ويصدّر `resolveContentLink` و`searchLink` القدرات المطابقة. أعلن عمليات القراءة المتحقق منها فقط. لا تتضمن الواجهة نشر التعليقات أو الردود أو التصويت أو الإبلاغ.
 
-تشمل تطبيقات التعليقات الرسمية Reddit وmyfans وFansly وGalgameX وXVideos وPornhub Shorties وPicACG وSpankBang وX / Twitter وTelegram؛ ويظل نطاق القراءة خاضعًا لصلاحيات الموقع الأصلي. يتطلب X / Twitter وTelegram تسجيل الدخول، ويدعم Telegram المنشورات التي تتيح المناقشة. احتفظ بالرابط الدقيق للتعليق الأصلي للمرفقات التي لا يمكن عرضها مباشرةً.
+تشمل تطبيقات التعليقات الرسمية Reddit وmyfans وFansly وGalgameX وXVideos وPornhub Shorties وPicACG وSpankBang وX وTelegram؛ ويظل نطاق القراءة خاضعًا لصلاحيات الموقع الأصلي. يتطلب X وTelegram تسجيل الدخول، ويدعم Telegram المنشورات التي تتيح المناقشة. احتفظ بالرابط الدقيق للتعليق الأصلي للمرفقات التي لا يمكن عرضها مباشرةً.
 
 ```js
 // WorkItem / WorkDetail / SubscriptionPost: { ..., commentsAvailable?: boolean }

@@ -782,6 +782,9 @@ struct DiscoveryTab: View {
   let tr: (String) -> String
   let back: () -> Void
   @State private var rows: [ProgressSession.ManagedSite] = []
+  @State private var removedSites: [ProgressSession.RemovedSite] = []
+  @State private var pendingDeletion: ProgressSession.ManagedSite?
+  @State private var pendingRestore: ProgressSession.RemovedSite?
   @State private var editingSite: ProgressSession.ManagedSite?
   @State private var busy = false
   @State private var failed = false
@@ -896,12 +899,25 @@ struct DiscoveryTab: View {
             .disabled(index == 0)
           Button { move(index, 1) } label: { Label(tr("下移"), systemImage: "arrow.down") }
             .disabled(index + 1 == rows.count).accessibilityIdentifier("site-down:" + row.id)
+          Divider()
+          Button(role: .destructive) { pendingDeletion = row } label: {
+            Label(tr("删除"), systemImage: "trash")
+          }
         } label: {
           Image(systemName: "ellipsis.circle").font(.title3).frame(width: 44, height: 44)
             .contentShape(Rectangle())
         }.buttonStyle(.borderless).tint(NextTheme.tint(scheme)).accessibilityLabel(tr("更多") + " " + row.name)
       }
-    }.frame(minHeight: 48).disabled(measuring)
+    }.frame(minHeight: 48)
+    #if os(iOS)
+    .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+      // Keep the row in place until the user confirms deletion in the alert.
+      Button { pendingDeletion = row } label: {
+        Label(tr("删除"), systemImage: "trash").labelStyle(.iconOnly)
+      }.tint(.red).accessibilityIdentifier("site-delete:" + row.id)
+    }
+    #endif
+    .disabled(measuring)
   }
 
   private func statusRow(_ status: Updates.Status) -> some View {
@@ -995,6 +1011,16 @@ struct DiscoveryTab: View {
             Button(tr("测速并自动排序")) { measuring = true }.disabled(rows.isEmpty)
             if displayOrder.measured { Button(tr("恢复原显示顺序")) { displayOrder.clear() } }
             Button(tr("恢复站点默认顺序")) { confirm = true }
+            if !removedSites.isEmpty {
+              Menu {
+                ForEach(removedSites) { site in
+                  Button(site.name) { pendingRestore = site }
+                    .accessibilityIdentifier("site-restore:" + site.id)
+                }
+              } label: {
+                Label(tr("恢复已删除的站点"), systemImage: "arrow.uturn.backward")
+              }
+            }
           } label: { ParkControlIcon(symbol: "ellipsis") }
             .parkRoundButton().accessibilityLabel(tr("更多")).disabled(measuring || checking)
         }
@@ -1119,6 +1145,31 @@ struct DiscoveryTab: View {
       Button(tr("取消"), role: .cancel) {}
       Button(tr("卸载"), role: .destructive) { edit("uninstall") }
     } message: { Text(removable.map(\.name).joined(separator: "\n")) }
+    .alert(tr("删除站点「{name}」？").replacingOccurrences(of: "{name}", with: pendingDeletion?.name ?? ""),
+           isPresented: Binding(get: { pendingDeletion != nil }, set: { if !$0 { pendingDeletion = nil } }),
+           presenting: pendingDeletion) { site in
+      Button(tr("取消"), role: .cancel) {}
+      Button(tr("删除"), role: .destructive) {
+        Task { await update {
+          defer { changed(sites: [site.id]) }
+          try await session.deleteSite(library, site: site)
+        } }
+      }
+    } message: { site in
+      Text(tr("会清除该站点的设置、登录信息和标签词包。收藏、阅读进度和下载会保留。")
+           + "\n" + tr(site.thirdParty ? "重新安装需要原站点插件地址。" : "可在右上角的「更多」菜单中恢复内置版本。"))
+    }
+    .alert(tr("恢复内置版本"),
+           isPresented: Binding(get: { pendingRestore != nil }, set: { if !$0 { pendingRestore = nil } }),
+           presenting: pendingRestore) { site in
+      Button(tr("取消"), role: .cancel) {}
+      Button(tr("恢复")) {
+        Task { await update {
+          try await session.restoreRemovedSite(library, site: site)
+          changed(sites: [site.id])
+        } }
+      }
+    } message: { site in Text(site.name) }
     .alert(tr("更新全部"), isPresented: $applyingUpdates) {
       Button(tr("取消"), role: .cancel) {}
       Button(tr("更新全部")) { Task { await install(updates, batch: true) } }
@@ -1144,16 +1195,21 @@ struct DiscoveryTab: View {
     } message: { Text(tr("将替换当前手动排列的站点顺序，是否继续？")) }
   }
 
-  private func changed() {
+  private func changed(sites: [String] = []) {
     displayOrder.clear()
-    NotificationCenter.default.post(name: .parkSiteOrderChanged, object: nil)
+    if sites.isEmpty {
+      NotificationCenter.default.post(name: .parkSiteOrderChanged, object: nil)
+    } else {
+      sites.forEach { HomePreviewCache.clear(site: $0) }
+      NotificationCenter.default.post(name: .parkHomeSiteVisibilityChanged, object: sites)
+    }
     updater.invalidate()
   }
 
   private func edit(_ action: String, _ category: String? = nil) {
     let sites = chosen
     Task { await update {
-      defer { changed() }
+      defer { changed(sites: action == "uninstall" ? sites.filter(\.thirdParty).map(\.id) : []) }
       try await session.editSites(library, sites: sites, action: action, category: category)
       selecting = false
       selected.removeAll()
@@ -1196,14 +1252,14 @@ struct DiscoveryTab: View {
     defer { busy = false }
     do {
       try await change()
-      rows = try await session.managedSites(library)
+      (rows, removedSites) = try await session.siteManagement(library)
       failed = false
     } catch {
       if !Task.isCancelled {
         failed = true
-        if let current = try? await session.managedSites(library) {
-          rows = current
-          selected.formIntersection(current.map(\.id))
+        if let current = try? await session.siteManagement(library) {
+          (rows, removedSites) = current
+          selected.formIntersection(rows.map(\.id))
         }
       }
     }
@@ -1293,6 +1349,7 @@ enum SourceResultsMerge {
   let library: SourceLibrary
   let key: String
   let tr: (String) -> String
+  var offerSwitch = false
   let updated: () -> Void
   @State private var offer: ProgressSession.SiteReview?
   @State private var confirming = false
@@ -1302,13 +1359,14 @@ enum SourceResultsMerge {
   var body: some View {
     VStack(spacing: 8) {
       if let offer {
+        let action = tr(offerSwitch ? "改用内置版本" : "更新")
         Button { confirming = true } label: {
-          Label(tr("更新") + " · " + offer.name + " " + offer.version, systemImage: "arrow.down.circle")
+          Label(action + " · " + offer.name + " " + offer.version, systemImage: "arrow.down.circle")
             .multilineTextAlignment(.center)
         }.parkPrimary().disabled(installing).accessibilityIdentifier("site-bundled-update")
-        .alert(tr("更新"), isPresented: $confirming) {
+        .alert(action, isPresented: $confirming) {
           Button(tr("取消"), role: .cancel) {}
-          Button(tr("更新")) {
+          Button(action) {
             installing = true
             failed = false
             Task {
@@ -1323,13 +1381,14 @@ enum SourceResultsMerge {
             }
           }.accessibilityIdentifier("confirm-bundled-update")
         } message: {
-          Text(([tr("内置站点") + " · " + offer.name + " " + offer.version] + offer.domains).joined(separator: "\n"))
+          let note = offerSwitch ? [tr("将替换当前插件，并改用内置站点的更新来源。")] : []
+          Text((note + [tr("内置站点") + " · " + offer.name + " " + offer.version] + offer.domains).joined(separator: "\n"))
         }
       }
       if installing { ProgressView() }
       if failed { Text(tr("官方站点更新失败")).font(.callout).foregroundStyle(.secondary) }
     }.task(id: key) {
-      offer = try? await session.bundledSiteUpdate(library, key: key)
+      offer = try? await session.bundledSiteUpdate(library, key: key, allowPersonalKonachan: offerSwitch)
     }
   }
 }

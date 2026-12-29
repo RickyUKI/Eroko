@@ -229,6 +229,15 @@ import WebKit
           }
         }
       }
+      if let version = settings.version, !version.isEmpty {
+        LabeledContent(tr("版本"), value: version).font(.subheadline)
+      }
+      if site.key == "konachan" {
+        BundledSiteUpdateButton(session: session, library: library, key: site.key, tr: tr, offerSwitch: true) {
+          changed?()
+          attempt += 1
+        }
+      }
     }.parkInsetList()
       .task(id: signingIn) {
         guard !signingIn, !openLogin, settings.checksAccount, !management, !model.busy,

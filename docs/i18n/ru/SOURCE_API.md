@@ -695,7 +695,7 @@ node tools/publish_sources.mjs --commit "$(git rev-parse HEAD)" --channel metada
 
 Реализация `comments` автоматически экспортирует `capabilities.comments`; `resolveContentLink` и `searchLink` экспортируют одноимённые возможности. Объявляйте только проверенные операции чтения. Интерфейс не отправляет комментарии, ответы, оценки или жалобы.
 
-Официальные реализации комментариев включают Reddit, myfans, Fansly, GalgameX, XVideos, Pornhub Shorties, PicACG, SpankBang, X / Twitter и Telegram; доступ к чтению определяется разрешениями исходного сайта. X / Twitter и Telegram требуют входа; Telegram поддерживает публикации с включённым обсуждением. Для вложений, которые нельзя показать напрямую, сохраняйте точную ссылку на исходный комментарий.
+Официальные реализации комментариев включают Reddit, myfans, Fansly, GalgameX, XVideos, Pornhub Shorties, PicACG, SpankBang, X и Telegram; доступ к чтению определяется разрешениями исходного сайта. X и Telegram требуют входа; Telegram поддерживает публикации с включённым обсуждением. Для вложений, которые нельзя показать напрямую, сохраняйте точную ссылку на исходный комментарий.
 
 ```js
 // WorkItem / WorkDetail / SubscriptionPost: { ..., commentsAvailable?: boolean }

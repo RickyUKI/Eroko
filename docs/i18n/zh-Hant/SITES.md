@@ -8,6 +8,12 @@
 
 各網站的閱讀、播放、留言、訂閱與下載能力不同，以應用程式內顯示為準。網站更新可能要求先升級應用程式。
 
+在「站點管理」中，開啟站點選單，點選「刪除」。在 iPhone 或 iPad 上，也可以向左輕滑站點所在的列，點選垃圾桶圖示，或直接向左滑到底再放開。這三種操作都會顯示確認對話框，點選「取消」即可保留站點。
+
+確認刪除後，會清除該站點的設定、登入狀態和標籤翻譯包，保留收藏、閱讀進度和下載內容。
+
+若要重新安裝內建站點，點選右上角「更多」→「回復已刪除的站點」，選擇站點即可安裝應用程式內建的版本。第三方站點需透過原網址重新加入。
+
 官方撤回的外掛會在檢查更新時提示確認刪除，清理其設定、登入狀態和持久化檔案，保留已下載內容；個人外掛不受影響。
 
 站內搜尋和目錄篩選可以分別記住。開啟「記住篩選項」並套用後，再次進入同一站點搜尋或欄目會恢復這些條件。日期範圍包含首尾兩天，僅顯示有可辨識日期的作品。itch.io 搜尋支援依作者和遊戲類型篩選；鯤 Galgame 可依資源平台及語言篩選搜尋結果。E-Hentai 可依最低評分篩選（0–5 星）。
@@ -29,7 +35,7 @@ Apple 用戶端登入 E-Hentai 後，可在書庫的「網站收藏」依原站�
 | 音聲 | Hentai ASMR · ASMRHoney · Literotica Audio · ASMR Gay · ASMR Moon · EroASMR · JASMR |
 | 吃瓜 | 每日大賽 · 黑料網 · 51吃瓜網 |
 | 三次元美圖 | PixiBB · 秀人網 · PornPics · CosplayTele · NudeCosplay |
-| 二次元美圖 | Danbooru · yande.re · Gelbooru |
+| 二次元美圖 | Danbooru · yande.re · Konachan.com · Gelbooru |
 | 本子 / 漫畫 | E-Hentai · 禁漫天堂 · nhentai · 绅士漫画 · 哔咔漫画 |
 | 裏番 | Hanime1 · Hanime.tv · Rule34Video · Iwara · HentaiHaven |
 | JAV | MissAV · JableTV · 123AV · SupJav |
@@ -38,13 +44,15 @@ Apple 用戶端登入 E-Hentai 後，可在書庫的「網站收藏」依原站�
 | AI 短劇 | 黄豆短剧 · 91短剧 · 黄果短剧 · 肉视频短剧 |
 | 錄播 | KoreanBJ.club 录播 · SOOP 录播 · PopkonTV 录播 · CamwhoresBay 亚洲录播 |
 | 直播 | Stripchat 亚洲直播 · CAM4 · SOOP · XloveCam · SinParty |
-| 創作社群 | Pixiv · Reddit · 推特（X） · myfans.jp · pixivFANBOX · Telegram |
+| 創作社群 | Pixiv · Reddit · X · myfans.jp · pixivFANBOX · Telegram |
 | 小說 | 禁忌書屋 · 色文網 · CA情色小說 · 69成人小說網 · Literotica · Lush Stories · StoriesOnline |
 | 酒館 | Chub AI · Character Tavern · RisuRealm |
 | 遊戲資源 | 鯤 Galgame · GalgameX · 次元茶馆 · 睡時遊戲站 |
 | 線上遊戲 | itch.io · Gamcore |
 
-在 iOS 版 Eroko 中，發現頁的 yande.re 預覽與站內清單預設採用「最新上傳」，依作品編號由大到小顯示所有分級的作品。選擇「官網排序」可沿用[官網清單](https://yande.re/post)的順序與分頁，也可以按「最高評分」瀏覽。站內會保留你手動儲存的篩選條件。
+在 iOS 版 Eroko 中，[yande.re](https://yande.re/post) 和 Konachan.com 的發現頁預覽與站內清單都預設按「最新上傳」顯示所有分級的作品，依作品編號由大到小排列。選擇「官網排序」可沿用各自官網的順序與分頁，也可以按「最高評分」瀏覽。站內會保留你手動儲存的篩選條件。
+
+在 Konachan.com，除了預設的「最新上傳」，還可以切換到「日榜」「週榜」或「月榜」。各榜單的作品順序與官網一致。可透過站內搜尋查找標籤。造訪原站時，仍可能需要在瀏覽器中完成驗證。
 
 myfans.jp 支援從清單、搜尋、排行榜或收藏開啟單篇貼文。公開試看會標示為預覽，完整版仍須具備原站權限。
 

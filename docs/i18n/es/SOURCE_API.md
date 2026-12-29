@@ -706,7 +706,7 @@ node tools/publish_sources.mjs --commit "$(git rev-parse HEAD)" --channel metada
 
 Implementar `comments` exporta automáticamente `capabilities.comments`; `resolveContentLink` y `searchLink` exportan las capacidades correspondientes. Declare solo lecturas verificadas. Esta interfaz no publica comentarios ni respuestas, vota ni denuncia contenido.
 
-Las implementaciones oficiales de comentarios incluyen Reddit, myfans, Fansly, GalgameX, XVideos, Pornhub Shorties, PicACG, SpankBang, X / Twitter y Telegram; la lectura sigue sujeta a los permisos del sitio original. X / Twitter y Telegram requieren iniciar sesión; Telegram admite publicaciones con debates habilitados. Conserva el enlace exacto al comentario original para los adjuntos que no puedan mostrarse directamente.
+Las implementaciones oficiales de comentarios incluyen Reddit, myfans, Fansly, GalgameX, XVideos, Pornhub Shorties, PicACG, SpankBang, X y Telegram; la lectura sigue sujeta a los permisos del sitio original. X y Telegram requieren iniciar sesión; Telegram admite publicaciones con debates habilitados. Conserva el enlace exacto al comentario original para los adjuntos que no puedan mostrarse directamente.
 
 ```js
 // WorkItem / WorkDetail / SubscriptionPost: { ..., commentsAvailable?: boolean }

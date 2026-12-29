@@ -798,7 +798,7 @@ node tools/build_subscription_sources.mjs
 
 实现 `comments` 后，运行时自动导出 `capabilities.comments`；`resolveContentLink` 和 `searchLink` 分别导出同名能力。只声明已验证的读取能力。评论接口不包含发表、回复提交、点赞或举报操作。
 
-官方评论实现包括 Reddit、myfans、Fansly、GalgameX、XVideos、Pornhub Shorties、哔咔（PicACG）、SpankBang、X / Twitter 和 Telegram；具体可读范围仍由原站权限决定。X / Twitter 和 Telegram 需要登录，Telegram 仅支持开放讨论的帖子；无法直接显示的附件保留准确的原评论链接。
+官方评论实现包括 Reddit、myfans、Fansly、GalgameX、XVideos、Pornhub Shorties、哔咔（PicACG）、SpankBang、X 和 Telegram；具体可读范围仍由原站权限决定。X 和 Telegram 需要登录，Telegram 仅支持开放讨论的帖子；无法直接显示的附件保留准确的原评论链接。
 
 ```js
 // WorkItem / WorkDetail / SubscriptionPost: { ..., commentsAvailable?: boolean }

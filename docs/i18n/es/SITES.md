@@ -8,6 +8,12 @@
 
 La lectura, reproducción, comentarios, suscripciones y descargas dependen de cada sitio. Consulta las opciones disponibles en la app. Las actualizaciones de sitios pueden exigir actualizar la app.
 
+En **Gestionar sitios**, elige **Eliminar** en el menú del sitio. En el iPhone o el iPad, también puedes deslizar la fila un poco hacia la izquierda y tocar el icono de la papelera, o deslizarla hasta el extremo izquierdo y soltarla. En los tres casos se te pedirá confirmación. Toca **Cancelar** para conservar el sitio.
+
+Si confirmas, se borrarán los ajustes, la sesión y los paquetes de traducción de etiquetas de ese sitio. Se conservarán tus favoritos, el progreso de lectura y las descargas.
+
+Para reinstalar un sitio integrado, toca **Más** → **Restaurar sitios eliminados** en la esquina superior derecha y elige el sitio. Se instalará la versión incluida en la app. Para volver a añadir un sitio de terceros, usa su URL original.
+
 La comprobación de actualizaciones pide confirmación para eliminar plugins oficiales retirados, sus ajustes, sesiones y archivos guardados. Se conserva el contenido descargado y no se afectan los plugins personales.
 
 Activa **Recordar filtros** y aplica la selección para recuperarla al volver a la misma búsqueda de sitio o sección. El intervalo incluye ambos días y solo muestra obras con fecha reconocible. itch.io permite filtrar por autor y género. KUN Galgame permite filtrar por plataforma e idioma del recurso. E-Hentai permite filtrar por una puntuación mínima de 0 a 5 estrellas.
@@ -29,7 +35,7 @@ Al iniciar sesión manualmente en PicACG (哔咔漫画), la aplicación conserva
 | Voz y ASMR | Hentai ASMR · ASMRHoney · Literotica Audio · ASMR Gay · ASMR Moon · EroASMR · JASMR |
 | Cotilleos | MRDS · Heiliao · 51CG |
 | Galerías fotográficas | PixiBB · XiuRen · PornPics · CosplayTele · NudeCosplay |
-| Ilustraciones | Danbooru · yande.re · Gelbooru |
+| Ilustraciones | Danbooru · yande.re · Konachan.com · Gelbooru |
 | Doujinshi / cómics | E-Hentai · 禁漫天堂 · nhentai · 绅士漫画 · 哔咔漫画 |
 | Anime para adultos | Hanime1 · Hanime.tv · Rule34Video · Iwara · HentaiHaven |
 | JAV | MissAV · JableTV · 123AV · SupJav |
@@ -38,13 +44,15 @@ Al iniciar sesión manualmente en PicACG (哔咔漫画), la aplicación conserva
 | Dramas con IA | 黄豆短剧 · 91短剧 · 黄果短剧 · 肉视频短剧 |
 | Grabaciones | KoreanBJ.club 录播 · SOOP 录播 · PopkonTV 录播 · CamwhoresBay 亚洲录播 |
 | Directos | Stripchat 亚洲直播 · CAM4 · SOOP · XloveCam · SinParty |
-| Comunidades de creadores | Pixiv · Reddit · X / Twitter · myfans.jp · pixivFANBOX · Telegram |
+| Comunidades de creadores | Pixiv · Reddit · X · myfans.jp · pixivFANBOX · Telegram |
 | Novelas | Cool18 · Book18 · Canovel · 69story · Literotica · Lush Stories · StoriesOnline |
 | Taberna | Chub AI · Character Tavern · RisuRealm |
 | Recursos de juegos | KUN Galgame · GalgameX · 次元茶馆 · Juegos Shuishi |
 | Juegos en línea | itch.io · Gamcore |
 
-En Eroko para iOS, tanto la vista previa de yande.re en Explorar como la lista del sitio muestran por defecto todas las clasificaciones en «Últimas subidas» (ID de publicación en orden descendente). Elige «Orden del sitio» para seguir el orden y la paginación de la [web](https://yande.re/post) o «Mayor puntuación» para ver primero las publicaciones mejor valoradas. Los filtros guardados siguen aplicándose dentro del sitio.
+En Eroko para iOS, las vistas previas de [yande.re](https://yande.re/post) y Konachan.com en Explorar y las listas de ambos sitios usan «Últimas subidas» de forma predeterminada. Muestran todas las clasificaciones de contenido por ID de publicación en orden descendente. Elige «Orden del sitio» para seguir el orden y la paginación de cada web o «Mayor puntuación» para ver primero las publicaciones mejor valoradas. Los filtros guardados siguen aplicándose dentro de cada sitio.
+
+En Konachan.com, puedes pasar de la pestaña predeterminada «Últimas subidas» a los rankings «Diario», «Semanal» o «Mensual». Cada ranking mantiene el orden de la web. Usa el buscador del sitio para encontrar etiquetas. Es posible que el sitio te pida completar una verificación en el navegador.
 
 Puedes abrir publicaciones de myfans.jp desde las listas, las búsquedas, las clasificaciones o los favoritos. Las vistas previas públicas están identificadas. El sitio original controla el acceso al contenido completo.
 

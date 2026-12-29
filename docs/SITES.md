@@ -8,6 +8,12 @@
 
 不同站点提供的阅读、播放、评论、订阅和下载能力各不相同，以应用内实际显示为准。站点更新可能要求先升级应用。
 
+在「站点管理」中，打开站点菜单，点「删除」。在 iPhone 或 iPad 上，也可以向左轻滑站点行，点垃圾桶图标，或直接向左滑到底再松手。三种操作都会弹出确认框，点「取消」即可保留站点。
+
+确认删除后，会清除该站点的设置、登录状态和标签翻译包，保留收藏、阅读进度和下载内容。
+
+要重新安装内置站点，点右上角「更多」→「恢复已删除的站点」，选择站点即可安装应用自带的版本。第三方站点需通过原地址重新添加。
+
 官方撤回的插件会在检查更新时提示确认删除，清理其设置、登录状态和持久化文件，保留已下载内容；个人插件不受影响。
 
 站内搜索和目录筛选可以分别记住。打开「记住筛选项」并应用后，再次进入同一站点搜索或栏目会恢复这些条件。日期范围包含首尾两天，仅显示有可识别日期的作品。itch.io 搜索支持按作者和游戏类型筛选；鲲 Galgame 支持按资源平台、语言筛选搜索结果。E-Hentai 支持按最低评分筛选（0–5 星）。
@@ -29,7 +35,7 @@ Apple 客户端登录 E-Hentai 后，可在书库的「站点收藏」里按原�
 | 音声 | Hentai ASMR · ASMRHoney · Literotica Audio · ASMR Gay · ASMR Moon · EroASMR · JASMR |
 | 吃瓜 | 每日大赛 · 黑料网 · 51吃瓜网 |
 | 三次元美图 | PixiBB · 秀人网 · PornPics · CosplayTele · NudeCosplay |
-| 二次元美图 | Danbooru · yande.re · Gelbooru |
+| 二次元美图 | Danbooru · yande.re · Konachan.com · Gelbooru |
 | 本子 / 漫画 | E-Hentai · 禁漫天堂 · nhentai · 绅士漫画 · 哔咔漫画 |
 | 里番 | Hanime1 · Hanime.tv · Rule34Video · Iwara · HentaiHaven |
 | JAV | MissAV · JableTV · 123AV · SupJav |
@@ -38,13 +44,15 @@ Apple 客户端登录 E-Hentai 后，可在书库的「站点收藏」里按原�
 | AI 短剧 | 黄豆短剧 · 91短剧 · 黄果短剧 · 肉视频短剧 |
 | 录播 | KoreanBJ.club 录播 · SOOP 录播 · PopkonTV 录播 · CamwhoresBay 亚洲录播 |
 | 直播 | Stripchat 亚洲直播 · CAM4 · SOOP · XloveCam · SinParty |
-| 创作社区 | Pixiv · 红迪 · 推特（X） · myfans.jp · pixivFANBOX · 电报 |
+| 创作社区 | Pixiv · Reddit · X · myfans.jp · pixivFANBOX · 电报 |
 | 小说 | 禁忌书屋 · 色文网 · CA情色小说 · 69成人小说网 · Literotica · Lush Stories · StoriesOnline |
 | 酒馆 | Chub AI · Character Tavern · RisuRealm |
 | 游戏资源 | 鲲 Galgame · GalgameX · 次元茶馆 · 睡时游戏站 |
 | 在线游戏 | itch.io · Gamcore |
 
-在 iOS 版 Eroko 中，发现页的 yande.re 预览和站内列表默认采用「最新上传」，按作品编号从大到小显示全部分级的作品。选择「官网排序」可沿用[官网列表](https://yande.re/post)的顺序和分页，也可以按「最高评分」浏览。站内会保留你手动保存的筛选条件。
+在 iOS 版 Eroko 中，[yande.re](https://yande.re/post) 和 Konachan.com 的发现页预览与站内列表都默认按「最新上传」显示所有分级的作品，作品编号从大到小排列。选择「官网排序」可沿用各自官网的顺序和分页，也可以按「最高评分」浏览。站内会保留你手动保存的筛选条件。
+
+在 Konachan.com，除了默认的「最新上传」，还可以切换到「日榜」「周榜」或「月榜」。各榜单的作品顺序与官网一致。可通过站内搜索查找标签。访问原站时，仍可能需要在浏览器中完成验证。
 
 myfans.jp 支持从列表、搜索、排行榜或收藏打开单条帖子。公开试看会标注为预览，完整版仍取决于原站权限。
 

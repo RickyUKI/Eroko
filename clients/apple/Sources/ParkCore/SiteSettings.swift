@@ -170,6 +170,7 @@ public struct SiteOptionState: Decodable, Sendable {
 
 public struct SiteSettings: Sendable {
   public let name: String
+  public let version: String?
   public let login: SiteLoginForm?
   public let options: [PluginOption]
   public let checksAccount: Bool
@@ -188,6 +189,7 @@ public struct SiteSettings: Sendable {
     guard let fields = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { throw SiteReadError.malformed }
     let words = try fields["i18n"].map { String(decoding: try JSONSerialization.data(withJSONObject: $0), as: UTF8.self) }
     copy = try CopyCatalog(locale: locale, pluginJson: words)
+    version = fields["version"] as? String
     name = manifest.name; login = management ? nil : manifest.account; options = manifest.settings ?? []
     self.state = state
     checksAccount = !management && (fields["capabilities"] as? [String: Any])?["status"] as? Bool == true

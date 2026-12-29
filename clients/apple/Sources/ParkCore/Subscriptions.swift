@@ -41,7 +41,9 @@ extension ProgressSession{
     let base=directory
     return try await run{_,request in
       let svc=try library.service(directory:base,request:request)
-      guard let entries=try JSONSerialization.jsonObject(with:Data(svc.discoverySources(request:request).utf8)) as? [[String:Any]] else{throw SiteReadError.malformed}
+      let entries = try library.discoveryRows(svc.discoverySources(request: request)) {
+        try svc.pluginRegistry(request: request)
+      }
       var out=[SubscriptionJoinedSource]()
       for entry in entries where entry["subscription"] as? Bool==true && entry["enabled"] as? Bool != false {
         guard let k=entry["key"] as? String else{continue}

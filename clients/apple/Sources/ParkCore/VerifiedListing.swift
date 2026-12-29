@@ -1,6 +1,52 @@
 import Foundation
 import WebKit
 
+/// A completed public post API response can satisfy the pending read itself.
+/// Keep this separate from the routes eligible for a reusable browser session.
+public struct VerifiedPostResponse: Sendable {
+  private let address: String
+  private let maximumRows: Int
+  public let work: String?
+
+  public init?(source: String, address: String) {
+    guard source == "konachan", address.utf8.count <= 8192 else { return nil }
+    self.address = address
+    // The three current-period charts are fixed, query-free lists of up to 40 posts.
+    switch address {
+    case "https://konachan.com/post/popular_by_day.json",
+         "https://konachan.com/post/popular_by_week.json",
+         "https://konachan.com/post/popular_by_month.json":
+      work = nil
+      maximumRows = 40
+      return
+    default: break
+    }
+    guard address.hasPrefix("https://konachan.com/post.json?"),
+          let url = URLComponents(string: address), url.string == address, url.fragment == nil,
+          let items = url.queryItems, items.count <= 3,
+          Set(items.map(\.name)).count == items.count,
+          items.allSatisfy({ $0.value != nil }),
+          let limit = items.first(where: { $0.name == "limit" })?.value,
+          let tags = items.first(where: { $0.name == "tags" })?.value
+    else { return nil }
+    if limit == "20", items.count == 3,
+       let page = items.first(where: { $0.name == "page" })?.value,
+       page.wholeMatch(of: /[1-9][0-9]{0,7}/) != nil {
+      work = nil
+      maximumRows = 20
+    } else if limit == "1", items.count == 2, tags.wholeMatch(of: /id:[1-9][0-9]{0,11}/) != nil {
+      work = String(tags.dropFirst(3))
+      maximumRows = 1
+    } else { return nil }
+  }
+
+  @MainActor public func capture(in view: WKWebView) async throws -> String? {
+    // work is restricted to decimal digits above.
+    let script = "const requestedID = \(work ?? "null"), maximumRows = \(maximumRows);\n" + VerifiedPublicAPI.posts
+    return try await VerifiedListing.projection(in: view, address: address, script: script)
+  }
+}
+
 /// Privacy boundary for handing a public catalogue back to its original GET.
 /// The app owns this allowlist and script. Downloaded plugins cannot select
 /// elements in a verification window or run code there.

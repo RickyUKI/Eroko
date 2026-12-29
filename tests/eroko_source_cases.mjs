@@ -51,8 +51,16 @@ function loginFixture(account, failure) {
   return {source, initial, values, events};
 }
 
-for (const key of ['x', 'reddit']) {
-  const {account} = (await loadSource(key + '.js')).def;
+for (const [key, name] of [['x', 'X'], ['reddit', 'Reddit']]) {
+  const {manifest, def: {account}} = await loadSource(key + '.js');
+  test(key + ' keeps its source key and displays the brand name in every language', () => {
+    assert.equal(manifest.key, key);
+    assert.equal(manifest.name, name);
+    for (const translations of Object.values(manifest.i18n)) {
+      assert.equal(translations[manifest.name] ?? manifest.name, name);
+    }
+  });
+
   test(key + ' checks the existing web session and retains it on failure until explicit logout', async () => {
     for (const failure of ['NETWORK', 'LOGIN_REQUIRED']) {
       const {source, initial, values, events} = loginFixture(account, failure);

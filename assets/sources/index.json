@@ -204,6 +204,16 @@
       "minAppVersion": "0.10.5"
     },
     {
+      "key": "konachan",
+      "name": "Konachan.com",
+      "version": "0.0.5",
+      "type": "comic",
+      "category": "illustration",
+      "file": "konachan.js",
+      "description": "动漫壁纸图库，支持标签搜索、评分排序与原图",
+      "minAppVersion": "0.10.5"
+    },
+    {
       "key": "gelbooru",
       "name": "Gelbooru",
       "version": "0.0.13",
@@ -675,8 +685,8 @@
     },
     {
       "key": "reddit",
-      "name": "红迪",
-      "version": "0.0.19",
+      "name": "Reddit",
+      "version": "0.0.20",
       "type": "comic",
       "category": "other",
       "file": "reddit.js",
@@ -685,8 +695,8 @@
     },
     {
       "key": "x",
-      "name": "推特（X）",
-      "version": "0.0.31",
+      "name": "X",
+      "version": "0.0.32",
       "type": "video",
       "category": "other",
       "file": "x.js",

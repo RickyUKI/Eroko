@@ -8,6 +8,12 @@
 
 Reading, playback, comments, subscriptions and downloads vary by site. Check what the app offers for each site. Site updates may require an app upgrade.
 
+In **Manage sites**, choose **Delete** from the site’s menu. On iPhone or iPad, you can also swipe left partway on the site’s row and tap the trash icon, or swipe all the way left and release. All three actions ask for confirmation. Tap **Cancel** to keep the site.
+
+Confirming deletion clears the site’s settings, login session and tag translation packs. Your favorites, reading progress and downloads stay on your device.
+
+To reinstall a built-in site, tap **More** → **Restore Deleted Sites** in the upper-right corner and select the site. This installs the version bundled with the app. To add a third-party site again, use its original URL.
+
 Update checks ask before removing withdrawn official plugins, their settings, login sessions and stored files. Downloaded content is retained, and personal plugins are unaffected.
 
 Enable **Remember filters** and apply your selection to reuse it the next time you open the same site search or feed. Dates include both endpoints and exclude works without a recognizable date. itch.io search can filter by author and genre. KUN Galgame search can filter by resource platform and language. E-Hentai lets you filter by a minimum rating of 0–5 stars.
@@ -29,7 +35,7 @@ When you sign in to PicACG (哔咔漫画) manually, the app keeps a session toke
 | Voice and ASMR | Hentai ASMR · ASMRHoney · Literotica Audio · ASMR Gay · ASMR Moon · EroASMR · JASMR |
 | Gossip | MRDS · Heiliao · 51CG |
 | Photo galleries | PixiBB · XiuRen · PornPics · CosplayTele · NudeCosplay |
-| Illustrations | Danbooru · yande.re · Gelbooru |
+| Illustrations | Danbooru · yande.re · Konachan.com · Gelbooru |
 | Doujinshi / comics | E-Hentai · 禁漫天堂 · nhentai · 绅士漫画 · 哔咔漫画 |
 | Hentai anime | Hanime1 · Hanime.tv · Rule34Video · Iwara · HentaiHaven |
 | JAV | MissAV · JableTV · 123AV · SupJav |
@@ -38,13 +44,15 @@ When you sign in to PicACG (哔咔漫画) manually, the app keeps a session toke
 | AI dramas | 黄豆短剧 · 91短剧 · 黄果短剧 · 肉视频短剧 |
 | Recordings | KoreanBJ.club 录播 · SOOP 录播 · PopkonTV 录播 · CamwhoresBay 亚洲录播 |
 | Live streams | Stripchat 亚洲直播 · CAM4 · SOOP · XloveCam · SinParty |
-| Creator communities | Pixiv · Reddit · X / Twitter · myfans.jp · pixivFANBOX · Telegram |
+| Creator communities | Pixiv · Reddit · X · myfans.jp · pixivFANBOX · Telegram |
 | Novels | Cool18 · Book18 · Canovel · 69story · Literotica · Lush Stories · StoriesOnline |
 | Tavern | Chub AI · Character Tavern · RisuRealm |
 | Game resources | KUN Galgame · GalgameX · 次元茶馆 · Shuishi Games |
 | Online games | itch.io · Gamcore |
 
-In Eroko for iOS, the yande.re preview in Discover and the site list show all content ratings by default. Both use **Latest uploads**, which sorts posts by descending ID. Choose **Site order** to match the order and pagination of the [website](https://yande.re/post), or **Highest score** to see top-rated posts first. Filters you save still apply inside the site.
+In Eroko for iOS, [yande.re](https://yande.re/post) and Konachan.com both default to **Latest uploads** in Discover previews and site lists. Posts across all content ratings appear in descending order by ID. Choose **Site order** to match each website’s order and pagination, or **Highest score** to see top-rated posts first. Filters you save still apply within each site.
+
+On Konachan.com, switch from the default **Latest uploads** tab to **Daily**, **Weekly** or **Monthly** to see each ranking in the order shown on the website. Use site search to find tags. The site may still ask you to complete a verification step in your browser.
 
 Open individual myfans.jp posts from feeds, search results, rankings or favorites. Public previews are labeled. The original site controls access to full content.
 

@@ -8,6 +8,12 @@
 
 읽기, 재생, 댓글, 구독과 다운로드 지원은 사이트마다 다릅니다. 앱 내 표시를 확인하세요. 사이트 업데이트에 앱 업그레이드가 필요할 수 있습니다.
 
+‘사이트 관리’에서 해당 사이트의 메뉴를 열고 ‘삭제’를 선택하세요. iPhone이나 iPad에서는 사이트 항목을 왼쪽으로 살짝 밀어 휴지통 아이콘을 탭하거나 왼쪽 끝까지 밀고 손을 떼도 됩니다. 어느 방법을 사용해도 확인 창이 나타납니다. 사이트를 유지하려면 ‘취소’를 탭하세요.
+
+삭제를 확정하면 해당 사이트의 설정, 로그인 정보, 태그 번역 팩이 삭제됩니다. 즐겨찾기, 읽기 진행 상황, 다운로드한 콘텐츠는 그대로 유지됩니다.
+
+내장 사이트를 다시 설치하려면 오른쪽 상단의 ‘더 보기’ → ‘삭제한 사이트 복원’에서 사이트를 선택하세요. 앱에 포함된 버전이 설치됩니다. 외부 사이트는 원래 URL로 다시 추가하세요.
+
 배포가 중단된 공식 플러그인은 업데이트 확인 시 삭제 여부를 묻습니다. 설정, 로그인 상태 및 저장 파일은 삭제되지만 다운로드한 콘텐츠와 개인 플러그인은 유지됩니다.
 
 「필터 기억」을 켜고 적용하면 같은 사이트 검색 또는 피드를 다시 열 때 조건을 복원합니다. 날짜 범위에는 시작일과 종료일이 포함되며 날짜를 확인할 수 있는 작품만 표시합니다. itch.io 검색은 제작자와 장르로, KUN Galgame 검색은 배포 자료의 플랫폼과 언어로 필터링할 수 있습니다. E-Hentai에서는 최소 평점(별 0~5개)으로 검색 결과를 거를 수 있습니다.
@@ -29,7 +35,7 @@ Apple 기기에서 E-Hentai에 로그인하고 서재의 사이트 즐겨찾기�
 | 음성·ASMR | Hentai ASMR · ASMRHoney · Literotica Audio · ASMR Gay · ASMR Moon · EroASMR · JASMR |
 | 가십 | 매일대회 · 헤이랴오 · 51CG |
 | 화보 | PixiBB · 슈런 · PornPics · CosplayTele · NudeCosplay |
-| 일러스트 | Danbooru · yande.re · Gelbooru |
+| 일러스트 | Danbooru · yande.re · Konachan.com · Gelbooru |
 | 동인지 / 만화 | E-Hentai · 禁漫天堂 · nhentai · 绅士漫画 · 哔咔漫画 |
 | 성인 애니메이션 | Hanime1 · Hanime.tv · Rule34Video · Iwara · HentaiHaven |
 | JAV | MissAV · JableTV · 123AV · SupJav |
@@ -38,13 +44,15 @@ Apple 기기에서 E-Hentai에 로그인하고 서재의 사이트 즐겨찾기�
 | AI 단편 드라마 | 黄豆短剧 · 91短剧 · 黄果短剧 · 肉视频短剧 |
 | 녹화 | KoreanBJ.club 录播 · SOOP 录播 · PopkonTV 录播 · CamwhoresBay 亚洲录播 |
 | 라이브 | Stripchat 亚洲直播 · CAM4 · SOOP · XloveCam · SinParty |
-| 창작 커뮤니티 | Pixiv · 레딧 · X / 트위터 · myfans.jp · pixivFANBOX · 텔레그램 |
+| 창작 커뮤니티 | Pixiv · Reddit · X · myfans.jp · pixivFANBOX · 텔레그램 |
 | 소설 | Cool18 · Book18 · Canovel · 69story · Literotica · Lush Stories · StoriesOnline |
 | 선술집 | Chub AI · Character Tavern · RisuRealm |
 | 게임 자료 | KUN Galgame · GalgameX · 次元茶馆 · Shuishi 게임 |
 | 온라인 게임 | itch.io · Gamcore |
 
-iOS용 Eroko의 탐색 탭에 있는 yande.re 미리보기와 사이트 내 목록은 기본적으로 모든 등급의 작품을 ‘최신 업로드’ 순으로 표시합니다. 작품 번호가 큰 순서대로 나옵니다. ‘공식 사이트 순서’를 선택하면 [공식 사이트](https://yande.re/post)와 같은 순서와 페이지 구성을 사용합니다. ‘높은 평점순’도 선택할 수 있습니다. 직접 저장한 필터는 사이트 내에서 계속 적용됩니다.
+iOS용 Eroko에서 [yande.re](https://yande.re/post)와 Konachan.com의 탐색 탭 미리보기와 사이트 내 목록은 기본적으로 모든 등급의 작품을 ‘최신 업로드’ 순으로 표시합니다. 작품 번호가 큰 순서대로 나옵니다. ‘공식 사이트 순서’를 선택하면 각 공식 사이트와 같은 순서와 페이지 구성을 사용합니다. ‘높은 평점순’도 선택할 수 있습니다. 직접 저장한 필터는 각 사이트 내에서 계속 적용됩니다.
+
+Konachan.com에서는 기본 탭인 ‘최신 업로드’에서 ‘일간 순위’, ‘주간 순위’, ‘월간 순위’로 전환할 수 있습니다. 각 순위는 공식 사이트와 같은 순서로 표시됩니다. 태그는 사이트 내 검색으로 찾을 수 있습니다. 원래 사이트에 접속할 때 브라우저에서 인증을 요청받을 수 있습니다.
 
 myfans.jp 게시물을 목록, 검색 결과, 순위 또는 즐겨찾기에서 열 수 있습니다. 공개 미리보기에는 표시가 붙습니다. 전체 콘텐츠 이용 권한은 원본 사이트에서 관리합니다.
 
