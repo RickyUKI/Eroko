@@ -97,6 +97,9 @@ enum LibraryDestination {
     @Environment(\.sizeCategory) private var textSize
     @Environment(\.scenePhase) private var phase
     @Environment(\.privacyObscured) private var obscured
+    private var canCheckAppOnLaunch: Bool {
+        phase == .active && !obscured && access.privacy?.permitsAppUpdateCheckOnLaunch == true
+    }
     #if os(iOS)
     @ObservedObject private var notices = SubscriptionNotifications.shared
     @Environment(\.windowSceneIdentifier) private var sceneIdentifier
@@ -148,6 +151,12 @@ enum LibraryDestination {
         .onChange(of: sceneIdentifier) { openNotification() }
         .onChange(of: obscured) { openNotification() }
         #endif
+        .task(id: canCheckAppOnLaunch) {
+            guard canCheckAppOnLaunch else { return }
+            // Keep the initial library load independent of the optional app check.
+            do { try await Task.sleep(for: .seconds(2)) } catch { return }
+            await access.appUpdates.check(automatic: true, proxy: access.privacy?.proxy)
+        }
         .task(id: phase == .active && !obscured) {
             guard phase == .active && !obscured else { return }
             #if os(iOS)
@@ -553,7 +562,10 @@ private struct DiscoveryShortcuts: View {
                     }.toggleStyle(.switch).disabled(access.busy)
                     if access.failed { Text(access.tr("保存失败，请重试")).foregroundStyle(.red) }
                     Divider().padding(.leading, 46)
-                    row("应用设置", "gearshape.fill", ParkTone.slate, .settings)
+                    ParkActionRow(name: access.tr("应用设置"), symbol: "gearshape.fill", tint: ParkTone.slate,
+                                  detail: access.appUpdates.available.map { access.tr("发现软件新版本") + " · " + $0.version }) {
+                        push(.settings)
+                    }
                 }.dashboardCard(scheme)
                 VStack(spacing: 4) {
                     row("站点管理", "globe", ParkTone.ocean, .manageSites)

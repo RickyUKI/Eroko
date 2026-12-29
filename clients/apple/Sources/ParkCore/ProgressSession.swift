@@ -105,7 +105,12 @@ public struct LibraryPrivacy: Decodable, Sendable {
     public var savingMode: DataSavingMode { DataSavingMode(rawValue: dataSavingMode ?? "") ?? .off }
     public let domainOrder: [String]?
     public let autoSourceUpdates: Bool?
+    public let autoAppUpdates: Bool?
     public let proxy: String?
+
+    public var permitsAppUpdateCheckOnLaunch: Bool {
+        adultConfirmed == true && onboarded == true && autoAppUpdates == true && incognito != true
+    }
 
     public var subscriptionHours: Int {
         adultConfirmed == true ? max(0, subscriptionUpdateHours ?? 6) : 0
@@ -567,7 +572,8 @@ public actor ProgressSession {
     }
 
     public func setPrivacyPreference(_ name: String, enabled: Bool) async throws {
-        guard ["blurCovers", "secureScreen", "appLock", "subscriptionNotifications", "subscriptionNotificationPreview", "autoSourceUpdates"].contains(name) else {
+        guard ["blurCovers", "secureScreen", "appLock", "subscriptionNotifications", "subscriptionNotificationPreview",
+               "autoSourceUpdates", "autoAppUpdates"].contains(name) else {
             throw CocoaError(.coderInvalidValue)
         }
         try await run { store, _ in try store.savePreference(name: name, json: enabled ? "true" : "false") }

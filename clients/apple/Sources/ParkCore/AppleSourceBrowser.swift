@@ -57,14 +57,18 @@ public enum SiteWindowCookies {
     return url
   }
 
-  @MainActor fileprivate static func configure(_ store: WKWebsiteDataStore, proxy: URL?) {
-    guard #available(iOS 17, macOS 14, *), let proxy, let host = proxy.host else { return }
+  static func proxyConfiguration(for proxy: URL) -> ProxyConfiguration? {
+    guard let host = proxy.host, !host.isEmpty else { return nil }
     let secure = proxy.scheme?.lowercased() == "https"
-    let port = NWEndpoint.Port(rawValue: UInt16(proxy.port ?? (secure ? 443 : 80)))!
+    guard let number = UInt16(exactly: proxy.port ?? (secure ? 443 : 80)),
+          let port = NWEndpoint.Port(rawValue: number) else { return nil }
     let endpoint = NWEndpoint.hostPort(host: NWEndpoint.Host(host), port: port)
-    store.proxyConfigurations = [
-      ProxyConfiguration(httpCONNECTProxy: endpoint, tlsOptions: secure ? NWProtocolTLS.Options() : nil)
-    ]
+    return ProxyConfiguration(httpCONNECTProxy: endpoint, tlsOptions: secure ? NWProtocolTLS.Options() : nil)
+  }
+
+  @MainActor fileprivate static func configure(_ store: WKWebsiteDataStore, proxy: URL?) {
+    guard let proxy, let configuration = proxyConfiguration(for: proxy) else { return }
+    store.proxyConfigurations = [configuration]
   }
 
   @MainActor public static func configureProxy(_ address: String?, in view: WKWebView) throws {

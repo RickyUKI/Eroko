@@ -737,6 +737,88 @@ private struct AppleSettingsForm<Content: View>: View {
     }
 }
 
+@MainActor private struct AppUpdateSection: View {
+    @ObservedObject var access: LibraryAccess
+    @State private var requested = false
+    private var updates: AppUpdateModel { access.appUpdates }
+    private var failed: Bool { updates.status == .failed || updates.status == .invalid }
+
+    var body: some View {
+        Section(access.tr("软件更新")) {
+            Button { requested = true } label: {
+                if updates.status == .checking {
+                    HStack {
+                        ProgressView().controlSize(.small)
+                        Text(access.tr("正在检查软件更新…"))
+                    }
+                } else {
+                    Label(access.tr(failed ? "重试" : "检查软件更新"), systemImage: "arrow.triangle.2.circlepath")
+                }
+            }
+            .accessibilityIdentifier("app-update-check")
+            .disabled(updates.status == .checking)
+            .task(id: requested) {
+                guard requested else { return }
+                await updates.check(automatic: false, proxy: access.privacy?.proxy)
+                requested = false
+            }
+            Toggle(access.tr("启动时检查软件更新"), isOn: Binding(
+                get: { access.privacy?.autoAppUpdates == true },
+                set: { value in Task { await access.updatePrivacy("autoAppUpdates", enabled: value) } }
+            ))
+            .accessibilityIdentifier("app-update-automatic")
+            if updates.status == .current {
+                Label(access.tr("软件已是最新版本"), systemImage: "checkmark.circle.fill")
+                    .foregroundStyle(.secondary).font(.subheadline)
+            } else if failed {
+                Label(access.tr(updates.status == .invalid ? "软件版本信息无效" : "无法检查软件更新，请检查网络后重试"),
+                      systemImage: "exclamationmark.circle").font(.subheadline)
+            }
+            if updates.available == nil {
+                releaseLink(AppRelease.latestPage)
+            }
+        }
+        if let release = updates.available {
+            Section {
+                Label(access.tr("发现软件新版本") + " · " + release.version, systemImage: "arrow.down.circle.fill")
+                    .font(.headline)
+                let notes = release.notes(locale: access.locale)
+                if !notes.isEmpty {
+                    DisclosureGroup(access.tr("更新说明")) {
+                        Text(verbatim: notes).font(.subheadline).fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                #if os(iOS)
+                if release.supportsIOS(ProcessInfo.processInfo.operatingSystemVersion) {
+                    Link(destination: release.downloadURL) {
+                        Label(access.tr("下载 IPA") + " · " + ByteCountFormatter.string(fromByteCount: release.size,
+                                                                                      countStyle: .file),
+                              systemImage: "arrow.down.to.line")
+                    }
+                    .accessibilityIdentifier("app-update-download")
+                }
+                #endif
+                releaseLink(release.releasePage)
+            } footer: {
+                #if os(iOS)
+                if release.supportsIOS(ProcessInfo.processInfo.operatingSystemVersion) {
+                    Text(access.tr("升级前请备份书库。下载后需自行签名安装。"))
+                } else {
+                    Text(access.tr("需要 iOS 或 iPadOS {version} 或更高版本")
+                        .replacingOccurrences(of: "{version}", with: release.minimumOS))
+                }
+                #endif
+            }
+        }
+    }
+
+    private func releaseLink(_ url: URL) -> some View {
+        Link(destination: url) {
+            Label(access.tr("官方发布页"), systemImage: "arrow.up.right.square")
+        }
+    }
+}
+
 @MainActor struct AppleSettingsPanel: View {
     @ObservedObject var access: LibraryAccess
     let session: ProgressSession?
@@ -795,7 +877,8 @@ private struct AppleSettingsForm<Content: View>: View {
         case .network: ["HTTP 代理", "自定义 DoH", "DNS", "省流量模式", "未设置（使用系统网络 / VPN）"]
         case .storage: ["备份与恢复", "创建备份", "自动备份", "媒体缓存", "主页数据缓存", "清除某个站点的 Cookie", "删除已读章节的下载"]
         case .interests: appleCategoryOptions.map(\.label)
-        case .about: ["运行日志", "版本", "获取源代码", "开源许可证"]
+        case .about: ["运行日志", "版本", "获取源代码", "开源许可证", "软件更新", "检查更新", "检查软件更新",
+                      "启动时检查软件更新", "官方发布页", "下载 IPA"]
         }
         return [topic.rawValue] + labels
     }
@@ -810,7 +893,9 @@ private struct AppleSettingsForm<Content: View>: View {
         case .language: return access.tr("界面语言") + " · " + access.tr("内容翻译")
         case .network: return [access.tr("省流量模式"), access.tr("HTTP 代理"), access.tr("自定义 DoH")].joined(separator: " · ")
         case .storage: return access.tr("备份与恢复") + " · " + access.tr("媒体缓存")
-        case .about: return Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
+        case .about:
+            if let release = access.appUpdates.available { return access.tr("发现软件新版本") + " · " + release.version }
+            return [access.appUpdates.installed, access.tr("软件更新")].filter { !$0.isEmpty }.joined(separator: " · ")
         }
     }
 
@@ -911,16 +996,17 @@ private struct AppleSettingsForm<Content: View>: View {
                         LibraryMark()
                         VStack(alignment: .leading, spacing: 4) {
                             Text("Eroko").font(.headline)
-                            if let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String {
-                                Text(version).foregroundStyle(.secondary)
+                            if !access.appUpdates.installed.isEmpty {
+                                Text(access.appUpdates.installed).foregroundStyle(.secondary)
                             }
                         }
                     }.padding(.vertical, 6)
-                    Button { runtimeLog = true } label: { Label(access.tr("运行日志"), systemImage: "list.bullet.rectangle") }
-                        .accessibilityIdentifier("settings-runtime-log")
                 }
+                AppUpdateSection(access: access)
                 if let repository = URL(string: "https://github.com/RickyUKI/Eroko") {
                     Section {
+                        Button { runtimeLog = true } label: { Label(access.tr("运行日志"), systemImage: "list.bullet.rectangle") }
+                            .accessibilityIdentifier("settings-runtime-log")
                         Link(destination: repository) {
                             Label(access.tr("获取源代码"), systemImage: "chevron.left.forwardslash.chevron.right")
                         }

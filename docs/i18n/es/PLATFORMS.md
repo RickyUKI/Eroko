@@ -16,6 +16,12 @@ macOS 14+ · [Xcode](../../BUILD_APPLE.md)
 
 Compila Eroko desde el código fuente en Xcode. Elige el esquema Eroko y un Mac como destino.
 
+## Actualizaciones de la aplicación
+
+Ve a **Más → Ajustes de la app → Acerca de → Buscar actualizaciones de la aplicación** para consultar la última versión estable en la fuente oficial de Eroko. Si hay una actualización, puedes leer las notas de la versión. En iPhone y iPad, descarga el IPA y fírmalo antes de instalarlo.
+
+La opción **Buscar actualizaciones de la aplicación al iniciar** está desactivada de forma predeterminada. Aunque la actives, Eroko omite las comprobaciones automáticas en modo incógnito.
+
 ## Catálogo de sitios
 
 Si activas la comprobación automática, la gestión de sitios buscará actualizaciones de plugins al abrirse. Revisa el origen y la versión antes de confirmar. Los plugins compatibles se actualizan por separado.

@@ -112,6 +112,7 @@ struct ErokoApp: App {
 #endif
 
 @MainActor final class LibraryAccess: ObservableObject {
+    let appUpdates = AppUpdateModel()
     @Published private(set) var privacy: LibraryPrivacy?
     @Published private var protection = LibraryLockState()
     var locked: Bool { protection.locked }

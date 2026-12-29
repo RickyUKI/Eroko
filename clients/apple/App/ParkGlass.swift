@@ -504,17 +504,21 @@ struct ParkActionRow: View {
     let name: String
     let symbol: String
     let tint: Color
+    var detail: String? = nil
     let open: () -> Void
     var body: some View {
         Button(action: open) {
             HStack(spacing: 12) {
                 ParkGlyph(name: symbol, tint: tint)
-                Text(name).font(.body.weight(.medium)).foregroundStyle(.primary).multilineTextAlignment(.leading)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(name).font(.body.weight(.medium)).foregroundStyle(.primary)
+                    if let detail { Text(detail).font(.footnote).foregroundStyle(NextTheme.accent) }
+                }.multilineTextAlignment(.leading)
                 Spacer(minLength: 4)
                 Image(systemName: "chevron.forward").font(.footnote.bold())
                     .foregroundStyle(.secondary).accessibilityHidden(true)
             }.frame(minHeight: 48).contentShape(Rectangle())
-        }.buttonStyle(.plain).accessibilityLabel(Text(name))
+        }.buttonStyle(.plain).accessibilityLabel(Text(name)).accessibilityValue(Text(detail ?? ""))
     }
 }
 
