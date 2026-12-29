@@ -46,7 +46,7 @@ import SwiftUI
         Section {
           if work.chapters.count == 1, let only = work.chapters.first {
             Label(only.title, systemImage: work.media == "video" ? "film" : "book")
-              .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
+              .frame(maxWidth: .infinity, alignment: .leading)
           } else {
             ForEach(work.chapters, id: \.id) { row in
               ChapterSelectionRow(row: row, selected: $selected)
@@ -90,7 +90,7 @@ import SwiftUI
             Spacer()
             Image(systemName: "arrow.down.circle.fill").foregroundStyle(.tint).font(.title2)
           }.frame(minHeight: 48).contentShape(Rectangle())
-        }.buttonStyle(.plain)
+        }.buttonStyle(.plain).parkListRow(.regular)
       }
       if options.isEmpty && message != nil {
         Button { retry += 1 } label: { Label(tr("重试"), systemImage: "arrow.clockwise") }
@@ -129,7 +129,7 @@ import SwiftUI
   }
 }
 
-private struct ChapterSelectionRow: View {
+struct ChapterSelectionRow: View {
   let row: OfflineChapter
   @Binding var selected: Set<String>
   var body: some View {
@@ -143,12 +143,13 @@ private struct ChapterSelectionRow: View {
         Text(row.title).multilineTextAlignment(.leading)
         Spacer()
       }.frame(minHeight: 44).contentShape(Rectangle())
-    }.buttonStyle(.plain).accessibilityAddTraits(included ? .isSelected : [])
+    }.buttonStyle(.plain).parkListRow().accessibilityAddTraits(included ? .isSelected : [])
   }
 }
 
 @MainActor struct SiteChapterDirectory: View {
   @Environment(\.colorScheme) private var scheme
+  @Environment(\.dynamicTypeSize) private var typeSize
   let session: ProgressSession
   let library: SourceLibrary
   let detail: SiteWork
@@ -191,9 +192,15 @@ private struct ChapterSelectionRow: View {
               Button { descending.toggle() } label: {
                 ParkControlIcon(symbol: descending ? "arrow.up" : "arrow.down")
               }.parkRoundButton().accessibilityLabel(tr(descending ? "正序" : "倒序"))
-              Button { choose([]) } label: {
-                Label(tr("管理章节"), systemImage: "checklist").frame(minHeight: 32)
-              }.parkSecondary().accessibilityIdentifier("detail-manage")
+              ViewThatFits(in: .horizontal) {
+                if !typeSize.isAccessibilitySize {
+                  Button { choose([]) } label: {
+                    Label(tr("管理章节"), systemImage: "checklist")
+                  }.parkSecondary().controlSize(.large).fixedSize()
+                }
+                Button { choose([]) } label: { ParkControlIcon(symbol: "checklist") }
+                  .parkRoundButton().accessibilityLabel(tr("管理章节"))
+              }.accessibilityIdentifier("detail-manage")
             }
             if loadFailed { Button { revision += 1 } label: { Label(tr("重试"), systemImage: "arrow.clockwise") }.parkSecondary() }
             ForEach(rows, id: \.id) { row in
@@ -239,7 +246,9 @@ private struct ChapterSelectionRow: View {
             ChapterSelectionRow(row: row, selected: $selected)
           }.parkInsetList()
           if saveFailed { Text(tr("保存失败，请重试")) }
-          HStack {
+          let actions = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(spacing: 10)) : AnyLayout(HStackLayout(spacing: 10))
+          actions {
             if work.media != "video" {
               Menu {
                 Button(tr("标为已读")) { mark(work.chapters.filter { selected.contains($0.id) }, read: true) }
@@ -248,7 +257,9 @@ private struct ChapterSelectionRow: View {
                   let earlier = Array(work.chapters.prefix { $0.id != id })
                   Button(tr("之前的章节标为已读")) { mark(earlier, read: true) }.disabled(earlier.isEmpty)
                 }
-              } label: { Label(tr("管理"), systemImage: "checklist") }.parkSecondary().controlSize(.large).disabled(selected.isEmpty)
+              } label: {
+                Label(tr("管理"), systemImage: "checklist").frame(maxWidth: .infinity)
+              }.parkSecondary().controlSize(.large).disabled(selected.isEmpty)
             }
             if canDownload {
               Button { downloading = true } label: { Label(tr("下载"), systemImage: "arrow.down.circle").frame(maxWidth: .infinity) }.parkPrimary().disabled(selected.isEmpty)
@@ -341,8 +352,9 @@ private struct ChapterSelectionRow: View {
           Spacer()
           Image(systemName: "chevron.up.chevron.down").font(.subheadline.bold())
         }.padding(.horizontal, 16).padding(.vertical, 10)
-          .parkFilterPill(active: false)
-      }.buttonStyle(.plain).accessibilityIdentifier("episode-range")
+          .frame(maxWidth: .infinity, minHeight: 44).contentShape(Rectangle())
+      }.buttonStyle(.plain).menuIndicator(.hidden)
+        .accessibilityIdentifier("episode-range")
     } else {
       ScrollViewReader { proxy in
         ScrollView(.horizontal, showsIndicators: false) {

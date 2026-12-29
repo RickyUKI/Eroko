@@ -4,22 +4,30 @@ import SwiftUI
 /// Common interaction geometry for the library, offline queue and timeline.
 struct CollectionCommand: View {
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @ScaledMetric(relativeTo: .title3) private var iconHeight: CGFloat = 25
     let title: String
     let icon: String
     var tint: Color? = nil
+    var inline = false
 
     var body: some View {
-        VStack(spacing: 8) {
+        let horizontal = inline || typeSize.isAccessibilitySize
+        let layout = horizontal ? AnyLayout(HStackLayout(spacing: 8)) : AnyLayout(VStackLayout(spacing: 5))
+        layout {
             Image(systemName: icon)
-                .font(.system(size: 22, weight: .medium))
+                .font(horizontal ? .body.weight(.semibold) : .title3.weight(.medium))
                 .foregroundStyle(tint ?? NextTheme.tint(scheme))
-                .frame(width: 40, height: 36)
+                .frame(minWidth: typeSize.isAccessibilitySize ? iconHeight : 22, minHeight: iconHeight)
                 .accessibilityHidden(true)
-            Text(title).font(.footnote.weight(.medium))
-                .multilineTextAlignment(.center).foregroundStyle(.primary)
+            Text(title).font(horizontal ? .subheadline.weight(.semibold) : .footnote.weight(.medium))
+                .multilineTextAlignment(typeSize.isAccessibilitySize ? .leading : .center).foregroundStyle(.primary)
                 .fixedSize(horizontal: false, vertical: true)
         }
-        .frame(maxWidth: .infinity, minHeight: 62, alignment: .top)
+        .padding(.horizontal, horizontal ? 8 : 4)
+        .padding(.vertical, horizontal ? 7 : 10)
+        .frame(maxWidth: .infinity, minHeight: horizontal ? 54 : 68,
+               alignment: typeSize.isAccessibilitySize ? .leading : (inline ? .center : .top))
         .contentShape(Rectangle())
     }
 }
@@ -27,17 +35,23 @@ struct CollectionCommand: View {
 struct CollectionCommands<Content: View>: View {
     @Environment(\.sizeCategory) private var size
     @Environment(\.colorScheme) private var scheme
+    var columns = 4
     @ViewBuilder let content: () -> Content
 
     var body: some View {
-        let count = size >= .extraExtraLarge ? 2 : 4
-        LazyVGrid(columns: Array(repeating: GridItem(.flexible(minimum: 38), spacing: 6, alignment: .top),
-                                 count: count), spacing: 12) {
+        let count = size.isAccessibilityCategory ? 1 : (size >= .extraExtraLarge ? min(2, columns) : columns)
+        let column = GridItem(.flexible(minimum: 44), spacing: 0, alignment: columns == 2 ? .center : .top)
+        LazyVGrid(columns: Array(repeating: column, count: count), spacing: 0) {
             content()
         }
         .buttonStyle(.plain)
-        .padding(.horizontal, 8).padding(.vertical, 14)
-        .background(NextTheme.paper(scheme), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .padding(.horizontal, 4)
+        .overlay {
+            if columns == 2 && count == 2 {
+                HStack { Divider() }.padding(.vertical, 15).allowsHitTesting(false)
+            }
+        }
+        .background(NextTheme.paper(scheme), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
     }
 }
 
@@ -50,7 +64,7 @@ struct CollectionFilter: View {
     var body: some View {
         HStack(spacing: 6) {
             Image(systemName: icon).foregroundStyle(NextTheme.tint(scheme))
-            Text(title).lineLimit(1)
+            Text(title).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
             Image(systemName: "chevron.down").font(.caption2.bold()).foregroundStyle(.secondary)
         }.font(.subheadline.weight(.semibold))
             .foregroundStyle(active ? NextTheme.tint(scheme) : Color.primary)
@@ -68,12 +82,78 @@ struct CollectionScope: View {
         Button(action: choose) {
             Text(name).font(.subheadline.weight(chosen ? .bold : .medium))
                 .foregroundStyle(chosen ? Color.primary : .secondary)
-                .padding(.horizontal, 3).frame(minWidth: 44, minHeight: 44)
+                .padding(.horizontal, 3).padding(.vertical, 10)
+                .frame(minWidth: 44, minHeight: 44)
                 .overlay(alignment: .bottom) {
                     Capsule().fill(chosen ? NextTheme.tint(scheme) : Color.clear).frame(height: 3)
                 }
                 .contentShape(Rectangle())
         }.buttonStyle(.plain).accessibilityAddTraits(chosen ? .isSelected : [])
+    }
+}
+
+extension View {
+    func collectionScopeBar() -> some View {
+        padding(.bottom, 6)
+            .overlay(alignment: .bottom) { Divider().allowsHitTesting(false) }
+    }
+
+    func collectionSelectionBar() -> some View {
+        buttonStyle(.plain)
+            .padding(.horizontal, ParkGap.page).padding(.vertical, 8)
+            .frame(maxWidth: .infinity)
+            .parkGlass()
+            .padding(.horizontal, ParkGap.page).padding(.vertical, 6)
+            .frame(maxWidth: 1060)
+    }
+}
+
+/// Keep the count between the two actions. Long translations and larger
+/// Dynamic Type sizes get a separate line rather than squeezing the buttons.
+struct CollectionSelectionHeader<Leading: View, Trailing: View>: View {
+    @Environment(\.colorScheme) private var scheme
+    let count: String
+    @ViewBuilder let leading: () -> Leading
+    @ViewBuilder let trailing: () -> Trailing
+
+    var body: some View {
+        let title = Text(count).font(.subheadline.bold().monospacedDigit()).foregroundStyle(Color.primary)
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) {
+                leading().fixedSize().frame(maxWidth: .infinity, alignment: .leading)
+                title.fixedSize()
+                trailing().fixedSize().frame(maxWidth: .infinity, alignment: .trailing)
+            }
+            VStack(spacing: 4) {
+                title.multilineTextAlignment(.center)
+                HStack(spacing: 8) {
+                    leading()
+                    Spacer(minLength: 0)
+                    trailing()
+                }
+            }.fixedSize(horizontal: false, vertical: true)
+        }.foregroundStyle(NextTheme.tint(scheme))
+    }
+}
+
+/// A narrow grid cell should move metadata such as a timestamp or file size
+/// onto its own line instead of truncating either half of the row.
+struct CollectionMetadata<Leading: View, Trailing: View>: View {
+    @ViewBuilder let leading: () -> Leading
+    @ViewBuilder let trailing: () -> Trailing
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 6) {
+                leading().fixedSize()
+                Spacer(minLength: 0)
+                trailing().fixedSize()
+            }
+            VStack(alignment: .leading, spacing: 4) {
+                leading()
+                trailing()
+            }.fixedSize(horizontal: false, vertical: true)
+        }
     }
 }
 
@@ -166,7 +246,7 @@ struct CollectionLayoutButton: View {
         let damaged = selection.status == nil || selection.status == 4 ? index.damaged : []
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 14) {
-                DownloadControls(selection: selection, works: visible, allWorks: index.downloads,
+                DownloadControls(selection: selection, allWorks: index.downloads,
                     session: session, tr: tr, showExports: showExports,
                     manageCategories: manageCategories, showRecordings: showRecordings)
                 heading(count: visible.count)

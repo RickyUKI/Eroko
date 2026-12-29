@@ -425,7 +425,9 @@ private extension EnvironmentValues {
             } else {
                 Button(tr("重试")) { settingsRevision += 1 }
             }
-        } label: { Label(tr("阅读设置"), systemImage: "slider.horizontal.3").frame(minWidth: 36, minHeight: 44) }.disabled(savingMode)
+        } label: {
+            ParkControlIcon(symbol: "slider.horizontal.3")
+        }.buttonStyle(.plain).accessibilityLabel(tr("阅读设置")).disabled(savingMode)
     }
 
     var body: some View {
@@ -541,8 +543,8 @@ private extension EnvironmentValues {
                                 pageLabel
                                     .font(.caption.monospacedDigit()).fixedSize().accessibilityIdentifier("comic-position")
                             }
-                            modeMenu.labelStyle(.iconOnly)
-                        }.padding(.horizontal, 14).frame(minHeight: 46).parkGlass()
+                            modeMenu
+                        }.padding(.leading, 14).padding(.trailing, 6).frame(minHeight: 46).parkGlass()
                     }.padding(.horizontal, 12).padding(.top, 4)
                 }.padding(excludedEdge, viewport.excludedWidth)
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { headerHeight = $0 }
@@ -570,9 +572,12 @@ private extension EnvironmentValues {
                             Button(tr("上一章")) { openAdjacent(-1) }.disabled(adjacent(-1) == nil)
                             Button(tr("下一章")) { openAdjacent(1) }.disabled(adjacent(1) == nil)
                         } label: {
-                            Label(tr("章节"), systemImage: "list.bullet").font(.subheadline.weight(.semibold))
-                                .lineLimit(1).minimumScaleFactor(0.8).frame(minHeight: 44)
-                        }.disabled(busy)
+                            ViewThatFits(in: .horizontal) {
+                                Label(tr("章节"), systemImage: "list.bullet")
+                                    .font(.subheadline.weight(.semibold)).fixedSize()
+                                ParkControlIcon(symbol: "list.bullet")
+                            }.frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                        }.buttonStyle(.plain).accessibilityLabel(tr("章节")).disabled(busy)
                         Spacer()
                     }
                     Button { advance(1) } label: { ReaderStep(title: tr("下一页"), next: true) }.buttonStyle(.plain).disabled(busy || !canAdvance(1))

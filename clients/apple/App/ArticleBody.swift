@@ -103,8 +103,10 @@ import ParkCore
           ErokoPicture(pixels: pixels, title: title, open: open).id(address)
         }
       } else if failed {
-        Button { retry += 1 } label: { Label(tr("重试"), systemImage: "arrow.clockwise") }.parkSecondary()
-        if let openFailedImage { Button(action: openFailedImage) { Label(tr("查看图片"), systemImage: "photo") }.parkSecondary() }
+        ParkFlowLayout {
+          Button { retry += 1 } label: { Label(tr("重试"), systemImage: "arrow.clockwise") }.parkSecondary()
+          if let openFailedImage { Button(action: openFailedImage) { Label(tr("查看图片"), systemImage: "photo") }.parkSecondary() }
+        }.controlSize(.large).frame(maxWidth: .infinity, minHeight: 96)
       } else { ProgressView().frame(maxWidth: .infinity, minHeight: 96) }
     }.task(id: [site, address, String(maximum), String(retry)]) {
       pixels = nil

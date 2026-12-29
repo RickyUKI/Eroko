@@ -17,6 +17,20 @@ enum TavernSearch {
     }
 }
 
+struct TavernPickerLabel: View {
+    let title: String
+    let icon: String
+
+    var body: some View {
+        HStack {
+            ErokoCommand(title: title, icon: icon)
+            Spacer(minLength: 4)
+            Image(systemName: "chevron.up.chevron.down").font(.caption.bold())
+                .foregroundStyle(.secondary).accessibilityHidden(true)
+        }.contentShape(Rectangle())
+    }
+}
+
 struct TavernRow: View {
     let entry: TavernEntry
     let icon: String
@@ -56,7 +70,6 @@ struct TavernRow: View {
     @State private var sessions = false
     @State private var serviceSettings = false
 
-    @Environment(\.sizeCategory) private var textSize
     @Environment(\.colorScheme) private var scheme
     @State private var query = ""
     @State private var scope = "all"
@@ -66,16 +79,15 @@ struct TavernRow: View {
         let name = tr(card ? "角色卡" : "世界书")
         let tint = card ? NextTheme.tint(scheme) : ParkTone.ocean
         return Button { target = TavernTarget(uid: nil, kind: kind) } label: {
-            HStack(spacing: 10) {
+            HStack(spacing: 8) {
                 ParkGlyph(name: card ? "person.text.rectangle.fill" : "books.vertical.fill", tint: tint, size: 38)
                 VStack(alignment: .leading, spacing: 3) {
                     Text(tr("新建")).font(.footnote.weight(.medium)).foregroundStyle(tint)
                     Text(name).font(.headline).multilineTextAlignment(.leading)
                         .fixedSize(horizontal: false, vertical: true)
-                }
-                Spacer(minLength: 0)
+                }.frame(maxWidth: .infinity, alignment: .leading)
                 Image(systemName: "plus").font(.system(size: 15, weight: .bold)).foregroundStyle(tint)
-            }.padding(14).frame(maxWidth: .infinity, minHeight: 84)
+            }.padding(12).frame(maxWidth: .infinity, minHeight: 84)
                 .contentShape(Rectangle()).parkGlass(radius: 20, interactive: true)
         }.buttonStyle(.plain).accessibilityLabel(tr("新建") + " " + name)
             .accessibilityIdentifier("tavern-new-" + kind)
@@ -123,17 +135,17 @@ struct TavernRow: View {
             ParkTitleBar(backTitle: tr("返回"), title: tr("角色卡与世界书"), back: back)
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 12) {
-                    HStack(spacing: 14) {
+                    ParkAdaptiveActions {
                         Button { sessions = true } label: {
                             ErokoCommand(title: tr("会话"), icon: "bubble.left.and.bubble.right")
+                                .frame(maxWidth: .infinity).contentShape(Rectangle())
                         }.accessibilityIdentifier("tavern-sessions")
-                        Spacer(minLength: 4)
                         Button { serviceSettings = true } label: {
                             ErokoCommand(title: tr("AI 服务设置"), icon: "slider.horizontal.3")
+                                .frame(maxWidth: .infinity).contentShape(Rectangle())
                         }.accessibilityIdentifier("tavern-service-settings")
-                    }.buttonStyle(.plain).padding(.horizontal, 8).erokoPanel(8)
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: textSize.isAccessibilityCategory ? 300 : 153),
-                                                 spacing: 10, alignment: .top)], spacing: 10) {
+                    }.buttonStyle(.plain).erokoPanel(8)
+                    ParkAdaptiveActions {
                         create("character")
                         create("lorebook")
                     }
@@ -263,9 +275,21 @@ struct TavernRow: View {
         Group {
             if let draft {
                 TavernEditorForm(draft: draft, tr: tr, close: close, reload: { self.draft = nil; revision += 1 })
-            } else if failed {
-                VStack { Button(tr("重试")) { revision += 1 }; ParkBack(tr("返回"), action: close) }
-            } else { ProgressView() }
+            } else {
+                ErokoSheet(title: tr(target.kind == "character" ? "角色卡" : "世界书"),
+                           closeTitle: tr("关闭"), close: close) {
+                    EmptyView()
+                } content: {
+                    ScrollView {
+                        if failed {
+                            ParkEmptyState(icon: "exclamationmark.triangle", title: tr("加载失败"),
+                                           actionTitle: tr("重试"), action: { revision += 1 })
+                        } else {
+                            ProgressView().frame(maxWidth: .infinity).padding()
+                        }
+                    }
+                }
+            }
         }
         #if os(macOS)
         .frame(minWidth: 420, minHeight: 380)
@@ -355,7 +379,7 @@ struct TavernRow: View {
                             .lineLimit(3...14).accessibilityIdentifier("tavern-description")
                         Button { rewrite(["description"], fields["description"] as? String ?? "") } label: {
                             ErokoCommand(title: tr("AI 创作"), icon: "sparkles")
-                        }
+                        }.parkListRow()
                     }
                     Section(tr("开场白")) {
                         TextField(tr("开场白"), text: bound(fields["first_mes"] as? String ?? "", ["first_mes"]), axis: .vertical)
@@ -367,10 +391,11 @@ struct TavernRow: View {
                             let label = tr("开场白") + " " + String(index + 2)
                             HStack {
                                 TextField(label, text: bound(greetings[index], ["alternate_greetings", String(index)]), axis: .vertical).lineLimit(1...8)
-                                Button(tr("移除"), role: .destructive) {
+                                Button(role: .destructive) {
                                     draft.remove(path: prefix + ["alternate_greetings", String(index)])
-                                }.buttonStyle(.borderless)
-                            }
+                                } label: { ParkControlIcon(symbol: "trash") }
+                                    .buttonStyle(.borderless).accessibilityLabel(tr("移除") + " " + label)
+                            }.parkListRow()
                         }
                         Button(tr("新增")) {
                             if fields["alternate_greetings"] is [Any] {
@@ -384,15 +409,16 @@ struct TavernRow: View {
                             VStack(alignment: .leading, spacing: 8) {
                                 TextField(tr("世界书词条"), text: bound(entry["content"] as? String ?? "", ["entries",key,"content"]), axis: .vertical)
                                     .lineLimit(2...12).accessibilityIdentifier("tavern-entry-" + key)
-                                HStack {
+                                ParkAdaptiveActions {
                                     Button { rewrite(["entries",key,"content"], entry["content"] as? String ?? "") } label: {
                                         ErokoCommand(title: tr("AI 创作"), icon: "sparkles")
+                                            .frame(maxWidth: .infinity).contentShape(Rectangle())
                                     }
-                                    Spacer()
                                     Button(role: .destructive) { draft.remove(path: prefix + ["entries",key]) } label: {
                                         ErokoCommand(title: tr("移除"), icon: "trash", destructive: true)
+                                            .frame(maxWidth: .infinity).contentShape(Rectangle())
                                     }
-                                }.buttonStyle(.borderless)
+                                }.buttonStyle(.plain)
                             }
                         }
                         Button(tr("新世界书词条")) {
@@ -418,7 +444,7 @@ struct TavernRow: View {
                     }
                 }
             }
-            .formStyle(.grouped).disabled(busy)
+            .formStyle(.grouped).parkListSpacing().disabled(busy)
             .navigationTitle(tr(card ? "编辑角色卡" : "编辑世界书"))
             .parkEdgeBack(enabled: !busy, leaveEditor)
             #if os(iOS)
@@ -458,27 +484,29 @@ struct TavernRow: View {
             } }
         }
         .sheet(isPresented: Binding(get: { versions != nil }, set: { if !$0 { versions = nil } })) {
-            VStack(alignment: .leading) {
-                ParkTitleBar(backTitle: tr("返回"), title: tr("文本版本历史"), back: { versions = nil })
-                if versions?.isEmpty == true { Text(tr("没有找到")) }
+            ErokoSheet(title: tr("文本版本历史"), closeTitle: tr("关闭"), close: { versions = nil }) {
+                EmptyView()
+            } content: {
                 List(Array((versions ?? []).enumerated()), id: \.offset) { index, revision in
                     Button(Date(timeIntervalSince1970: Double(revision.savedAt) / 1000).formatted()) {
                         selectedRevision = selectedRevision == index ? nil : index
                     }
-                    .accessibilityIdentifier("tavern-revision-" + String(index))
+                    .parkListRow().accessibilityIdentifier("tavern-revision-" + String(index))
                     if selectedRevision == index {
-                        Text((try? tavernTextChanges(current: draft.content, prior: revision.content)) ?? tr("加载失败")).textSelection(.enabled)
+                        Text((try? tavernTextChanges(current: draft.content, prior: revision.content)) ?? tr("加载失败"))
+                            .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
                         Button(tr("应用")) {
                             draft.previewBase = draft.content
                             draft.content = revision.content
                             versions = nil
-                        }
+                        }.parkListRow()
+                    }
+                }.parkInsetList().overlay {
+                    if versions?.isEmpty == true {
+                        ScrollView { ParkEmptyState(icon: "clock", title: tr("没有找到")) }
                     }
                 }
-            }.nextCanvas()
-            #if os(macOS)
-            .frame(minWidth: 480, minHeight: 260)
-            #endif
+            }
         }
     }
 }

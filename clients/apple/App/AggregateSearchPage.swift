@@ -1,6 +1,53 @@
 import ParkCore
 import SwiftUI
 
+#if os(iOS)
+import UIKit
+
+/// Give the system paste control the same target as the adjacent menus. A
+/// SwiftUI frame around PasteButton only enlarges its surrounding whitespace.
+@MainActor private struct SearchPasteControl: UIViewRepresentable {
+  let submit: (String) -> Void
+  @Environment(\.isEnabled) private var enabled
+
+  final class Coordinator: UIResponder {
+    var submit: ((String) -> Void)?
+
+    override func paste(itemProviders: [NSItemProvider]) {
+      guard let item = itemProviders.first(where: { $0.canLoadObject(ofClass: NSString.self) }) else { return }
+      item.loadObject(ofClass: NSString.self) { [weak self] value, _ in
+        guard let text = value as? String else { return }
+        Task { @MainActor in self?.submit?(text) }
+      }
+    }
+  }
+
+  func makeCoordinator() -> Coordinator {
+    let target = Coordinator()
+    target.pasteConfiguration = UIPasteConfiguration(forAccepting: NSString.self)
+    return target
+  }
+
+  func makeUIView(context: Context) -> UIPasteControl {
+    let config = UIPasteControl.Configuration()
+    config.displayMode = .iconOnly
+    config.cornerStyle = .capsule
+    config.baseBackgroundColor = UIColor(NextTheme.accent)
+    config.baseForegroundColor = .white
+    return UIPasteControl(configuration: config)
+  }
+
+  func updateUIView(_ control: UIPasteControl, context: Context) {
+    context.coordinator.submit = enabled ? submit : nil
+    control.target = enabled ? context.coordinator : nil
+  }
+
+  func sizeThatFits(_ proposal: ProposedViewSize, uiView: UIPasteControl, context: Context) -> CGSize? {
+    CGSize(width: 44, height: 44)
+  }
+}
+#endif
+
 @MainActor struct AggregateSearchPage: View {
   let session: ProgressSession
   let locale: String
@@ -215,8 +262,8 @@ import SwiftUI
       Button {
         confirm(source, read: read)
       } label: {
-        Label(tr("去确认"), systemImage: "safari").frame(minHeight: 30)
-      }.parkSecondary().disabled(confirmation != nil || batch == nil)
+        Label(tr("去确认"), systemImage: "safari")
+      }.parkSecondary().controlSize(.large).disabled(confirmation != nil || batch == nil)
         .accessibilityIdentifier("aggregate-confirm-" + source)
     }.padding(.vertical, 4)
   }
@@ -272,62 +319,105 @@ import SwiftUI
     selected = nil
   }
 
+  private func toolLabel(_ title: String, menu: Bool = false) -> some View {
+    HStack(spacing: 5) {
+      Text(title).font(.subheadline.weight(.semibold)).fixedSize(horizontal: false, vertical: true)
+      if menu { Image(systemName: "chevron.down").font(.caption2.bold()) }
+    }.padding(.horizontal, 12).padding(.vertical, 6)
+      .frame(maxWidth: .infinity, minHeight: 44).contentShape(Capsule())
+  }
+
+  private func pasteSearch(_ value: String) {
+    let text = value.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard scope != nil, !text.isEmpty else { return }
+    query = text
+    submit()
+  }
+
+  @ViewBuilder private func queryTools() -> some View {
+    #if os(iOS)
+    SearchPasteControl(submit: pasteSearch).dynamicTypeSize(.large).disabled(scope == nil)
+    #else
+    PasteButton(payloadType: String.self) { values in
+      if let value = values.first { pasteSearch(value) }
+    }.disabled(scope == nil)
+    #endif
+    if category == nil && !availableDomains.isEmpty {
+      let title = appleCategoryOptions.first { $0.id == selectedDomain }?.label ?? "全部分类"
+      Menu {
+        Picker(tr("内容分类"), selection: $selectedDomain) {
+          Text(tr("全部分类")).tag("")
+          ForEach(availableDomains, id: \.self) { value in
+            Text(tr(appleCategoryOptions.first { $0.id == value }?.label ?? value)).tag(value)
+          }
+        }
+      } label: { toolLabel(tr(title), menu: true) }
+        .buttonStyle(.plain).menuIndicator(.hidden).parkFilterPill(active: !selectedDomain.isEmpty)
+        .accessibilityIdentifier("aggregate-domain")
+    }
+  }
+
+  @ViewBuilder private func resultTools(group: String?) -> some View {
+    if scope != nil {
+      Menu {
+        Button(tr(revealBlocked ? "隐藏被过滤内容" : "显示被过滤内容")) {
+          if revealBlocked { setReveal(false) } else { confirmReveal = true }
+        }
+        if group == nil && !metadataOnly {
+          if incognito {
+            Label(tr("无痕模式下暂停自动翻译"), systemImage: "eye.slash")
+          } else {
+            Toggle(tr("按站点语言自动翻译搜索词"), isOn: $autoTranslate)
+              .accessibilityIdentifier("aggregate-auto-translate")
+          }
+        }
+        Button(tr(hidePreviews ? "显示预览内容" : "隐藏预览内容")) { hidePreviews.toggle() }
+      } label: { toolLabel(tr("筛选"), menu: true) }
+        .buttonStyle(.plain).menuIndicator(.hidden).parkFilterPill(active: hidePreviews || revealBlocked)
+        .accessibilityIdentifier("aggregate-result-visibility")
+      if group == nil {
+        Button {
+          queryFocused = false
+          translatePrompt = true
+        } label: { toolLabel(tr("多语言搜索")) }
+          .buttonStyle(.plain).parkFilterPill(active: !translatedWords.isEmpty)
+          .disabled(query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+      }
+    }
+  }
+
+  private func searchTools(group: String?) -> some View {
+    ParkGlassGroup {
+      ViewThatFits(in: .horizontal) {
+        HStack(spacing: 10) {
+          if group == nil { queryTools().fixedSize() }
+          resultTools(group: group)
+        }
+        VStack(spacing: 10) {
+          if group == nil { HStack(spacing: 10) { queryTools() } }
+          HStack(spacing: 10) { resultTools(group: group) }
+        }
+      }
+    }.padding(.horizontal, ParkGap.page).padding(.vertical, 4)
+      .onChange(of: selectedDomain) {
+        guard group == nil else { return }
+        scope = nil
+        search.reset(); revealBlocked = false; hidePreviews = false
+        translatedWords = []; status = nil; referenceError = false
+        term = ""
+        query = ""
+        history = []
+        revision += 1
+        reload += 1
+      }
+  }
+
   private func resultsPage(group: String?) -> some View {
     ParkPush(isPresented: self.group == group && showingDetail, back: closeDetail) {
       VStack(alignment: .leading) {
         searchBar(group: group)
         if !metadataOnly {
-          ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 10) {
-              if group == nil {
-                Group {
-                  PasteButton(payloadType: String.self) { values in
-                    guard let text = values.first?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { return }
-                    query = text
-                    submit()
-                  }.disabled(scope == nil)
-                }
-                if category == nil && !availableDomains.isEmpty {
-                  Picker(tr("内容分类"), selection: $selectedDomain) {
-                    Text(tr("全部分类")).tag("")
-                    ForEach(availableDomains,id: \.self) { value in Text(tr(appleCategoryOptions.first { $0.id == value }?.label ?? value)).tag(value) }
-                  }
-                  .pickerStyle(.menu).fixedSize()
-                  .accessibilityIdentifier("aggregate-domain")
-                  .onChange(of: selectedDomain) {
-                    scope = nil
-                    search.reset(); revealBlocked=false; hidePreviews=false
-                    translatedWords=[]; status=nil; referenceError=false
-                    term = ""
-                    query = ""
-                    history = []
-                    revision += 1
-                    reload += 1
-                  }
-                }
-              }
-              if scope != nil {
-                Menu(tr("筛选")){
-                  Button(tr(revealBlocked ? "隐藏被过滤内容":"显示被过滤内容")){
-                    if revealBlocked {setReveal(false)}else{confirmReveal=true}
-                  }
-                  if group == nil && !metadataOnly {
-                    if incognito {
-                      Label(tr("无痕模式下暂停自动翻译"), systemImage: "eye.slash")
-                    } else {
-                      Toggle(tr("按站点语言自动翻译搜索词"), isOn: $autoTranslate)
-                        .accessibilityIdentifier("aggregate-auto-translate")
-                    }
-                  }
-                  Button(tr(hidePreviews ? "显示预览内容":"隐藏预览内容")){hidePreviews.toggle()}
-                }.accessibilityIdentifier("aggregate-result-visibility")
-                if group==nil {
-                  Button(tr("多语言搜索")){queryFocused=false;translatePrompt=true}
-                    .disabled(query.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
-                }
-              }
-            }.parkSecondary().lineLimit(1).fixedSize().frame(minHeight: 52).padding(.horizontal, 16).padding(.vertical, 4)
-          }.fixedSize(horizontal: false, vertical: true)
+          searchTools(group: group)
         }
         if historyError && !incognito {
           HStack {Text(tr("保存失败，请重试"));Button(tr("重试")){editHistory(.read)}}.padding(.horizontal)
@@ -365,12 +455,15 @@ import SwiftUI
             Section(header: Text(tr("搜索历史"))) {
               ForEach(history,id: \.self) { word in
                 HStack {
-                  Button(word) { query = word; submit() }
-                  Spacer()
-                  Button(role: .destructive) { editHistory(.remove(term: word)) } label: {
-                    Image(systemName: "trash").accessibilityLabel(tr("删除") + " " + word)
+                  Button { query = word; submit() } label: {
+                    Text(word).multilineTextAlignment(.leading)
+                      .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                      .contentShape(Rectangle())
                   }
-                }.buttonStyle(.borderless)
+                  Button(role: .destructive) { editHistory(.remove(term: word)) } label: {
+                    ParkControlIcon(symbol: "trash")
+                  }.accessibilityLabel(tr("删除") + " " + word)
+                }.buttonStyle(.borderless).parkListRow()
               }
               Button(tr("清空"),role: .destructive) { editHistory(.clear) }
             }
@@ -545,8 +638,8 @@ import SwiftUI
                 Text(site.name ?? site.key)
               } icon: {
                 ParkSiteAvatar(key: site.key, name: site.name ?? site.key, brandColor: site.brandColor, size: 28)
-              }.frame(minHeight: 44)
-            }
+              }
+            }.parkListRow(.regular)
           }
         }.parkInsetList()
       }.disabled(saving).interactiveDismissDisabled(saving)
@@ -640,7 +733,7 @@ import SwiftUI
             ForEach(languages, id: \.0) { option in
               Toggle(option.1, isOn: Binding(get: { selected.contains(option.0) }, set: { enabled in
                 if enabled { selected.insert(option.0) } else { selected.remove(option.0) }
-              })).frame(minHeight: 44)
+              }))
             }
           }.disabled(operation != nil)
         } else if error == nil { ProgressView().frame(maxWidth: .infinity) }

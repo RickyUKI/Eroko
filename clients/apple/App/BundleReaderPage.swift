@@ -136,8 +136,10 @@ private struct ArchiveIndex {
           }.erokoColumn()
         }.parkScroll()
       } else if failed {
-        ParkEmptyState(icon: "externaldrive.badge.exclamationmark", title: tr("离线文件不可用，请检查存储位置后重试"),
-          actionTitle: tr("重试"), action: { attempt += 1 })
+        ScrollView {
+          ParkEmptyState(icon: "externaldrive.badge.exclamationmark", title: tr("离线文件不可用，请检查存储位置后重试"),
+            actionTitle: tr("重试"), action: { attempt += 1 })
+        }.parkScroll()
       } else { ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity) }
     }.nextCanvas()
   }
@@ -305,8 +307,8 @@ private struct ExportedAsset: FileDocument {
       VStack(spacing: 18) {
       ParkGlyph(name: "doc.fill", tint: NextTheme.accent, size: 66)
       Text(node.name).font(.headline).multilineTextAlignment(.center)
-      if let shareURL { FileShareButton(url: shareURL, label: tr("分享")).parkSecondary().controlSize(.large) }
-      else if shareFailed { Button(tr("重试")) { shareAttempt += 1 } }
+      if let shareURL { FileShareButton(url: shareURL, label: tr("分享")).buttonStyle(FilePanelButtonStyle()) }
+      else if shareFailed { Button(tr("重试")) { shareAttempt += 1 }.buttonStyle(FilePanelButtonStyle()) }
       Button {
         guard !busy else { return }
         busy = true
@@ -323,7 +325,7 @@ private struct ExportedAsset: FileDocument {
         .parkPrimary().disabled(busy)
       if busy { ProgressView() }
       if failed { Text(tr("导出失败，请重试")) }
-      }.padding(22).frame(maxWidth: 480).erokoPanel(8).padding(ParkGap.page).frame(maxWidth: .infinity)
+      }.erokoPanel(22).frame(maxWidth: 480).padding(ParkGap.page).frame(maxWidth: .infinity)
     }.task(id: shareAttempt) {
       do {
         shareFailed = false

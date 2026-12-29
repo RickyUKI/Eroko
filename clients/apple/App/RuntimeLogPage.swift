@@ -80,9 +80,15 @@ private struct RuntimeText: FileDocument {
                             Button(tr("仅下次开启")) { model.update(session, .scope(.nextLaunch)) }
                             Button(tr("关闭")) { model.update(session, .scope(.off)) }
                         } label: {
-                            Label(tr(report.active ? "已开启，仅本次运行有效" : (report.scheduled ? "将在下次启动时开启" : "已关闭")),
-                                  systemImage: report.active ? "waveform" : "waveform.slash")
-                        }
+                            LabeledContent(tr("日志模式")) {
+                                HStack(spacing: 6) {
+                                    Text(tr(report.active ? "已开启，仅本次运行有效" : (report.scheduled ? "将在下次启动时开启" : "已关闭")))
+                                        .fixedSize(horizontal: false, vertical: true)
+                                    Image(systemName: "chevron.up.chevron.down").font(.caption.bold()).accessibilityHidden(true)
+                                }.foregroundStyle(Color.accentColor)
+                            }.frame(minHeight: 44).contentShape(Rectangle())
+                        }.buttonStyle(.plain).menuIndicator(.hidden).parkListRow()
+                        .accessibilityIdentifier("runtime-log-mode")
                         Toggle(tr("脱敏模式"), isOn: Binding(get: { report.redacted },
                             set: { model.update(session, .redacted($0)) }))
                         Toggle(tr("长效日志"), isOn: Binding(get: { report.persistent },
@@ -90,7 +96,7 @@ private struct RuntimeText: FileDocument {
                     } footer: {
                         Text(tr("追加保存运行日志，达到 100 MiB 后淘汰最早记录；关闭后立即覆盖历史，仅保留本次运行的最近日志。"))
                     }
-                    Section(tr("运行日志")) {
+                    Section {
                         Text(verbatim: model.presentedText)
                             .font(.callout.monospaced()).textSelection(.enabled)
                             .frame(maxWidth: .infinity, alignment: .leading)

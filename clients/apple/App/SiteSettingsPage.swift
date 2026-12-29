@@ -128,10 +128,13 @@ import WebKit
             }
           }
       } else if model.error != nil {
-        VStack(spacing: 16) {
-          warning
-          Button { attempt += 1 } label: { Label(tr("重试"), systemImage: "arrow.clockwise") }.parkSecondary()
-        }.frame(maxWidth: .infinity, maxHeight: .infinity)
+        ScrollView {
+          VStack(spacing: 16) {
+            warning
+            Button { attempt += 1 } label: { Label(tr("重试"), systemImage: "arrow.clockwise") }
+              .parkSecondary().controlSize(.large)
+          }.frame(maxWidth: .infinity)
+        }
       } else { ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity) }
     }.disabled(model.busy).interactiveDismissDisabled(model.busy)
     .alert(tr("退出登录"), isPresented: $confirmingSignOut) {
@@ -176,14 +179,14 @@ import WebKit
         Section(header: Text(tr("站点账号"))) {
           if let account = model.account, account.loggedIn {
             Label(account.name.isEmpty ? tr("已登录") : account.name, systemImage: "person.crop.circle.badge.checkmark")
-              .font(.headline).frame(minHeight: 44)
+              .font(.headline)
             Button(role: .destructive) { confirmingSignOut = true } label: {
               Label(tr("退出登录"), systemImage: "rectangle.portrait.and.arrow.right")
             }
           } else {
             if form.canOpenWebLogin {
               Button { model.error = nil; webLogin = true } label: {
-                Label(tr("网页登录"), systemImage: "safari").frame(minHeight: 44)
+                Label(tr("网页登录"), systemImage: "safari")
               }.accessibilityIdentifier("site-web-login")
               if !settings.checksAccount {
                 Button(role: .destructive) { confirmingSignOut = true } label: {
@@ -193,7 +196,7 @@ import WebKit
             }
             if !(form.fields ?? []).isEmpty {
               Button { model.error = nil; values = [:]; signingIn = true } label: {
-                Label(tr("登录"), systemImage: "person.crop.circle").frame(minHeight: 44)
+                Label(tr("登录"), systemImage: "person.crop.circle")
               }.accessibilityIdentifier("site-manual-login")
             }
           }
@@ -213,18 +216,18 @@ import WebKit
               } label: {
                 HStack(spacing: 12) {
                   VStack(alignment: .leading, spacing: 5) {
-                  Text(label).font(.body.weight(.medium))
-                  if option.isPrivate {
-                    Text(model.options?.configured.contains(option.key) == true ? "••••••" : tr("未设置")).font(.caption)
-                  } else if let choice = option.values?.first(where: { $0.value == value }) {
-                    Text(settings.localized(choice.label)).font(.caption)
-                  } else if let text = value?.fieldText, !text.isEmpty { Text(text).font(.caption) }
-                  }
+                    Text(label).font(.body.weight(.medium))
+                    if option.isPrivate {
+                      Text(model.options?.configured.contains(option.key) == true ? "••••••" : tr("未设置")).font(.caption)
+                    } else if let choice = option.values?.first(where: { $0.value == value }) {
+                      Text(settings.localized(choice.label)).font(.caption)
+                    } else if let text = value?.fieldText, !text.isEmpty { Text(text).font(.caption) }
+                  }.multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
                   Spacer(minLength: 6)
                   Image(systemName: option.isPrivate ? "lock.fill" : "chevron.forward")
                     .font(.footnote.bold()).foregroundStyle(.secondary)
                 }.frame(minHeight: 48).contentShape(Rectangle())
-              }.buttonStyle(.plain)
+              }.buttonStyle(.plain).parkListRow(.regular)
             }
           }
         }
@@ -264,11 +267,13 @@ import WebKit
       ForEach(form.fields ?? []) { field in
         let binding = Binding<String>(get: { values[field.key] ?? "" }, set: { values[field.key] = $0 })
         let name = settings.localized(field.label ?? field.key)
-        if field.secret == true || ["cookies","session"].contains(form.type ?? "") {
-          SecureField(name, text: binding)
-        } else { TextField(name, text: binding) }
+        Section(header: Text(name).textCase(nil)) {
+          if field.secret == true || ["cookies","session"].contains(form.type ?? "") {
+            SecureField("", text: binding).accessibilityLabel(name)
+          } else { TextField("", text: binding).accessibilityLabel(name) }
+        }
       }
-      Button(settings.localized(form.title ?? "登录")) {
+      Button {
         guard form.accepts(values) else { return }
         let submitted = values
         values = [:]
@@ -278,15 +283,17 @@ import WebKit
           model.account = result; signingIn = false
           if result.loggedIn { invalidateSite(); signedIn?() }
         }
+      } label: {
+        Text(settings.localized(form.title ?? "登录")).frame(maxWidth: .infinity)
       }.parkPrimary().disabled(!form.accepts(values))
-    }.formStyle(.grouped).autocorrectionDisabled()
+    }.formStyle(.grouped).parkListSpacing().parkScroll().autocorrectionDisabled()
   }
 
   private func editor(_ option: PluginOption, _ settings: SiteSettings) -> some View {
-    Form {
-      let title = settings.localized(option.label ?? option.key)
+    let title = settings.localized(option.label ?? option.key)
+    return Form {
       if option.type == "select" {
-        Section(header: Text(title)) {
+        Section {
           ForEach(option.values ?? [], id: \.value) { choice in
             Button { save(option, choice.value) } label: {
               HStack {
@@ -296,17 +303,30 @@ import WebKit
                   Image(systemName: "checkmark").foregroundStyle(.tint)
                 }
               }.frame(minHeight: 44).contentShape(Rectangle())
-            }.buttonStyle(.plain)
+            }.buttonStyle(.plain).parkListRow()
           }
+        } header: {
+          #if os(macOS)
+          Text(title)
+          #endif
         }
       } else {
-        if option.isPrivate { SecureField(title, text: $draft) }
-        else { TextField(title, text: $draft) }
-        Button(tr("保存")) {
-          if option.type == "number" {
-            guard let n = Decimal(string: draft, locale: Locale(identifier: "en_US_POSIX")) else { model.error = "保存失败，请重试"; return }
-            save(option, .number(n))
-          } else { save(option, .text(draft)) }
+        if option.isPrivate {
+          SecureField(title, text: $draft, prompt: Text("")).privacySensitive()
+        } else {
+          TextField(title, text: $draft, prompt: Text(tr("未设置")))
+        }
+      }
+    }.formStyle(.grouped).parkListSpacing().parkScroll()
+    .toolbar {
+      if option.type != "select" {
+        ToolbarItem(placement: .confirmationAction) {
+          Button(tr("保存")) {
+            if option.type == "number" {
+              guard let n = Decimal(string: draft, locale: Locale(identifier: "en_US_POSIX")) else { model.error = "保存失败，请重试"; return }
+              save(option, .number(n))
+            } else { save(option, .text(draft)) }
+          }.disabled(model.busy).accessibilityIdentifier("site-option-save")
         }
       }
     }
@@ -398,7 +418,7 @@ private extension PluginOptionValue {
             Text(tr(message ?? "站点加载失败，请重试")).font(.callout)
             Button { retry += 1 } label: {
               Label(tr("重试"), systemImage: "arrow.clockwise")
-            }.parkSecondary()
+            }.parkSecondary().controlSize(.large)
           }.frame(maxWidth: .infinity).padding()
         } else if submitting {
           Text(tr("正在核对登录状态…"))

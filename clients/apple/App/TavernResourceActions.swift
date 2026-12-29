@@ -40,7 +40,7 @@ private struct TavernExport: FileDocument {
             Spacer()
             Text(resource.format().uppercased()).font(.caption.bold()).foregroundStyle(.secondary)
           }
-          ParkFlowLayout {
+          ParkAdaptiveActions {
             Button {
               perform(failure: "保存失败，请重试") {
                 try await session.saveTavernResource(resource)
@@ -48,6 +48,7 @@ private struct TavernExport: FileDocument {
               }
             } label: {
               Label(tr(saved ? "已保存" : "保存到本地"), systemImage: saved ? "checkmark.circle.fill" : "square.and.arrow.down")
+                .frame(maxWidth: .infinity)
             }.parkPrimary().tint(NextTheme.accent).disabled(saved || action != nil)
             Button {
               perform(failure: "导出失败，请重试") {
@@ -55,8 +56,8 @@ private struct TavernExport: FileDocument {
                 exporting = true
               }
             } label: {
-              ErokoCommand(title: tr("导出原文件"), icon: "square.and.arrow.up")
-            }.buttonStyle(.plain).disabled(action != nil)
+              Label(tr("导出原文件"), systemImage: "square.and.arrow.up").frame(maxWidth: .infinity)
+            }.parkSecondary().controlSize(.large).disabled(action != nil)
           }
           if action != nil { ProgressView().frame(maxWidth: .infinity) }
           if let status { Text(tr(status)).font(.subheadline).foregroundStyle(.secondary) }

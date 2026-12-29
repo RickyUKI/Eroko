@@ -206,6 +206,25 @@ enum ErokoWorkers {
     }
 }
 
+extension View {
+    @ViewBuilder func parkCompactSheet() -> some View {
+        #if os(iOS)
+        modifier(CompactSheetHeight())
+        #else
+        self
+        #endif
+    }
+}
+
+#if os(iOS)
+private struct CompactSheetHeight: ViewModifier {
+    @Environment(\.dynamicTypeSize) private var size
+    func body(content: Content) -> some View {
+        content.presentationDetents(size >= .xxLarge ? [.large] : [.medium, .large])
+    }
+}
+#endif
+
 /// A sheet owns its own navigation context. Native toolbars keep drag-to-dismiss,
 /// keyboard avoidance, glass controls and macOS keyboard shortcuts intact.
 @MainActor struct ErokoSheet<Content: View, Actions: View>: View {

@@ -346,15 +346,12 @@ struct ParkSearchSubmit: View {
     let action: () -> Void
 
     var body: some View {
-        #if os(iOS) && compiler(>=6.2)
-        if #available(iOS 26, *) {
-            Button(action: action) {
-                Image(systemName: "arrow.forward").font(.system(size: 18, weight: .semibold))
-            }.buttonStyle(.glassProminent).buttonBorderShape(.circle).controlSize(.large)
-                .accessibilityLabel(Text(title))
-        } else {
-            Button(title, action: action).parkPrimary()
-        }
+        #if os(iOS)
+        Button(action: action) {
+            ParkControlIcon(symbol: "arrow.forward").foregroundStyle(.white)
+        }.buttonStyle(.plain).contentShape(Circle())
+            .parkGlass(in: Circle(), interactive: true, tint: NextTheme.accent)
+            .accessibilityLabel(Text(title))
         #else
         Button(title, action: action).parkPrimary()
         #endif
@@ -376,11 +373,12 @@ struct ParkSearchField: View {
             if !text.isEmpty {
                 Button { text = "" } label: {
                     Image(systemName: "xmark.circle.fill").font(.system(size: 18)).foregroundStyle(.secondary)
-                        .frame(minWidth: 40, minHeight: 44)
+                        .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
                 }.buttonStyle(.plain).accessibilityLabel(Text(clearTitle))
             }
         }
-        .font(.body).padding(.leading, 14).padding(.trailing, 8).frame(minHeight: 48).parkGlass()
+        .font(.body).padding(.leading, 14).padding(.trailing, 8)
+        .frame(minHeight: 44).parkGlass(in: Capsule())
     }
 }
 
@@ -461,10 +459,31 @@ extension View {
         parkInsetList().parkCanvas(tint)
     }
 
+    /// Native rows keep their own content padding. Custom controls already include
+    /// their touch target, so give them one inset and let multiline text grow.
+    @ViewBuilder func parkListRow(_ size: ParkListRowSize = .compact) -> some View {
+        #if os(iOS)
+        padding(.vertical, ParkGap.xs).frame(minHeight: size.rawValue)
+            .listRowInsets(EdgeInsets(top: 0, leading: ParkGap.page, bottom: 0, trailing: ParkGap.page))
+        #else
+        self
+        #endif
+    }
+
+    @ViewBuilder func parkListSpacing() -> some View {
+        #if os(iOS)
+        environment(\.defaultMinListRowHeight, ParkListRowSize.compact.rawValue)
+            .listSectionSpacing(ParkGap.l)
+            .contentMargins(.horizontal, ParkGap.page, for: .scrollContent)
+            .contentMargins(.top, ParkGap.s, for: .scrollContent)
+        #else
+        self
+        #endif
+    }
+
     @ViewBuilder func parkInsetList() -> some View {
         #if os(iOS)
-        listStyle(.insetGrouped).scrollContentBackground(.hidden)
-            .contentMargins(.horizontal, ParkGap.page, for: .scrollContent)
+        listStyle(.insetGrouped).scrollContentBackground(.hidden).parkListSpacing()
         #else
         self
         #endif
@@ -500,6 +519,24 @@ struct ParkTitleBar: View {
     }
 }
 
+/// Use inside Form or List so the setting name stays visible beside the current value.
+struct ParkCountPicker: View {
+    let title: String
+    let value: Int
+    let range: ClosedRange<Int>
+    let change: (Int) -> Void
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        Picker(selection: Binding(get: { value }, set: { if $0 != value { change($0) } })) {
+            ForEach(range, id: \.self) { Text(String($0)).tag($0) }
+        } label: {
+            Text(title).fixedSize(horizontal: false, vertical: true)
+        }
+        .pickerStyle(.menu).tint(NextTheme.tint(scheme))
+    }
+}
+
 struct ParkActionRow: View {
     let name: String
     let symbol: String
@@ -517,7 +554,7 @@ struct ParkActionRow: View {
                 Spacer(minLength: 4)
                 Image(systemName: "chevron.forward").font(.footnote.bold())
                     .foregroundStyle(.secondary).accessibilityHidden(true)
-            }.frame(minHeight: 48).contentShape(Rectangle())
+            }.padding(.vertical, 6).frame(minHeight: ParkListRowSize.regular.rawValue).contentShape(Rectangle())
         }.buttonStyle(.plain).accessibilityLabel(Text(name)).accessibilityValue(Text(detail ?? ""))
     }
 }

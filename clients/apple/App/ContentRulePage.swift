@@ -15,6 +15,7 @@ private struct AppleRuleConfirmation:Identifiable {
 }
 
 @MainActor struct AppleContentRulePage:View {
+    @Environment(\.dynamicTypeSize) private var typeSize
     let session:ProgressSession
     let tr:(String)->String
     let back:()->Void
@@ -72,24 +73,35 @@ private struct AppleRuleConfirmation:Identifiable {
     }
     @ViewBuilder private func rows(_ entries:[AppleRuleEntry],scope:AppleRuleScope)->some View {
         Button { editor = AppleRuleDraft(scope: scope, original: nil, aliases: []) } label: {
-            Label(tr("添加"), systemImage: "plus.circle.fill").frame(minHeight: 44)
+            Label(tr("添加"), systemImage: "plus.circle.fill")
         }
         ForEach(entries){entry in
-            HStack {
-                Button {
-                    editor=AppleRuleDraft(scope:scope,original:entry.id,aliases:entry.aliases)
-                } label: {
-                    VStack(alignment:.leading){
-                        Text(verbatim:entry.id)
-                        Text(tr("{count} 个多语言别名").replacingOccurrences(of:"{count}",with:String(entry.aliases.count))).font(.caption)
-                    }
-                }.buttonStyle(.borderless)
-                Spacer()
-                Button(tr("取消屏蔽")){
-                    confirm=AppleRuleConfirmation(title:"取消屏蔽",detail:entry.id,change:.remove(scope,term:entry.id))
-                }.buttonStyle(.borderless)
+            ruleRow(entry.id, detail: tr("{count} 个多语言别名").replacingOccurrences(of:"{count}",with:String(entry.aliases.count)), edit: {
+                editor=AppleRuleDraft(scope:scope,original:entry.id,aliases:entry.aliases)
+            }) {
+                confirm=AppleRuleConfirmation(title:"取消屏蔽",detail:entry.id,change:.remove(scope,term:entry.id))
             }
         }
+    }
+
+    private func ruleRow(_ title: String, detail: String, edit: (() -> Void)? = nil,
+                         unblock: @escaping () -> Void) -> some View {
+        let layout = typeSize >= .xxLarge
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+            : AnyLayout(HStackLayout(spacing: 12))
+        let summary = VStack(alignment: .leading, spacing: 4) {
+            Text(verbatim: title)
+            Text(verbatim: detail).font(.caption).foregroundStyle(.secondary)
+        }
+        .multilineTextAlignment(.leading)
+        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle())
+        return layout {
+            if let edit { Button(action: edit) { summary } }
+            else { summary }
+            Button(action: unblock) {
+                Text(tr("取消屏蔽")).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+            }
+        }.buttonStyle(.borderless).parkListRow()
     }
     private func flag(_ g:AppleRuleGroup,_ name:AppleRuleFlag,_ label:String,_ value:Bool)->some View {
         Toggle(tr(label),isOn:Binding(get:{value},set:{commit(.flag(g.id,name,$0))}))
@@ -98,12 +110,8 @@ private struct AppleRuleConfirmation:Identifiable {
         if !entries.isEmpty {
             Section(header:Text(tr(author ? "已屏蔽作者":"已屏蔽作品"))) {
                 ForEach(entries){entry in
-                    HStack {
-                        VStack(alignment:.leading){Text(verbatim:entry.label);Text(verbatim:entry.id).font(.caption)}
-                        Spacer()
-                        Button(tr("取消屏蔽")){
-                            confirm=AppleRuleConfirmation(title:"取消屏蔽",detail:entry.label+" · "+entry.id,change:.unblock(id:entry.id,author:author))
-                        }.buttonStyle(.borderless)
+                    ruleRow(entry.label, detail: entry.id) {
+                        confirm=AppleRuleConfirmation(title:"取消屏蔽",detail:entry.label+" · "+entry.id,change:.unblock(id:entry.id,author:author))
                     }
                 }
             }
@@ -152,13 +160,13 @@ private struct AppleRuleConfirmation:Identifiable {
         } content: {
             Form {
                 Section(tr("屏蔽词")) {
-                    TextField(tr("屏蔽词"), text: $term).autocorrectionDisabled()
+                    TextField(tr("屏蔽词"), text: $term, prompt: Text("")).autocorrectionDisabled()
                 }
                 Section(tr("多语言别名（每行一个）")) {
                     TextEditor(text: $translations).frame(minHeight: 160).autocorrectionDisabled()
                 }
                 if let failed { Label(tr(failed), systemImage: "exclamationmark.circle") }
-            }.formStyle(.grouped)
+            }.formStyle(.grouped).parkListSpacing().scrollDismissesKeyboard(.interactively)
         }.disabled(busy).interactiveDismissDisabled(busy)
     }
     private func submit(){

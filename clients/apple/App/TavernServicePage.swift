@@ -1,6 +1,20 @@
 import ParkCore
 import SwiftUI
 
+/// The field's purpose must stay visible after a saved value replaces its placeholder.
+struct TavernTextInput: View {
+    let title: String
+    @Binding var text: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text(title).font(.caption).foregroundStyle(.secondary).accessibilityHidden(true)
+            TextField("", text: $text, axis: .vertical)
+                .lineLimit(1...8).accessibilityLabel(title)
+        }.padding(.vertical, 4)
+    }
+}
+
 @MainActor struct TavernServicePage:View {
     let session:ProgressSession
     let library:SourceLibrary?
@@ -79,13 +93,15 @@ import SwiftUI
                         TextField(tr("模型名称"), text: $form.model).autocorrectionDisabled()
                         Button(action: models) {
                             ErokoCommand(title: tr("获取模型"), icon: "arrow.down.circle")
-                        }.disabled(form.endpoint.isEmpty || library == nil)
+                        }.parkListRow().disabled(form.endpoint.isEmpty || library == nil)
                         if !choices.isEmpty {
-                            Menu(tr("选择模型")) {
+                            Menu {
                                 ForEach(choices,id: \.self) { name in
                                     Button(name) { form.model = name; choices = [] }
                                 }
-                            }
+                            } label: {
+                                TavernPickerLabel(title: tr("选择模型"), icon: "cpu")
+                            }.buttonStyle(.plain).parkListRow()
                         }
                     } header: { Label(tr("模型名称"), systemImage: "cpu") }
                     Section(tr("系统 Prompt")) {
@@ -94,11 +110,11 @@ import SwiftUI
                         setting("最大输出 Token 数", value: $maxTokens)
                         setting("上下文 Token 数", value: $contextTokens)
                     }
-                }.formStyle(.grouped).disabled(saving || job != nil)
+                }.formStyle(.grouped).parkListSpacing().disabled(saving || job != nil)
                 Button { Task { await save() } } label: {
                     Label(tr("保存"), systemImage: "checkmark").frame(maxWidth: .infinity)
                 }.parkPrimary().tint(NextTheme.accent).disabled(saving || job != nil)
-                    .padding(.horizontal, ParkGap.page)
+                    .erokoColumn()
             } else if notice != nil {
                 Button(tr("重试")) { Task { await load() } }.parkSecondary().padding(.horizontal, ParkGap.page)
             } else { ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity) }
@@ -142,7 +158,8 @@ import SwiftUI
             ScrollView {
               VStack(alignment: .leading, spacing: 14) {
               if !endpoint.isEmpty {
-                Label(endpoint, systemImage: "network").lineLimit(2).font(.subheadline)
+                Label(endpoint, systemImage: "network").font(.subheadline)
+                    .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
                 Text(tr("酒馆需要自行配置兼容 OpenAI 的 AI 服务；对话内容会发送到所选服务。")).font(.caption)
                 DisclosureGroup(tr("内容")) { Text(verbatim: original).textSelection(.enabled) }.erokoPanel()
                 TextField(tr("描述你想创作的内容"), text: $direction, axis: .vertical).lineLimit(3...10).erokoPanel().disabled(task != nil)
@@ -199,7 +216,9 @@ import SwiftUI
                 DisclosureGroup(tr("内容")){Text(original).font(.caption).textSelection(.enabled)}
                 Picker(tr("内容"),selection:$structured){Text(tr("自然语言")).tag(false);Text(tr("结构化输入")).tag(true)}.pickerStyle(.segmented)
                 if structured{
-                    ForEach(names,id:\.self){n in TextField(tr(n), text: Binding(get: { fields[n] ?? "" }, set: { fields[n] = $0 }), axis: .vertical).lineLimit(1...8)}
+                    ForEach(names,id:\.self) { n in
+                        TavernTextInput(title: tr(n), text: Binding(get: { fields[n] ?? "" }, set: { fields[n] = $0 }))
+                    }
                 }else{TextField(tr("描述你想创作的内容"), text: $free, axis: .vertical).lineLimit(3...12)}
                 if kind=="lorebook"{
                     Button(tr("生成世界书大纲")){
@@ -214,10 +233,18 @@ import SwiftUI
                     }.disabled(brief.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty || endpoint.isEmpty)
                     if outline != nil{
                         TextEditor(text:Binding(get:{outline ?? ""},set:{outline=$0})).frame(minHeight:90)
-                        HStack{Button(tr("应用")){
-                            guard let selected=outline else{return};free=selected;structured=false;outline=nil
-                        }.disabled((outline ?? "").trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
-                            Button(tr("取消")){outline=nil}}
+                        ParkAdaptiveActions {
+                            Button {
+                                guard let selected=outline else{return};free=selected;structured=false;outline=nil
+                            } label: {
+                                ErokoCommand(title: tr("应用"), icon: "checkmark")
+                                    .frame(maxWidth: .infinity).contentShape(Rectangle())
+                            }.disabled((outline ?? "").trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
+                            Button { outline=nil } label: {
+                                ErokoCommand(title: tr("取消"), icon: "xmark")
+                                    .frame(maxWidth: .infinity).contentShape(Rectangle())
+                            }
+                        }.buttonStyle(.plain).parkListRow()
                     }
                 }
                 Button(tr("生成草稿")){
@@ -239,7 +266,7 @@ import SwiftUI
                     Button(tr("应用")){if accept(proposal,omitted){dismiss()}else{error="保存失败，请重试"}}
                         .disabled(rows.allSatisfy{omitted.contains($0.id)})
                 }
-            }.formStyle(.grouped).disabled(job != nil)
+            }.formStyle(.grouped).parkListSpacing().disabled(job != nil)
             if job != nil{HStack{ProgressView();Button(tr("取消")){job?.cancel()}}}
             if let error{Text(tr(error)).foregroundColor(.red)}
         }.nextCanvas().task{

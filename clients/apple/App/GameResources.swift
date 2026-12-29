@@ -136,7 +136,7 @@ import UIKit
                     else { Image(systemName: current == choice && resolved != nil ? "chevron.down" : "chevron.forward")
                       .font(.footnote.bold()).foregroundStyle(.secondary) }
                   }.frame(minHeight: 44).contentShape(Rectangle())
-                }.buttonStyle(.plain).disabled(resource.expired || busy)
+                }.buttonStyle(.plain).parkListRow().disabled(resource.expired || busy)
                 if current == Choice(resource:resource.id,channel:channel), let resolved {
                   fields(resolved, resource:resource, channel:channel.id)
                 }
@@ -220,7 +220,7 @@ import UIKit
     }
     Button { resolved=nil;current=nil;copied=nil;openFailed=false } label: {
       Label(tr("完成"), systemImage: "checkmark.circle").frame(maxWidth: .infinity)
-    }.parkSecondary()
+    }.parkSecondary().controlSize(.large)
   }
   private func combinedFields(_ fields: ResolvedGameResource.Fields, title: String) -> String {
     var lines = [title]
@@ -362,6 +362,17 @@ import UIKit
   }
 }
 
+/// File actions also appear as inline controls in download and backup rows.
+/// Only standalone action stacks should expand the button across the panel.
+struct FilePanelButtonStyle: ButtonStyle {
+  func makeBody(configuration: Configuration) -> some View {
+    configuration.label.font(.subheadline.weight(.semibold))
+      .padding(.horizontal, 16).padding(.vertical, 3)
+      .frame(maxWidth: .infinity, minHeight: 50)
+      .parkFilterPill(active: configuration.isPressed)
+  }
+}
+
 #if os(macOS)
 @MainActor struct FileShareButton: NSViewRepresentable {
   let url: URL
@@ -388,8 +399,9 @@ import UIKit
   let label: String
   @State private var sharing = false
   var body: some View {
-    Button { sharing = true } label: { Label(label, systemImage: "square.and.arrow.up") }
-      .sheet(isPresented: $sharing) { FileActivityView(url: url) { sharing = false } }
+    Button { sharing = true } label: {
+      Label(label, systemImage: "square.and.arrow.up").frame(minHeight: 44).contentShape(Rectangle())
+    }.sheet(isPresented: $sharing) { FileActivityView(url: url) { sharing = false } }
   }
 }
 private struct FileActivityView: UIViewControllerRepresentable {
@@ -413,7 +425,10 @@ private struct FileActivityView: UIViewControllerRepresentable {
   @State private var failed = false
   @State private var exporting = false
   var body: some View {
-    Button { export(url) } label: { Label(label, systemImage: "folder") }.disabled(busy)
+    Button { export(url) } label: {
+      Label(label, systemImage: "folder").fixedSize(horizontal: false, vertical: true)
+        .frame(minHeight: 44).contentShape(Rectangle())
+    }.disabled(busy)
       #if os(iOS)
       .sheet(isPresented: $exporting) { GameExportPicker(url: url) }
       #endif

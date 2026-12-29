@@ -406,7 +406,7 @@ private enum NovelNotePanel: String, Identifiable {
             Menu { displayMenu(document) } label: { Label(tr("阅读设置"), systemImage: "slider.horizontal.3") }
             Button { controls = false } label: { Label(tr("全屏查看"), systemImage: "eye.slash") }
           } label: { TransportIcon(symbol: "ellipsis") }
-            .parkRoundButton().accessibilityLabel(Text(tr("阅读设置"))).disabled(pending != nil)
+            .parkRoundButton().accessibilityLabel(Text(tr("更多"))).disabled(pending != nil)
         }
       }
     } else {
@@ -425,19 +425,18 @@ private enum NovelNotePanel: String, Identifiable {
   }
 
   @ViewBuilder private func navigationMenu(_ document:NovelDocument) -> some View {
-    if changeChapter != nil {
-      Button(tr("章节目录")) { chapterFilter = ""; descending = false; showingDirectory = true }
-      if let current = chapterIndex {
-        Button(tr("上一章")) { goToChapter(work.chapters[current - 1].id) }.disabled(current == 0)
-        Button(tr("下一章")) { goToChapter(work.chapters[current + 1].id) }.disabled(current + 1 >= work.chapters.count)
-      }
+    if changeChapter != nil, let current = chapterIndex {
+      Button(tr("上一章")) { goToChapter(work.chapters[current - 1].id) }.disabled(current == 0)
+      Button(tr("下一章")) { goToChapter(work.chapters[current + 1].id) }.disabled(current + 1 >= work.chapters.count)
     }
     Button { query = ""; searchingChapter = true } label: {
       Label(tr("本章搜索"), systemImage: "magnifyingglass")
     }
-    Button { showProgress(document) } label: {
-      Label(tr("阅读进度"), systemImage: "slider.horizontal.3")
-    }.accessibilityIdentifier("novel-seek-menu")
+    if style?.novelShowStatus == false {
+      Button { showProgress(document) } label: {
+        Label(tr("阅读进度"), systemImage: "slider.horizontal.3")
+      }.accessibilityIdentifier("novel-seek-menu")
+    }
     Menu(tr("阅读模式")){
       Button(tr("上下滚动")){updateStyle(.readingMode("scroll"))}
       Button(tr("左右翻页")){updateStyle(.readingMode("paged"))}
@@ -731,7 +730,7 @@ private enum NovelNotePanel: String, Identifiable {
                 .multilineTextAlignment(.leading).frame(maxWidth: .infinity, alignment: .leading)
               if current { Image(systemName: "checkmark.circle.fill").foregroundStyle(NextTheme.tint(colors)) }
             }.frame(minHeight: 44).contentShape(Rectangle())
-          }.buttonStyle(.plain).accessibilityAddTraits(current ? .isSelected : []).id(chapter.id)
+          }.buttonStyle(.plain).parkListRow().accessibilityAddTraits(current ? .isSelected : []).id(chapter.id)
         }.parkInsetList().onAppear { proxy.scrollTo(key.chapterId, anchor: .center) }
       }
     }.nextCanvas()
@@ -756,7 +755,7 @@ private enum NovelNotePanel: String, Identifiable {
             Text(hit.excerpt).lineSpacing(4).multilineTextAlignment(.leading).frame(maxWidth: .infinity, alignment: .leading)
             Image(systemName: "arrow.turn.down.right").foregroundStyle(NextTheme.tint(colors))
           }.frame(minHeight: 48).contentShape(Rectangle())
-        }.buttonStyle(.plain)
+        }.buttonStyle(.plain).parkListRow(.regular)
       }.parkInsetList()
     }.nextCanvas()
     #if os(macOS)
@@ -968,13 +967,17 @@ private enum NovelNotePanel: String, Identifiable {
           ParkGlyph(name: panel == .bookmark ? "bookmark.fill" : "highlighter", tint: NextTheme.tint(colors))
         }
         Text(tr(editing != nil ? "编辑标注" : panel == .list ? "书签与标注" : panel == .selection ? "添加标注" : "添加书签"))
-          .font(.headline)
+          .font(.headline).accessibilityAddTraits(.isHeader)
         Spacer()
-      }
-      if let message { Text(tr(message)).foregroundStyle(.secondary) }
+      }.parkHeader()
+      if let message { Text(tr(message)).foregroundStyle(.secondary).padding(.horizontal, ParkGap.page) }
       if panel == .list && editing == nil {
-        if rows.isEmpty && message == nil { ParkEmptyState(icon: "bookmark", title: tr("暂无书签与标注")) }
-        List(rows, id: \.id) { row in
+        List {
+          if rows.isEmpty && message == nil {
+            ParkEmptyState(icon: "bookmark", title: tr("暂无书签与标注"))
+              .listRowBackground(Color.clear).listRowInsets(EdgeInsets())
+          }
+          ForEach(rows, id: \.id) { row in
           VStack(alignment: .leading, spacing: 6) {
             Button {
               guard work.chapters.contains(where: { $0.id == row.chapterId }) || row.chapterId == key.chapterId else {
@@ -987,7 +990,7 @@ private enum NovelNotePanel: String, Identifiable {
                   .font(.caption.bold()).foregroundStyle(NextTheme.tint(colors))
                 Text(row.quote).font(.body).lineLimit(3).multilineTextAlignment(.leading)
                 if !row.note.isEmpty { Text(row.note).font(.subheadline).foregroundStyle(.secondary) }
-              }
+              }.frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle())
             }
             .accessibilityLabel(row.note.isEmpty ? (row.quote.isEmpty ? row.chapterId : row.quote) : row.note)
             .accessibilityValue(work.chapters.first(where: { $0.id == row.chapterId })?.title ?? row.chapterId)
@@ -1001,28 +1004,37 @@ private enum NovelNotePanel: String, Identifiable {
               }.accessibilityLabel(Text(tr("删除")))
             }
           }.buttonStyle(.borderless).padding(.vertical, 6)
+          }
         }.parkInsetList()
-        if message != nil { Button(tr("重试")) { Task { await refresh() } }.parkSecondary() }
+        if message != nil {
+          Button(tr("重试")) { Task { await refresh() } }.parkSecondary().controlSize(.large).erokoColumn()
+        }
       } else {
-        if panel == .selection {
-          NoteTextSelection(text: page, range: $selection).frame(minHeight: 100)
-        } else if let editing {
-          Text(editing.quote).lineLimit(3)
-        } else if let range = sourceRange {
-          Text((original as NSString).substring(with: (original as NSString).rangeOfComposedCharacterSequences(for: range))).lineLimit(3)
-        }
-        TextField(tr("备注"), text: $draft).textFieldStyle(.roundedBorder)
-        HStack {
-          Button(tr("取消")) {
-            if editing != nil { editing = nil; draft = ""; message = nil; Task { await refresh() } }
-            else { close() }
-          }.parkSecondary().controlSize(.large).keyboardShortcut(.cancelAction)
-          Button { Task { await save() } } label: {
-            Label(tr("保存"), systemImage: "checkmark").frame(maxWidth: .infinity)
-          }.parkPrimary().disabled(editing == nil && sourceRange == nil)
-        }
+        ScrollView {
+          VStack(alignment: .leading, spacing: 12) {
+            if panel == .selection {
+              NoteTextSelection(text: page, range: $selection).frame(minHeight: 240)
+            } else if let editing {
+              Text(verbatim: editing.quote).fixedSize(horizontal: false, vertical: true)
+            } else if let range = sourceRange {
+              let excerpt = (original as NSString).rangeOfComposedCharacterSequences(for: range)
+              Text(verbatim: (original as NSString).substring(with: excerpt)).fixedSize(horizontal: false, vertical: true)
+            }
+            TextField(tr("备注"), text: $draft, axis: .vertical).lineLimit(2...8).textFieldStyle(.roundedBorder)
+            ParkAdaptiveActions {
+              Button {
+                if editing != nil { editing = nil; draft = ""; message = nil; Task { await refresh() } }
+                else { close() }
+              } label: { Text(tr("取消")).frame(maxWidth: .infinity) }
+                .parkSecondary().controlSize(.large).keyboardShortcut(.cancelAction)
+              Button { Task { await save() } } label: {
+                Label(tr("保存"), systemImage: "checkmark").frame(maxWidth: .infinity)
+              }.parkPrimary().disabled(editing == nil && sourceRange == nil)
+            }
+          }.erokoColumn()
+        }.scrollDismissesKeyboard(.interactively)
       }
-    }.padding().frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).nextCanvas().disabled(busy)
+    }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).nextCanvas().disabled(busy)
     .task { if panel == .list { await refresh() } }
     .alert(tr("删除"), isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }), presenting: removing) { note in
       Button(tr("删除"), role: .destructive) { Task { await remove(note) } }

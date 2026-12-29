@@ -85,25 +85,34 @@ private struct DetailCommand: View {
   }
 }
 
+private struct DetailDisclosure: View {
+  let title: String
+  let symbol: String
+  @Binding var expanded: Bool
+  @Environment(\.colorScheme) private var scheme
+
+  var body: some View {
+    Button { expanded.toggle() } label: {
+      HStack(spacing: 12) {
+        Image(systemName: symbol).foregroundStyle(NextTheme.tint(scheme)).frame(width: 24)
+        Text(title).font(.headline).multilineTextAlignment(.leading)
+        Spacer(minLength: 0)
+        Image(systemName: expanded ? "chevron.up" : "chevron.down").font(.footnote.bold()).foregroundStyle(.secondary)
+      }.frame(minHeight: 44).contentShape(Rectangle())
+    }.buttonStyle(.plain).accessibilityAddTraits(expanded ? .isSelected : [])
+  }
+}
+
 private struct DetailSection<Content: View>: View {
   let title: String
-  @Environment(\.colorScheme) private var scheme
   @Binding var expanded: Bool
   var symbol: String = "tag.fill"
   @ViewBuilder let content: () -> Content
   var body: some View {
     VStack(alignment: .leading, spacing: 8) {
-      Button { expanded.toggle() } label: {
-        HStack(spacing: 12) {
-          Image(systemName: symbol).foregroundStyle(NextTheme.tint(scheme)).frame(width: 24)
-          Text(title).font(.headline)
-          Spacer()
-          Image(systemName: expanded ? "chevron.up" : "chevron.down").font(.footnote.bold()).foregroundStyle(.secondary)
-        }.frame(minHeight: 48).contentShape(Rectangle())
-      }.buttonStyle(.plain).accessibilityAddTraits(expanded ? .isSelected : [])
+      DetailDisclosure(title: title, symbol: symbol, expanded: $expanded)
       if expanded { Divider(); content() }
-    }.padding(.horizontal, 14).padding(.vertical, 9)
-     .background(NextTheme.paper(scheme), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+    }.padding(.horizontal, 8).erokoPanel(6)
   }
 }
 
@@ -122,24 +131,19 @@ private struct FavoriteFolderSelection: View {
   @State private var selected = Set<Int64>()
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 12) {
-      Label(tr("收藏到"), systemImage: "heart.fill").font(.headline)
-      List(folders) { folder in
-        Toggle(isOn: Binding(get: { selected.contains(folder.id) }, set: { enabled in
-          if enabled { selected.insert(folder.id) } else { selected.remove(folder.id) }
-        })) { Label(folder.name, systemImage: "folder").frame(minHeight: 44) }
+    ErokoSheet(title: tr("收藏到"), closeTitle: tr("取消"), close: { if !saving { cancel() } }) {
+      if saving { ProgressView() }
+      else { Button(tr("确定")) { save(selected.sorted()) } }
+    } content: {
+      List {
+        if failed { Text(tr("保存失败，请重试")).foregroundStyle(.secondary) }
+        ForEach(folders) { folder in
+          Toggle(isOn: Binding(get: { selected.contains(folder.id) }, set: { enabled in
+            if enabled { selected.insert(folder.id) } else { selected.remove(folder.id) }
+          })) { Label(folder.name, systemImage: "folder") }
+        }
       }.parkInsetList()
-      #if os(macOS)
-      .frame(minHeight: 96, idealHeight: CGFloat(min(max(folders.count, 1), 8) * 32 + 16))
-      #endif
-      if failed { Text(tr("保存失败，请重试")) }
-      HStack {
-        Button(action: cancel) { Label(tr("取消"), systemImage: "xmark") }.parkSecondary().controlSize(.large)
-        Button { save(selected.sorted()) } label: {
-          Label(tr("确定"), systemImage: "checkmark").frame(maxWidth: .infinity)
-        }.parkPrimary()
-      }
-    }.padding(ParkGap.page).parkCanvas(ParkTone.rose).disabled(saving).interactiveDismissDisabled(saving)
+    }.parkCompactSheet().disabled(saving).interactiveDismissDisabled(saving)
   }
 }
 
@@ -1140,13 +1144,14 @@ private enum DetailDestination: Hashable, Identifiable {
         AuthorVideoDestination(session: session, library: library, site: source, url: url,
           author: authorLabel ?? url.lastPathComponent, locale: locale, incognito: incognito, tr: tr, close: close)
       default:
-        VStack {
-          ParkBack(tr("返回"), action: close)
-          if let problem {
-            Text(tr(problem))
-            Button(tr("重试")) { attempt += 1 }
-          } else { ProgressView() }
-        }
+        VStack(spacing: 0) {
+          ParkTitleBar(backTitle: tr("返回"), title: tr("详情"), back: close)
+          ScrollView {
+            if let problem {
+              ParkEmptyState(icon: "link", title: tr(problem), actionTitle: tr("重试"), action: { attempt += 1 })
+            } else { ProgressView().frame(maxWidth: .infinity, minHeight: 120) }
+          }
+        }.nextCanvas()
       }
     }.task(id: attempt) {
       guard target == nil else { return }
@@ -1213,17 +1218,23 @@ private struct AuthorPlayRequest: Identifiable {
 
   var body: some View {
     ParkPush(isPresented: play != nil, back: closePlayback) {
-      VStack(alignment: .leading) {
+      VStack(spacing: 0) {
         ParkTitleBar(backTitle: tr("返回"), title: tr("播放列表"), back: back)
-        if problem { Button(tr("重试")) { attempt += 1 } }
-        if let lists {
-          if lists.isEmpty { ParkEmptyState(icon: "play.square.stack", title: tr("没有播放列表")) }
-          List(Array(lists.enumerated()), id: \.offset) { _, row in
-            Button { open(row) } label: { AuthorCurrentItem(session: session, list: row) }
-              .disabled(opening != nil)
+        List {
+          if problem { Button(tr("重试")) { attempt += 1 } }
+          if let lists {
+            if lists.isEmpty && !problem { ParkEmptyState(icon: "play.square.stack", title: tr("没有播放列表")) }
+            ForEach(Array(lists.enumerated()), id: \.offset) { _, row in
+              Button { open(row) } label: {
+                AuthorCurrentItem(session: session, list: row).multilineTextAlignment(.leading)
+                  .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+              }.buttonStyle(.plain).parkListRow(.regular).disabled(opening != nil)
+            }
+          } else if !problem {
+            ProgressView().frame(maxWidth: .infinity)
           }
-        } else if !problem { ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity) }
-      }
+        }.parkInsetList()
+      }.nextCanvas()
     } destination: {
       if let play {
         AuthorVideoPlayback(session: session, library: library, request: play, incognito: incognito,
@@ -1491,31 +1502,28 @@ private struct AuthorPlayRequest: Identifiable {
   var body: some View {
     VStack(alignment: .leading, spacing: 8) {
       if parent == nil {
-        Button { open.toggle() } label: {
-          HStack(spacing: 12) {
-            ParkGlyph(name: kind == .comments ? "bubble.left.and.bubble.right.fill" : "square.grid.2x2.fill", tint: ParkTone.ocean)
-            Text(tr(kind == .comments ? "评论" : "相关作品")).font(.headline)
-            Spacer()
-            Image(systemName: open ? "chevron.up" : "chevron.down").font(.footnote.bold()).foregroundStyle(.secondary)
-          }.frame(minHeight: 48).padding(.horizontal, 14).padding(.vertical, 9)
-           .contentShape(Rectangle()).parkGlass(radius: 20, interactive: true)
-        }.buttonStyle(.plain)
+        DetailDisclosure(title: tr(kind == .comments ? "评论" : "相关作品"),
+                         symbol: kind == .comments ? "bubble.left.and.bubble.right.fill" : "square.grid.2x2.fill",
+                         expanded: $open)
+          .padding(.horizontal, 8).erokoPanel(6)
       }
       if open || parent != nil {
         VStack(alignment: .leading, spacing: 8) {
           if parent == nil && !orders.isEmpty {
-            Picker(tr("排序"), selection: Binding(get: {
-              sort == "default" ? orders[0].value : sort
-            }, set: { value in
-              sort = value
-              entries.removeAll()
-              nextPage = 1
-              cursor = nil
-              refreshing = false
-              delivered = nil
-              attempt += 1
-            })) {
-              ForEach(orders) { order in Text(tr(order.label)).tag(order.value) }
+            LabeledContent(tr("排序")) {
+              Picker(tr("排序"), selection: Binding(get: {
+                sort == "default" ? orders[0].value : sort
+              }, set: { value in
+                sort = value
+                entries.removeAll()
+                nextPage = 1
+                cursor = nil
+                refreshing = false
+                delivered = nil
+                attempt += 1
+              })) {
+                ForEach(orders) { order in Text(tr(order.label)).tag(order.value) }
+              }.pickerStyle(.menu).labelsHidden()
             }
           }
           LazyVStack(alignment: .leading, spacing: 12) {

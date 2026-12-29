@@ -106,7 +106,7 @@ enum LibraryDestination {
 
     private func openNotification() {
         guard phase == .active, !obscured, let sceneIdentifier, notices.take(scene: sceneIdentifier) else { return }
-        group = 1
+        group = 0
         destination = .subscriptions
     }
     #endif
@@ -239,7 +239,10 @@ enum LibraryDestination {
     @ViewBuilder private func history(_ scope: HistoryShelf.Scope) -> some View {
         if let session = model.session {
             HistoryShelf(session: session, locale: access.locale, incognito: access.privacy?.incognito == true,
-                         tr: access.tr, scope: scope) { work, chapter in
+                         tr: access.tr, scope: scope, discover: {
+                             presentedHistory = nil
+                             choose(0)
+                         }) { work, chapter in
                 historyNovelAnchor = nil
                 historyReader = work.source == "tavern-session" ? .tavernHistory(work.workId) :
                     .chapter(ChapterKey(source: work.source, workId: work.workId, chapterId: chapter))
@@ -302,23 +305,15 @@ enum LibraryDestination {
                 Text(access.tr(labels[tab])).font(.system(.largeTitle, design: .rounded).bold())
                     .accessibilityAddTraits(.isHeader).lineLimit(2).minimumScaleFactor(0.72)
                 Spacer(minLength: 4)
-                if tab == 3 {
-                    // Keep the settings control independent of glass transitions on other tabs.
-                    Button { destination = .settings } label: {
-                        ParkControlIcon(symbol: "gearshape")
-                    }.parkRoundButton()
-                        .transaction { $0.animation = nil; $0.disablesAnimations = true }
-                        .accessibilityLabel(access.tr("应用设置"))
-                        .accessibilityIdentifier("dashboard-settings")
-                } else {
+                if tab == 0 {
                     Button { destination = .search } label: { ParkControlIcon(symbol: "magnifyingglass") }
                         .parkRoundButton().accessibilityLabel(access.tr("搜索"))
                         .accessibilityIdentifier("root-search-\(tab)")
                 }
-            }.padding(.horizontal, ParkGap.page).padding(.vertical, 10)
+            }.frame(minHeight: 44).padding(.horizontal, ParkGap.page).padding(.vertical, 10)
             if model.failed && model.snapshot != nil {
                 Button { retry += 1 } label: { Label(access.tr("加载失败") + " · " + access.tr("重试"), systemImage: "arrow.clockwise") }
-                    .parkSecondary().padding(.bottom, 8)
+                    .parkSecondary().controlSize(.large).padding(.bottom, 8)
             }
             section(tab).frame(maxWidth: .infinity, maxHeight: .infinity)
         }.nextCanvas()
@@ -327,14 +322,14 @@ enum LibraryDestination {
     @ViewBuilder private func section(_ tab: Int) -> some View {
         if tab == 3 {
             LibraryDashboard(access: access, index: model.snapshot?.index,
-                history: { presentedHistory = .all }, choose: choose, push: { destination = $0 })
+                history: { presentedHistory = .all }, push: { destination = $0 })
         } else if let snapshot = model.snapshot, let session = model.session {
             switch tab {
             case 1:
                 NextFavorites(options: shelf, works: snapshot.works, index: snapshot.index, session: session,
                     incognito: access.privacy?.incognito == true, locale: access.locale, tr: access.tr,
                     manageCategories: { destination = .categories }, openUpdates: { destination = .updates(shelf.category) },
-                    openPlaylists: { destination = .authorPlaylists }, openSubscriptions: { destination = .subscriptions },
+                    openPlaylists: { destination = .authorPlaylists },
                     details: showDetails, open: open)
             case 2:
                 NextDownloads(selection: downloadSelection, works: snapshot.works, index: snapshot.index, session: session,
@@ -487,31 +482,22 @@ enum LibraryDestination {
 private struct DiscoveryShortcuts: View {
     let tr: (String) -> String
     let push: (LibraryDestination) -> Void
-    @Environment(\.sizeCategory) private var size
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
-        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6, alignment: .top),
-                                 count: size >= .extraExtraLarge ? 2 : 4), spacing: 16) {
+        CollectionCommands {
             shortcut("全部站点", "square.grid.2x2.fill", NextTheme.tint(scheme), .sites)
             shortcut("排行榜", "chart.bar.fill", ParkTone.tangerine, .rankings)
             shortcut("图片反搜", "viewfinder", ParkTone.iris, .reverseImage)
                 .accessibilityIdentifier("reverse-image")
             shortcut("订阅", "bell.fill", ParkTone.rose, .subscriptions)
-        }.padding(.horizontal, 6).padding(.vertical, 16)
-            .background(NextTheme.paper(scheme), in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+        }
     }
 
     private func shortcut(_ name: String, _ icon: String, _ tint: Color, _ route: LibraryDestination) -> some View {
         Button { push(route) } label: {
-            VStack(spacing: 8) {
-                Image(systemName: icon).symbolRenderingMode(.hierarchical)
-                    .font(.system(size: 21, weight: .semibold)).foregroundStyle(tint)
-                    .frame(width: 44, height: 44).background(tint.opacity(0.12), in: Circle())
-                Text(tr(name)).font(.subheadline.weight(.semibold)).multilineTextAlignment(.center)
-                    .fixedSize(horizontal: false, vertical: true)
-            }.frame(maxWidth: .infinity, minHeight: 66).contentShape(Rectangle())
-        }.buttonStyle(.plain)
+            CollectionCommand(title: tr(name), icon: icon, tint: tint)
+        }
     }
 }
 
@@ -519,7 +505,6 @@ private struct DiscoveryShortcuts: View {
     @ObservedObject var access: LibraryAccess
     let index: NextLibraryIndex?
     let history: () -> Void
-    let choose: (Int) -> Void
     let push: (LibraryDestination) -> Void
     @Environment(\.colorScheme) private var scheme
     @Environment(\.sizeCategory) private var category
@@ -530,10 +515,7 @@ private struct DiscoveryShortcuts: View {
                 VStack(alignment: .leading, spacing: 22) {
                     HStack(spacing: 12) {
                         LibraryMark(size: 48)
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("Eroko").font(.title2.bold())
-                            Text(access.tr("书库")).font(.footnote.weight(.medium)).opacity(0.75)
-                        }
+                        Text("Eroko").font(.title2.bold())
                         Spacer()
                         if access.privacy?.incognito == true { Image(systemName: "eye.slash.fill").font(.title2) }
                     }
@@ -541,50 +523,55 @@ private struct DiscoveryShortcuts: View {
                         Divider().overlay(Color.white.opacity(0.24))
                         LazyVGrid(columns: Array(repeating: GridItem(.flexible(), alignment: .topLeading),
                                                 count: category.isAccessibilityCategory ? 1 : 3), spacing: 12) {
-                            metric("收藏", count: index.favorites.count) { choose(1) }
-                            metric("下载", count: index.downloads.count) { choose(2) }
-                            metric("浏览历史", count: index.history.count, action: history)
-                                .accessibilityIdentifier("dashboard-history")
+                            metric("收藏", count: index.favorites.count)
+                            metric("下载", count: index.downloads.count)
+                            Button(action: history) {
+                                metric("浏览历史", count: index.history.count, showsChevron: true)
+                            }.buttonStyle(.plain).accessibilityIdentifier("dashboard-history")
                         }
                     }
                 }.padding(20).foregroundStyle(.white)
                     .background(LinearGradient(colors: [NextTheme.ink, Color(parkRGB: 0x493DA1)],
                                                startPoint: .topLeading, endPoint: .bottomTrailing),
                                 in: RoundedRectangle(cornerRadius: 26, style: .continuous))
-                VStack(spacing: 4) {
+                VStack(spacing: 0) {
                     Toggle(isOn: Binding(get: { access.privacy?.incognito == true }, set: { value in
                         Task { await access.setIncognito(value) }
                     })) {
                         HStack(spacing: 12) {
                             ParkGlyph(name: "eye.slash.fill", tint: NextTheme.accent)
                             Text(access.tr("无痕模式")).font(.body.weight(.medium))
-                        }.frame(minHeight: 48)
+                        }.padding(.vertical, 6).frame(minHeight: ParkListRowSize.regular.rawValue)
                     }.toggleStyle(.switch).disabled(access.busy)
                     if access.failed { Text(access.tr("保存失败，请重试")).foregroundStyle(.red) }
                     Divider().padding(.leading, 46)
                     ParkActionRow(name: access.tr("应用设置"), symbol: "gearshape.fill", tint: ParkTone.slate,
                                   detail: access.appUpdates.available.map { access.tr("发现软件新版本") + " · " + $0.version }) {
                         push(.settings)
-                    }
+                    }.accessibilityIdentifier("dashboard-settings")
                 }.dashboardCard(scheme)
-                VStack(spacing: 4) {
+                VStack(spacing: 0) {
                     row("站点管理", "globe", ParkTone.ocean, .manageSites)
                     Divider().padding(.leading, 46)
                     row("角色卡与世界书", "person.text.rectangle.fill", ParkTone.iris, .localTavern)
-                    Divider().padding(.leading, 46)
-                    row("录制分卷", "record.circle", ParkTone.rose, .recordings)
                 }.dashboardCard(scheme).disabled(index == nil)
             }.padding(.horizontal, ParkGap.page).padding(.bottom, 24).frame(maxWidth: 760).frame(maxWidth: .infinity)
         }.parkScroll()
     }
 
-    private func metric(_ name: String, count: Int, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(String(count)).font(.system(.title, design: .rounded).bold()).monospacedDigit()
-                Text(access.tr(name)).font(.subheadline).opacity(0.85).multilineTextAlignment(.leading)
-            }.frame(maxWidth: .infinity, minHeight: 48, alignment: .leading).contentShape(Rectangle())
-        }.buttonStyle(.plain).accessibilityLabel(access.tr(name)).accessibilityValue(String(count))
+    private func metric(_ name: String, count: Int, showsChevron: Bool = false) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(String(count)).font(.system(.title, design: .rounded).bold()).monospacedDigit()
+                .lineLimit(1).minimumScaleFactor(0.7)
+            HStack(spacing: 4) {
+                Text(access.tr(name)).font(.subheadline).multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                if showsChevron {
+                    Image(systemName: "chevron.forward").font(.caption.bold()).accessibilityHidden(true)
+                }
+            }.opacity(0.85)
+        }.frame(maxWidth: .infinity, minHeight: 48, alignment: .leading).contentShape(Rectangle())
+            .accessibilityElement(children: .ignore).accessibilityLabel(access.tr(name)).accessibilityValue(String(count))
     }
 
     private func row(_ name: String, _ icon: String, _ tint: Color, _ route: LibraryDestination) -> some View {
@@ -594,7 +581,7 @@ private struct DiscoveryShortcuts: View {
 
 private extension View {
     func dashboardCard(_ scheme: ColorScheme) -> some View {
-        padding(.horizontal, 16).padding(.vertical, 10)
+        padding(.horizontal, ParkGap.page)
             .background(NextTheme.paper(scheme), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
     }
 }

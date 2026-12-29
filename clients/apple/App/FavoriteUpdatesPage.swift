@@ -8,6 +8,7 @@ import SwiftUI
   var failed = false
   var failedCheck = false
   private(set) var busy = false
+  private(set) var checking = false
   @ObservationIgnored private var job: Task<Void, Never>?
   @ObservationIgnored private var generation = UUID()
 
@@ -33,8 +34,9 @@ import SwiftUI
     failed = false
     failedCheck = false
     busy = true
+    checking = check
     job = Task {
-      defer { busy = false; job = nil }
+      defer { busy = false; checking = false; job = nil }
       do { try await action() }
       catch { if !Task.isCancelled { failed = true; failedCheck = check } }
     }
@@ -50,6 +52,8 @@ import SwiftUI
   let tr: (String) -> String
   let back: () -> Void
   @Environment(DownloadQueue.self) private var downloads
+  @Environment(\.colorScheme) private var scheme
+  @Environment(\.sizeCategory) private var size
   @State private var model = FavoriteUpdateModel()
   @State private var category: Int64?
   @State private var showFilters = false
@@ -106,35 +110,50 @@ import SwiftUI
       List {
         if let data = model.data {
           Section {
-            Picker(tr("分类"), selection: $category) {
+            Picker(selection: $category) {
               Text(tr("全部")).tag(nil as Int64?)
               ForEach(data.categories) { group in Text(group.name).tag(Optional(group.id)) }
-            }.pickerStyle(.menu).disabled(model.busy)
+            } label: {
+              Label(tr("分类"), systemImage: "folder")
+            }.pickerStyle(.menu).disabled(model.busy).parkListRow()
             if model.busy {
-              HStack {
+              HStack(spacing: ParkGap.m) {
                 ProgressView()
-                Spacer()
-                Button { model.cancel() } label: { Label(tr("取消"), systemImage: "stop.fill") }.parkSecondary()
-              }
+                Text(tr(model.checking ? "正在检查更新…" : "加载中…")).font(.subheadline)
+                Spacer(minLength: 0)
+                Button { model.cancel() } label: {
+                  Text(tr("取消")).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                }.buttonStyle(.borderless)
+              }.parkListRow()
             } else {
-              Button(action: check) { Label(tr("检查更新"), systemImage: "arrow.clockwise").frame(minHeight: 44) }
+              Button(action: check) {
+                Label(tr(model.failedCheck ? "重试" : "检查更新"), systemImage: "arrow.clockwise")
+              }.parkListRow().accessibilityIdentifier("library-update-check")
             }
-            if let result = model.result { Text(status(result)).font(.callout).foregroundStyle(.secondary) }
           }
-          if data.items.isEmpty {
-            ParkEmptyState(icon: "books.vertical", title: tr("暂无内容"))
-          } else {
-            Section(tr("书库更新")) {
+          if !model.busy && model.failedCheck {
+            Label(tr("操作失败，请重试"), systemImage: "exclamationmark.triangle")
+              .foregroundStyle(.secondary).parkListRow()
+          } else if data.items.isEmpty && !model.busy && !model.failed {
+            ParkEmptyState(icon: "books.vertical.fill", title: model.result.map(status) ?? tr("暂无更新"))
+              .listRowBackground(Color.clear).listRowInsets(EdgeInsets())
+          }
+          if !data.items.isEmpty {
+            Section {
               ForEach(data.items, id: \.self) { item in updateRow(item) }
+            } header: {
+              if let result = model.result, !model.busy, !model.failed {
+                Text(status(result)).textCase(nil)
+              }
             }
           }
         } else if !model.failed { ProgressView().frame(maxWidth: .infinity, minHeight: 150) }
-        if model.failed {
-          Button { if model.failedCheck { check() } else { revision += 1 } } label: {
+        if model.failed && !model.failedCheck {
+          Button { revision += 1 } label: {
             Label(tr("重试"), systemImage: "arrow.clockwise")
           }
         }
-      }.parkInsetList()
+      }.parkInsetList().tint(NextTheme.tint(scheme))
     }.nextCanvas()
   }
 
@@ -162,7 +181,7 @@ import SwiftUI
               }
         }
         if model.failed { Label(tr("保存失败，请重试"), systemImage: "exclamationmark.circle") }
-      }.formStyle(.grouped).disabled(model.busy)
+      }.formStyle(.grouped).parkListSpacing().disabled(model.busy)
     }
   }
 
@@ -180,13 +199,13 @@ import SwiftUI
       HStack(spacing: 12) {
         ParkSiteAvatar(key: row.source, name: row.source, brandColor: nil, size: 34)
         VStack(alignment: .leading, spacing: 6) {
-          Text(row.title).font(.body.weight(.semibold)).lineLimit(3)
+          Text(row.title).font(.body.weight(.semibold)).lineLimit(size.isAccessibilityCategory ? nil : 3)
           Text(row.label).font(.subheadline).foregroundStyle(.secondary)
-        }.multilineTextAlignment(.leading)
+        }.multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
         Spacer(minLength: 0)
         Image(systemName: "chevron.forward").font(.footnote.bold()).foregroundStyle(.secondary)
       }.frame(minHeight: 54).contentShape(Rectangle())
-    }.buttonStyle(.plain).disabled(model.busy)
+    }.buttonStyle(.plain).parkListRow(.large).disabled(model.busy)
   }
 
   private func check() {
@@ -195,9 +214,9 @@ import SwiftUI
       let result = try await session.checkFavorites(library, category: category, force: true)
       if (result?.chapters ?? 0) > 0 { downloads.didEnqueue() }
       try Task.checkCancellation()
-      model.result = result
       let data = try await session.favoriteUpdates(category: category)
       try Task.checkCancellation()
+      model.result = result
       model.data = data
     }
   }

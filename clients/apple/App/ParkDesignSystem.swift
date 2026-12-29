@@ -68,6 +68,12 @@ enum ParkGap {
     static let page: CGFloat = 16
 }
 
+enum ParkListRowSize: CGFloat {
+    case compact = 52
+    case regular = 56
+    case large = 64
+}
+
 enum ParkRadii {
     static let tiny: CGFloat = 6
     static let small: CGFloat = 13
@@ -820,6 +826,51 @@ enum ParkAspect {
 }
 
 // MARK: - Wrapping Flow Layout (iOS 16+ Layout with iOS 15 / macOS 12 fallback)
+
+/// A short group of full-width actions. Reserve room for longer translations
+/// before splitting the remaining space equally. Stack if any label would clip.
+struct ParkAdaptiveActions: Layout {
+    var spacing: CGFloat = 10
+
+    private func frames(_ views: Subviews, width: CGFloat?) -> [CGRect] {
+        let ideal = views.map { $0.sizeThatFits(.unspecified).width }
+        let gaps = spacing * CGFloat(max(0, views.count - 1))
+        let required = ideal.reduce(gaps, +)
+        let available = width.flatMap { $0.isFinite ? $0 : nil } ?? required
+        var offset: CGFloat = 0
+        if required > available {
+            return views.map { view in
+                let height = view.sizeThatFits(.init(width: available, height: nil)).height
+                defer { offset += height + spacing }
+                return CGRect(x: 0, y: offset, width: available, height: height)
+            }
+        }
+
+        var remaining = available - gaps
+        var widths = ideal
+        for (index, key) in ideal.indices.sorted(by: { ideal[$0] > ideal[$1] }).enumerated() {
+            widths[key] = max(ideal[key], remaining / CGFloat(views.count - index))
+            remaining -= widths[key]
+        }
+        let height = zip(views, widths).map { $0.sizeThatFits(.init(width: $1, height: nil)).height }.max() ?? 0
+        return widths.map { width in
+            defer { offset += width + spacing }
+            return CGRect(x: offset, y: 0, width: width, height: height)
+        }
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let last = frames(subviews, width: proposal.width).last ?? .zero
+        return CGSize(width: last.maxX, height: last.maxY)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        for (view, frame) in zip(subviews, frames(subviews, width: bounds.width)) {
+            view.place(at: CGPoint(x: bounds.minX + frame.midX, y: bounds.minY + frame.midY),
+                       anchor: .center, proposal: ProposedViewSize(frame.size))
+        }
+    }
+}
 
 @available(iOS 16.0, macOS 13.0, *)
 struct ParkNativeFlowLayout: Layout {

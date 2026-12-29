@@ -325,7 +325,7 @@ private struct ReadingSample: View {
                 tapTargets
                 colors
             }
-            .formStyle(.grouped).scrollContentBackground(.hidden)
+            .formStyle(.grouped).parkListSpacing().scrollContentBackground(.hidden)
             .nextCanvas().navigationTitle(tr("外观"))
             .parkEdgeBack { dismiss() }
             #if os(iOS)
@@ -504,8 +504,8 @@ private final class OriginalPageFile: @unchecked Sendable {
                                 .frame(maxWidth: .infinity)
                         }.parkPrimary()
                         SavedFileExportButton(url: file.url, filename: file.url.lastPathComponent, label: tr("另存为副本"), tr: tr)
-                            .parkSecondary().controlSize(.large)
-                        FileShareButton(url: file.url, label: tr("分享")).parkSecondary().controlSize(.large)
+                            .buttonStyle(FilePanelButtonStyle())
+                        FileShareButton(url: file.url, label: tr("分享")).buttonStyle(FilePanelButtonStyle())
                     }
                     if saving || (file == nil && message == nil) { ProgressView() }
                     if let message {
@@ -624,80 +624,38 @@ private struct LocalPhoto: @unchecked Sendable {
     private var failed: Int { groups.reduce(0) { $0 + $1.failed.count } }
 
     var body: some View {
-        VStack(spacing: 0) {
-            HStack {
-                ParkGlyph(name: "photo.stack.fill", tint: ParkTone.mint)
-                Text(tr("保存到相册")).font(.headline)
-                Spacer()
-                Button(tr("完成")) { dismiss() }.parkSecondary().parkEdgeBack { dismiss() }.disabled(saving)
-                    .accessibilityIdentifier("photos-done")
-            }.parkHeader()
-            if preparing { ProgressView(tr("加载中…")).frame(maxHeight: .infinity) }
-            else if groups.isEmpty {
-                ParkEmptyState(icon: "photo.on.rectangle.angled", title: tr(unavailable == 0 ? "这一章没有图片" : "离线文件不可用，请检查存储位置后重试"),
-                    actionTitle: tr("重试"), action: { reload += 1 })
-            } else {
-                HStack {
-                    Text(tr("已选择 {value0} 项").replacingOccurrences(of: "{value0}", with: String(selected)))
-                        .font(.subheadline.weight(.medium))
-                    Spacer()
-                    Button(tr(selected == remaining ? "取消全选" : "全选")) {
-                        let clear = selected == remaining
-                        for i in groups.indices { groups[i].selection = clear ? [] : groups[i].available }
-                    }.disabled(saving || remaining == 0).frame(minHeight: 44)
-                }.padding(.horizontal, ParkGap.page)
+        ErokoSheet(title: tr("保存到相册"), closeTitle: tr("完成"),
+                   close: { if !saving { dismiss() } }, closeID: "photos-done") {
+            EmptyView()
+        } content: {
+            if preparing {
+                ProgressView(tr("加载中…")).frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if groups.isEmpty {
                 ScrollView {
-                    LazyVStack(spacing: 10) {
-                        ForEach(groups.indices, id: \.self) { i in
-                            let group = groups[i]
-                            HStack(spacing: 6) {
-                                Button {
-                                    groups[i].selection = group.selection == group.available ? [] : group.available
-                                } label: {
-                                    Image(systemName: group.available.isEmpty ? "checkmark.seal.fill" :
-                                        group.selection.isEmpty ? "circle" : group.selection == group.available ? "checkmark.circle.fill" : "minus.circle.fill")
-                                        .font(.title2).frame(width: 44, height: 44)
-                                }.disabled(group.available.isEmpty).accessibilityLabel(group.title + " " + group.subtitle)
-                                Button { preview = i } label: {
-                                    HStack {
-                                        VStack(alignment: .leading, spacing: 5) {
-                                            Text(group.title).font(.headline).lineLimit(2)
-                                            if group.subtitle != group.title { Text(group.subtitle).font(.subheadline).foregroundStyle(.secondary) }
-                                            Label(group.saved.count == group.count ? tr("已保存到相册") + " · " + String(group.count) :
-                                                    "\(group.selection.count) / \(group.count)", systemImage: "photo.stack")
-                                                .font(.caption.weight(.medium)).foregroundStyle(.secondary)
-                                        }.frame(maxWidth: .infinity, alignment: .leading)
-                                        Image(systemName: "chevron.forward").font(.footnote.bold()).foregroundStyle(.secondary)
-                                    }.multilineTextAlignment(.leading).contentShape(Rectangle())
-                                }.buttonStyle(.plain).accessibilityIdentifier("photos-chapter-" + String(i))
-                            }.padding(.vertical, 12).padding(.leading, 5).padding(.trailing, 15)
-                             .erokoPanel(0)
-                        }
-                    }.padding(.horizontal, ParkGap.page)
-                }.disabled(saving)
-                VStack(spacing: 10) {
-                    if unavailable > 0 { Text(tr("离线文件不可用，请检查存储位置后重试") + " · \(unavailable)").foregroundStyle(.secondary) }
+                    ParkEmptyState(icon: "photo.on.rectangle.angled", title: tr(unavailable == 0 ? "这一章没有图片" : "离线文件不可用，请检查存储位置后重试"),
+                        actionTitle: tr("重试"), action: { reload += 1 })
+                }.parkScroll()
+            } else {
+                chapters.safeAreaInset(edge: .bottom, spacing: 0) {
                     if saving {
-                        ProgressView(value: Double(progress), total: Double(max(1,goal)))
                         HStack {
-                            Text("\(progress) / \(goal)").monospacedDigit()
-                            Spacer()
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("\(progress) / \(goal)").monospacedDigit()
+                                ProgressView(value: Double(progress), total: Double(max(1, goal)))
+                            }
                             Button(tr("取消")) { writer?.cancel() }.parkSecondary().accessibilityIdentifier("photos-stop")
-                        }
-                    } else {
-                        if saved > 0 { Label(tr("已保存到相册") + " · \(saved)", systemImage: "checkmark.circle.fill").foregroundStyle(ParkTone.mint).accessibilityIdentifier("photos-saved") }
-                        if let message { Text(tr(message)).foregroundStyle(.secondary) }
-                        if failed > 0 { Text(tr("保存失败") + " · \(failed)").foregroundStyle(.orange) }
-                        if remaining > 0 && (saved == 0 || selected > 0) {
-                            Button { start() } label: {
-                                Label(tr("保存到相册") + " · \(selected)", systemImage: "square.and.arrow.down")
-                                    .frame(maxWidth: .infinity)
-                            }.parkPrimary().disabled(selected == 0).accessibilityIdentifier("photos-save")
-                        }
+                        }.font(.subheadline).erokoColumn().background(.bar)
+                    } else if remaining > 0 && (saved == 0 || selected > 0) {
+                        Button { start() } label: {
+                            Label(tr("保存到相册") + " · \(selected)", systemImage: "square.and.arrow.down")
+                                .frame(maxWidth: .infinity)
+                        }.parkPrimary().disabled(selected == 0).accessibilityIdentifier("photos-save")
+                            .erokoColumn().background(.bar)
                     }
-                }.font(.subheadline).erokoPanel().padding(ParkGap.page)
+                }
             }
-        }.nextCanvas().interactiveDismissDisabled(saving)
+        }
+        .interactiveDismissDisabled(saving)
         .sheet(isPresented: Binding(get: { preview != nil }, set: { if !$0 { preview = nil } })) {
             if let i = preview, groups.indices.contains(i) {
                 OfflinePhotoPicker(session: session, group: $groups[i], tr: tr)
@@ -705,6 +663,67 @@ private struct LocalPhoto: @unchecked Sendable {
         }
         .task(id: reload) { await prepare() }
         .onDisappear { writer?.cancel() }
+    }
+
+    private var selectionHeader: some View {
+        HStack {
+            Text(tr("已选择 {value0} 项").replacingOccurrences(of: "{value0}", with: String(selected)))
+                .font(.subheadline.weight(.medium))
+            Spacer()
+            Button(tr(selected == remaining ? "取消全选" : "全选")) {
+                let clear = selected == remaining
+                for i in groups.indices { groups[i].selection = clear ? [] : groups[i].available }
+            }.disabled(saving || remaining == 0).frame(minHeight: 44)
+        }
+    }
+
+    private var chapters: some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 10) {
+                    selectionHeader.id("photos-summary")
+                    if !saving {
+                        if saved > 0 {
+                            Label(tr("已保存到相册") + " · \(saved)", systemImage: "checkmark.circle.fill")
+                                .foregroundStyle(ParkTone.mint).accessibilityIdentifier("photos-saved")
+                        }
+                        if let message { Text(tr(message)).foregroundStyle(.secondary) }
+                        if failed > 0 { Text(tr("保存失败") + " · \(failed)").foregroundStyle(.orange) }
+                    }
+                    if unavailable > 0 {
+                        Text(tr("离线文件不可用，请检查存储位置后重试") + " · \(unavailable)").foregroundStyle(.secondary)
+                    }
+                    ForEach(groups.indices, id: \.self) { i in
+                        let group = groups[i]
+                        HStack(spacing: 6) {
+                            Button {
+                                groups[i].selection = group.selection == group.available ? [] : group.available
+                            } label: {
+                                Image(systemName: group.available.isEmpty ? "checkmark.seal.fill" :
+                                    group.selection.isEmpty ? "circle" : group.selection == group.available ? "checkmark.circle.fill" : "minus.circle.fill")
+                                    .font(.title2).frame(width: 44, height: 44)
+                            }.disabled(group.available.isEmpty).accessibilityLabel(group.title + " " + group.subtitle)
+                            Button { preview = i } label: {
+                                HStack {
+                                    VStack(alignment: .leading, spacing: 5) {
+                                        Text(group.title).font(.headline).lineLimit(2)
+                                        if group.subtitle != group.title { Text(group.subtitle).font(.subheadline).foregroundStyle(.secondary) }
+                                        Label(group.saved.count == group.count ? tr("已保存到相册") + " · " + String(group.count) :
+                                                "\(group.selection.count) / \(group.count)", systemImage: "photo.stack")
+                                            .font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                                    }.frame(maxWidth: .infinity, alignment: .leading)
+                                    Image(systemName: "chevron.forward").font(.footnote.bold()).foregroundStyle(.secondary)
+                                }.multilineTextAlignment(.leading).contentShape(Rectangle())
+                            }.buttonStyle(.plain).accessibilityIdentifier("photos-chapter-" + String(i))
+                        }.padding(.vertical, 12).padding(.leading, 5).padding(.trailing, 15)
+                         .erokoPanel(0)
+                    }
+                }.disabled(saving).erokoColumn()
+            }.parkScroll()
+            .onChange(of: saving) { _, active in
+                if !active { proxy.scrollTo("photos-summary", anchor: .top) }
+            }
+        }
     }
 
     private func prepare() async {
@@ -820,16 +839,27 @@ private func offlinePages(_ session: ProgressSession, _ key: ChapterKey) async t
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                Button(tr(group.selection == group.available ? "取消全选" : "全选")) {
+                let selectionTitle = tr(group.selection == group.available ? "取消全选" : "全选")
+                Button {
                     group.selection = group.selection == group.available ? [] : group.available
-                }.disabled(group.available.isEmpty)
-                Spacer()
+                } label: {
+                    ViewThatFits(in: .horizontal) {
+                        Text(selectionTitle).font(.subheadline.weight(.semibold)).fixedSize().padding(.horizontal, 12)
+                        ParkControlIcon(symbol: group.selection == group.available ? "minus.circle" : "checkmark.circle")
+                    }.frame(minWidth: 44, minHeight: 44).contentShape(Capsule())
+                }.buttonStyle(.plain).parkFilterPill(active: false)
+                    .accessibilityLabel(selectionTitle).disabled(group.available.isEmpty)
                 Text("\(group.selection.count) / \(group.count)").font(.headline.monospacedDigit())
-                Spacer()
-                Button(tr("完成")) { dismiss() }.parkSecondary().accessibilityIdentifier("photo-picker-done").parkEdgeBack { dismiss() }
+                    .lineLimit(1).minimumScaleFactor(0.7).frame(maxWidth: .infinity)
+                Button { dismiss() } label: { ParkControlIcon(symbol: "checkmark") }
+                    .parkRoundButton().accessibilityLabel(tr("完成"))
+                    .accessibilityIdentifier("photo-picker-done").parkEdgeBack { dismiss() }
             }.parkHeader()
-            if failed { ParkEmptyState(icon: "exclamationmark.triangle", title: tr("离线文件不可用，请检查存储位置后重试")) }
-            else if images != nil || group.attachments != nil {
+            if failed {
+                ScrollView {
+                    ParkEmptyState(icon: "exclamationmark.triangle", title: tr("离线文件不可用，请检查存储位置后重试"))
+                }.parkScroll()
+            } else if images != nil || group.attachments != nil {
                 ScrollView {
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: size.isAccessibilitySize ? 152 : 96), spacing: 8)], spacing: 8) {
                         ForEach(0..<group.count, id: \.self) { index in

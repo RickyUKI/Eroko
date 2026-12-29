@@ -24,6 +24,7 @@ private struct AlbumGroup: Identifiable {
     @State private var expanded = Set<String>()
     @State private var layoutVersion = 0
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var media = "all"
     @State private var columns = 3
     @State private var collapsed = false
@@ -60,6 +61,14 @@ private struct AlbumGroup: Identifiable {
         if album.cursor != nil && !loading && groups.isEmpty { fetch(reset: false) }
     }
 
+    private var mediaPicker: some View {
+        Picker(tr("媒体类型"), selection: $media) {
+            Text(tr("全部")).tag("all")
+            Text(tr("照片")).tag("image")
+            Text(tr("视频")).tag("video")
+        }
+    }
+
     var body: some View {
         VStack(alignment: .leading) {
             HStack {
@@ -69,11 +78,12 @@ private struct AlbumGroup: Identifiable {
                 Button { fetch(reset: true) } label: { ParkControlIcon(symbol: "arrow.clockwise") }.parkRoundButton().accessibilityLabel(Text(tr("刷新"))).keyboardShortcut("r", modifiers: .command)
             }
             HStack(spacing: 8) {
-                Picker(tr("媒体类型"), selection: $media) {
-                    Text(tr("全部")).tag("all")
-                    Text(tr("照片")).tag("image")
-                    Text(tr("视频")).tag("video")
-                }.pickerStyle(.segmented)
+                ViewThatFits(in: .horizontal) {
+                    if !typeSize.isAccessibilitySize {
+                        mediaPicker.pickerStyle(.segmented)
+                    }
+                    mediaPicker.pickerStyle(.menu).labelsHidden().parkSecondary().controlSize(.large)
+                }.frame(maxWidth: .infinity, alignment: .leading)
                 Button { pickingDates = true } label: {
                     TransportIcon(symbol: "calendar", active: dates != nil)
                 }.parkRoundButton().accessibilityLabel(tr("日期范围"))
@@ -81,6 +91,7 @@ private struct AlbumGroup: Identifiable {
                     Picker(tr("相册列数"), selection: Binding(get: { columns }, set: { number in
                         save { try await session.saveAlbumColumns(number); columns = number }
                     })) { ForEach(1...6, id: \.self) { Text(String($0)).tag($0) } }
+                      .pickerStyle(.menu)
                     Toggle(tr("收起同一作品的媒体"), isOn: Binding(get: { collapsed }, set: { value in
                         save { try await session.saveAlbumCollapsed(value); collapsed = value; expanded.removeAll() }
                     }))
@@ -102,11 +113,15 @@ private struct AlbumGroup: Identifiable {
                         groupView(group)
                     }
                     if let failure {
-                        Text(tr(failure)); Button(tr("重试")) { fetch(reset: reset) }.parkSecondary()
+                        ParkEmptyState(icon: "photo", title: tr(failure), actionTitle: tr("重试"),
+                                       action: { fetch(reset: reset) })
                     } else if loading { ProgressView().frame(maxWidth: .infinity, minHeight: 80) }
                     else {
                         if groups.isEmpty { ParkEmptyState(icon: "photo.on.rectangle", title: tr("当前筛选下没有媒体")) }
-                        if album.cursor != nil { Button(tr("加载更多")) { fetch(reset: false) }.parkSecondary().frame(maxWidth: .infinity) }
+                        if album.cursor != nil {
+                            Button(tr("加载更多")) { fetch(reset: false) }
+                                .parkSecondary().controlSize(.large).frame(maxWidth: .infinity)
+                        }
                     }
                 }
             }.parkScroll().refreshable { fetch(reset: true) }
@@ -219,17 +234,15 @@ private struct AlbumGroup: Identifiable {
         _end = State(initialValue: dates?.upperBound ?? today)
     }
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            ErokoHeading(title: tr("日期范围"), icon: "calendar")
-            DatePicker(tr("开始日期"), selection: $start, displayedComponents: .date)
-                .onChange(of: start) { if end < start { end = start } }
-            DatePicker(tr("结束日期"), selection: $end, in: start..., displayedComponents: .date)
-            HStack {
-                Button(tr("取消")) { dismiss() }.parkSecondary().keyboardShortcut(.cancelAction).parkEdgeBack { dismiss() }
-                Spacer()
-                Button(tr("确定")) { apply(start...end) }.parkPrimary().disabled(start > end).keyboardShortcut(.defaultAction)
-            }
-        }.padding()
+        ErokoSheet(title: tr("日期范围"), closeTitle: tr("取消"), close: { dismiss() }) {
+            Button(tr("确定")) { apply(start...end) }.disabled(start > end).keyboardShortcut(.defaultAction)
+        } content: {
+            Form {
+                DatePicker(tr("开始日期"), selection: $start, displayedComponents: .date)
+                    .onChange(of: start) { if end < start { end = start } }
+                DatePicker(tr("结束日期"), selection: $end, in: start..., displayedComponents: .date)
+            }.formStyle(.grouped).parkListSpacing().scrollContentBackground(.hidden)
+        }.parkCompactSheet()
     }
 }
 
@@ -250,13 +263,17 @@ private struct AlbumGroup: Identifiable {
             if entry.presentation == "work" || post != nil {
                 SiteDetails(session: session, library: library, site: site, workId: entry.id, preview: nil,
                             locale: locale, incognito: incognito, tr: tr, openedDetail: post, close: close)
-            } else if failed {
-                VStack {
+            } else {
+                VStack(spacing: 0) {
                     ParkTitleBar(backTitle: tr("返回"), title: tr("相册"), back: close)
-                    ParkEmptyState(icon: "photo", title: tr("加载失败"), actionTitle: tr("重试"),
-                                   action: { failed = false; attempt += 1 })
+                    ScrollView {
+                        if failed {
+                            ParkEmptyState(icon: "photo", title: tr("加载失败"), actionTitle: tr("重试"),
+                                           action: { failed = false; attempt += 1 })
+                        } else { ProgressView().frame(maxWidth: .infinity, minHeight: 120) }
+                    }
                 }.nextCanvas()
-            } else { ProgressView() }
+            }
         }.task(id: attempt) {
             guard entry.presentation == "post" else { return }
             do { let value = try await session.albumPost(entry, source: site.key); try Task.checkCancellation(); post = value }

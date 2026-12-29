@@ -300,11 +300,14 @@ import UniformTypeIdentifiers
       Text(work.title.isEmpty ? work.source : work.title).font(.subheadline.weight(.medium))
       Text(tr("原始记录和本地文件已保留，可以重试或仅移除记录。")).font(.subheadline).foregroundStyle(.secondary)
       if let error { Text(tr(error)).foregroundStyle(.secondary) }
-      HStack {
-        Button { recover(remove: false) } label: { Label(tr("重试"), systemImage: "arrow.clockwise") }.parkSecondary()
-        Spacer()
-        Button(tr("移除记录"), role: .destructive) { confirming = true }.frame(minHeight: 44)
-      }.disabled(busy)
+      ParkFlowLayout(spacing: 16, lineSpacing: 4) {
+        Button { recover(remove: false) } label: {
+          ErokoCommand(title: tr("重试"), icon: "arrow.clockwise")
+        }
+        Button(role: .destructive) { confirming = true } label: {
+          ErokoCommand(title: tr("移除记录"), icon: "trash", destructive: true)
+        }
+      }.buttonStyle(.plain).disabled(busy)
     }
     .padding(16).background(ParkTone.tangerine.opacity(0.10), in: RoundedRectangle(cornerRadius: 18))
     .alert(tr("移除损坏的下载记录？"), isPresented: $confirming) {
@@ -329,7 +332,6 @@ import UniformTypeIdentifiers
 @MainActor struct DownloadControls: View {
   let selection: DownloadSelection
   @Environment(DownloadQueue.self) private var queue
-  let works: [LibraryWork]
   let allWorks: [LibraryWork]
   let session: ProgressSession
   let tr: (String) -> String
@@ -353,15 +355,7 @@ import UniformTypeIdentifiers
     let untyped: Set<String> = selection.kind == nil ? [] :
       Set(allWorks.lazy.filter { $0.itemKind == nil }.map(\.source))
     VStack(alignment: .leading, spacing: 12) {
-      if selection.selecting {
-        let all = !works.isEmpty && works.allSatisfy { selection.selected.contains($0.libraryID) }
-        Button {
-          selection.selected = all ? [] : Set(works.map(\.libraryID))
-        } label: {
-          Label(tr(all ? "取消全选" : "全选"), systemImage: all ? "minus.circle" : "checkmark.circle")
-            .frame(minHeight: 32)
-        }.parkSecondary().disabled(works.isEmpty).accessibilityIdentifier("download-select-all")
-      } else {
+      if !selection.selecting {
         commands
         if let importMessage { Text(tr(importMessage)).font(.subheadline) }
       }
@@ -371,7 +365,7 @@ import UniformTypeIdentifiers
       if catalogFailed {
         Button { catalogRetry += 1 } label: {
           Label(tr("站点加载失败，请重试"), systemImage: "arrow.clockwise")
-        }.parkSecondary()
+        }.parkSecondary().controlSize(.large)
       }
     }
     .task(id: CatalogRequest(sources: untyped, retry: catalogRetry)) {
@@ -402,10 +396,13 @@ import UniformTypeIdentifiers
         CollectionCommand(title: tr("录制分卷"), icon: "record.circle", tint: ParkTone.rose)
       }
       Menu {
-        queueButton(resume: false)
-        queueButton(resume: true)
-        Divider()
+        if !allWorks.isEmpty {
+          queueButton(resume: false)
+          queueButton(resume: true)
+          Divider()
+        }
         Button { showLimits = true } label: { Label(tr("下载并发设置"), systemImage: "slider.horizontal.3") }
+          .accessibilityIdentifier("download-limits")
         Button(action: manageCategories) { Label(tr("管理分类"), systemImage: "folder.badge.gearshape") }
       } label: {
         CollectionCommand(title: tr("更多"), icon: "ellipsis.circle")
@@ -438,7 +435,7 @@ import UniformTypeIdentifiers
         }
       }.fixedSize()
     }.fixedSize(horizontal: false, vertical: true)
-      .overlay(alignment: .bottom) { Divider().allowsHitTesting(false) }
+      .collectionScopeBar()
       .accessibilityElement(children: .contain).accessibilityLabel(Text(tr("下载状态")))
   }
 
@@ -469,7 +466,7 @@ import UniformTypeIdentifiers
       return resume ? state == 2 || state == 4 : state == 0 || state == 1
     }
     let label = resume ? "全部继续" : "全部暂停"
-    return Button(tr(label)) {
+    return Button {
       guard !busy else { return }
       busy = true
       failed = false
@@ -479,6 +476,8 @@ import UniformTypeIdentifiers
           try await queue.change(eligible, resume: resume, fallback: session)
         } catch { failed = true }
       }
+    } label: {
+      Label(tr(label), systemImage: resume ? "play.fill" : "pause.fill")
     }.disabled(busy || eligible.isEmpty)
   }
 
@@ -504,7 +503,9 @@ import UniformTypeIdentifiers
 
   var body: some View {
     if let pending = work.pendingDeletion {
-      Button(tr("重试")) { remove(pending) }.disabled(working)
+      Button { remove(pending) } label: {
+        ParkControlIcon(symbol: "arrow.clockwise")
+      }.buttonStyle(.plain).accessibilityLabel(tr("重试")).disabled(working)
     } else {
       Menu {
         Button(action: editCategory) { Label(tr("分类"), systemImage: "folder") }
@@ -577,20 +578,22 @@ import UniformTypeIdentifiers
   @State private var attempt = 0
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 12) {
-      Text(work.title).font(.headline)
-      Text(chapter.title)
-      if let file {
-        FileShareButton(url: file.url, label: tr("分享")).fixedSize()
-      } else if failed {
-        Text(tr("无法读取文件，请重试")); Button(tr("重试")) { attempt += 1 }
-      } else { ProgressView() }
-      Button(tr("完成")) { dismiss() }.keyboardShortcut(.cancelAction).parkEdgeBack { dismiss() }
-    }
-    .padding()
-    #if os(macOS)
-    .frame(minWidth: 300, minHeight: 160)
-    #endif
+    ErokoSheet(title: tr("分享"), closeTitle: tr("关闭"), close: { dismiss() }) {
+      EmptyView()
+    } content: {
+      List {
+        Section {
+          Text(work.title).font(.headline)
+          if chapter.title != work.title { Text(chapter.title) }
+        }
+        if let file {
+          FileShareButton(url: file.url, label: tr("分享"))
+        } else if failed {
+          Text(tr("无法读取文件，请重试"))
+          Button(tr("重试")) { attempt += 1 }
+        } else { ProgressView().frame(maxWidth: .infinity) }
+      }.parkInsetList()
+    }.parkCompactSheet()
     .task(id: attempt) {
       failed = false
       do {
@@ -617,36 +620,36 @@ import UniformTypeIdentifiers
   @State private var attempt = 0
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 12) {
-      Text(tr("选择下载线路")).font(.headline)
-      Text(work.title)
-      if let episode { Text(episode.title) }
-      if let grant, let episode {
-        List(Array(grant.options().enumerated()), id: \.offset) { index, line in
-          Button(line.label) {
-            guard !saving else { return }
-            saving = true
-            Task {
-              defer { saving = false }
-              let key = ChapterKey(source: work.source, workId: work.workId, chapterId: episode.id)
-              do {
-                try await session.chooseVideoDownloadLine(key: key, lines: grant, index: UInt32(index))
-                queue.didEnqueue()
-                dismiss()
-              } catch { self.grant = nil; failed = true }
+    ErokoSheet(title: tr("选择下载线路"), closeTitle: tr("取消"), close: { dismiss() }) {
+      if saving { ProgressView() }
+    } content: {
+      List {
+        Section {
+          Text(work.title).font(.headline)
+          if let episode, episode.title != work.title { Text(episode.title) }
+        }
+        if let grant, let episode {
+          ForEach(Array(grant.options().enumerated()), id: \.offset) { index, line in
+            Button(line.label) {
+              guard !saving else { return }
+              saving = true
+              Task {
+                defer { saving = false }
+                let key = ChapterKey(source: work.source, workId: work.workId, chapterId: episode.id)
+                do {
+                  try await session.chooseVideoDownloadLine(key: key, lines: grant, index: UInt32(index))
+                  queue.didEnqueue()
+                  dismiss()
+                } catch { self.grant = nil; failed = true }
+              }
             }
           }
-        }
-      } else if failed {
-        Text(tr("加载失败"))
-        Button(tr("重试")) { attempt += 1 }
-      } else { ProgressView() }
-      Button(tr("取消")) { dismiss() }.keyboardShortcut(.cancelAction).parkEdgeBack { dismiss() }
-    }
-    .padding().disabled(saving).interactiveDismissDisabled(saving)
-    #if os(macOS)
-    .frame(minWidth: 320, minHeight: 260)
-    #endif
+        } else if failed {
+          Text(tr("加载失败"))
+          Button(tr("重试")) { attempt += 1 }
+        } else { ProgressView().frame(maxWidth: .infinity) }
+      }.parkInsetList()
+    }.disabled(saving).interactiveDismissDisabled(saving)
     .task(id: attempt) {
       failed = false
       do {
@@ -675,25 +678,20 @@ import UniformTypeIdentifiers
   @State private var failed = false
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 12) {
-      Text(tr("管理章节")).font(.headline)
-      Text(work.title)
-      List(work.chapters, id: \.id) { chapter in
-        Toggle(chapter.title, isOn: Binding(get: { selected.contains(chapter.id) }, set: { checked in
-          if checked { selected.insert(chapter.id) } else { selected.remove(chapter.id) }
-        }))
-      }
-      if failed { Text(tr("删除失败，请重试")) }
-      HStack {
-        Button(tr("取消")) { dismiss() }.keyboardShortcut(.cancelAction).parkEdgeBack { dismiss() }
-        Spacer()
-        Button(tr("删除下载"), role: .destructive) { confirming = true }.disabled(selected.isEmpty)
-      }
-    }
-    #if os(macOS)
-    .frame(minWidth: 320, minHeight: 260)
-    #endif
-    .padding().disabled(working).interactiveDismissDisabled(working)
+    ErokoSheet(title: tr("管理章节"), closeTitle: tr("取消"), close: { dismiss() }) {
+      Button(role: .destructive) { confirming = true } label: {
+        Label(tr("删除下载"), systemImage: "trash").labelStyle(.iconOnly)
+      }.disabled(selected.isEmpty)
+    } content: {
+      List {
+        if failed { Text(tr("删除失败，请重试")) }
+        Section {
+          ForEach(work.chapters, id: \.id) { chapter in
+            ChapterSelectionRow(row: chapter, selected: $selected)
+          }
+        } header: { Text(work.title).textCase(nil) }
+      }.parkInsetList()
+    }.disabled(working).interactiveDismissDisabled(working)
     .alert(tr("删除下载？"), isPresented: $confirming) {
       Button(tr("取消"), role: .cancel) {}
       Button(tr("删除"), role: .destructive) {
@@ -739,46 +737,50 @@ import UniformTypeIdentifiers
   @State private var reload = 0
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 12) {
-      Text(tr("分类")).font(.headline)
-      Text(work.title)
-      if let groups {
-        if groups.isEmpty { Text(tr("还没有分类")) }
-        ScrollView {
-          VStack(alignment: .leading) {
-            ForEach(groups, id: \.id) { row in
-              Toggle(row.name, isOn: Binding(get: { selected.contains(row.id) }, set: { checked in
-                if checked { selected.insert(row.id) } else { selected.remove(row.id) }
-              }))
-            }
+    ErokoSheet(title: tr("分类"), closeTitle: tr("取消"), close: { dismiss() }) {
+      Button(tr("确定")) {
+        guard let groups, !saving else { return }
+        let original = Set(groups.filter(\.selected).map(\.id))
+        let added = Array(selected.subtracting(original)), removed = Array(original.subtracting(selected))
+        if added.isEmpty && removed.isEmpty { dismiss(); return }
+        saving = true
+        Task {
+          defer { saving = false }
+          do {
+            if favoriteOnly { try await session.editStoredFavoriteCategories(work, added: added, removed: removed) }
+            else { try await session.editDownloadCategories(work, added: added, removed: removed) }
+            dismiss()
           }
+          catch { failed = true }
         }
-      } else if !failed { ProgressView() }
-      if failed {
-        Text(tr("操作失败，请重试"))
-        if groups == nil { Button(tr("重试")) { reload += 1 } }
-      }
-      HStack {
-        Button(tr("取消")) { dismiss() }.keyboardShortcut(.cancelAction).parkEdgeBack { dismiss() }
-        Button(tr("确定")) {
-          guard let groups, !saving else { return }
-          let original = Set(groups.filter(\.selected).map(\.id))
-          let added = Array(selected.subtracting(original)), removed = Array(original.subtracting(selected))
-          if added.isEmpty && removed.isEmpty { dismiss(); return }
-          saving = true
-          Task {
-            defer { saving = false }
-            do {
-              if favoriteOnly { try await session.editStoredFavoriteCategories(work, added: added, removed: removed) }
-              else { try await session.editDownloadCategories(work, added: added, removed: removed) }
-              dismiss()
+      }.keyboardShortcut(.defaultAction).disabled(groups?.isEmpty != false)
+    } content: {
+      List {
+        Section {
+          if let groups {
+            if groups.isEmpty { Text(tr("还没有分类")).foregroundStyle(.secondary) }
+            ForEach(groups, id: \.id) { row in
+              let chosen = selected.contains(row.id)
+              Button {
+                if chosen { selected.remove(row.id) } else { selected.insert(row.id) }
+              } label: {
+                HStack(spacing: 12) {
+                  Image(systemName: chosen ? "checkmark.circle.fill" : "circle")
+                    .font(.title3).foregroundStyle(chosen ? Color.accentColor : Color.secondary)
+                    .accessibilityHidden(true)
+                  Text(row.name).multilineTextAlignment(.leading)
+                  Spacer(minLength: 0)
+                }.frame(minHeight: 44).contentShape(Rectangle())
+              }.buttonStyle(.plain).parkListRow().accessibilityAddTraits(chosen ? .isSelected : [])
             }
-            catch { failed = true }
-          }
-        }.keyboardShortcut(.defaultAction).disabled(groups?.isEmpty != false)
-      }
-    }
-    .padding().disabled(saving).interactiveDismissDisabled(saving)
+          } else if !failed { ProgressView().frame(maxWidth: .infinity) }
+        } header: { Text(work.title).textCase(nil) }
+        if failed {
+          Text(tr("操作失败，请重试"))
+          if groups == nil { Button(tr("重试")) { reload += 1 } }
+        }
+      }.parkInsetList()
+    }.disabled(saving).interactiveDismissDisabled(saving)
     .task(id: reload) {
       do {
         let rows = try await session.downloadCategories(work)
@@ -810,50 +812,74 @@ import UniformTypeIdentifiers
   }
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 12) {
-      Text(tr("下载并发设置")).font(.headline)
-      if values.isEmpty && !failed { ProgressView() }
-      if let current=wifiOnly {
-        Toggle(tr("仅在 Wi-Fi 下下载"),isOn:Binding(get:{current},set:{value in
-          guard !saving, value != current else { return }
-          saving=true
-          Task {
-            defer { saving=false }
-            do { try await session.setDownloadsOnlyOnWiFi(value);wifiChanged();wifiOnly=value;failed=false }
-            catch { failed=true }
+    ErokoSheet(title: tr("下载并发设置"), closeTitle: tr("关闭"), close: { if !saving { dismiss() } }) {
+      if saving { ProgressView() }
+    } content: {
+      Form {
+        if let current = wifiOnly {
+          Section {
+            Toggle(tr("仅在 Wi-Fi 下下载"), isOn: Binding(get: { current }, set: { value in
+              guard value != current else { return }
+              save {
+                try await session.setDownloadsOnlyOnWiFi(value)
+                wifiChanged()
+                wifiOnly = value
+              }
+            })).accessibilityIdentifier("download-wifi")
           }
-        })).disabled(saving)
-      }
-      ForEach(DownloadLimit.allCases, id: \.self) { limit in
-        if let current = values[limit] {
-          Picker(label(limit), selection: Binding(get: { current }, set: { value in
-            guard value != current, !saving else { return }
-            saving = true
-            Task {
-              defer { saving = false }
-              do {
-                try await session.setDownloadLimit(limit, to: value)
-                changed()
-                values = try await session.downloadLimits()
-                failed = false
-              } catch { failed = true }
+          Section {
+            ForEach(DownloadLimit.allCases, id: \.self) { limit in
+              if let current = values[limit] {
+                limitPicker(limit, current: current)
+              }
             }
-          })) {
-            ForEach(1...8, id: \.self) { Text(String($0)).tag($0) }
-          }.pickerStyle(.menu).disabled(saving)
+          } footer: {
+            Text(tr("站点与作品并发适用于漫画、视频、小说和游戏直链。并发页数仅用于漫画图片。调低上限不会中断正在下载的任务。"))
+          }
+        } else if !failed {
+          ProgressView().frame(maxWidth: .infinity)
         }
-      }
-      if failed {
-        Text(tr("操作失败，请重试"))
-        Button(tr("重试")) { reload += 1 }
-      }
-      Button(tr("完成")) { dismiss() }.parkEdgeBack { dismiss() }.disabled(saving)
+        if failed {
+          Label(tr("操作失败，请重试"), systemImage: "exclamationmark.triangle")
+          Button(tr("重试")) { reload += 1 }
+        }
+      }.formStyle(.grouped).parkListSpacing().scrollContentBackground(.hidden)
+        .disabled(saving)
     }
-    .padding()
+    .parkCompactSheet()
     .interactiveDismissDisabled(saving)
     .task(id: reload) {
-      do { values = try await session.downloadLimits(); wifiOnly=try await session.downloadsOnlyOnWiFi(); failed = false }
-      catch { failed = true }
+      do {
+        let limits = try await session.downloadLimits()
+        let wifi = try await session.downloadsOnlyOnWiFi()
+        try Task.checkCancellation()
+        values = limits
+        wifiOnly = wifi
+        failed = false
+      } catch { if !Task.isCancelled { failed = true } }
+    }
+  }
+
+  private func limitPicker(_ limit: DownloadLimit, current: Int) -> some View {
+    ParkCountPicker(title: label(limit), value: current, range: 1...8) { value in
+      save {
+        try await session.setDownloadLimit(limit, to: value)
+        changed()
+        values = try await session.downloadLimits()
+      }
+    }
+    .accessibilityIdentifier("download-limit-" + limit.rawValue)
+  }
+
+  private func save(_ action: @escaping @MainActor () async throws -> Void) {
+    guard !saving else { return }
+    saving = true
+    Task {
+      defer { saving = false }
+      do {
+        try await action()
+        failed = false
+      } catch { failed = true }
     }
   }
 }
@@ -933,7 +959,7 @@ import UniformTypeIdentifiers
   private let choices: [Int32] = [100,300,1000,0]
 
   var body: some View {
-    Menu(tr("导出")) {
+    Menu {
       Button(tr("导出为 CBZ")) { jobs.start(work, pdfPages: nil) }.disabled(jobs.running(work.libraryID, pdf: false))
       Button(tr("导出为 PDF")) {
         Task {
@@ -945,21 +971,29 @@ import UniformTypeIdentifiers
           } catch { failed = true }
         }
       }.disabled(jobs.running(work.libraryID, pdf: true))
-    }
+    } label: {
+      HStack(spacing: 8) {
+        Label(tr("导出"), systemImage: "square.and.arrow.up")
+        Spacer(minLength: 0)
+        Image(systemName: "chevron.up.chevron.down").font(.caption.bold()).accessibilityHidden(true)
+      }.frame(minHeight: 44).contentShape(Rectangle())
+    }.buttonStyle(.plain).menuIndicator(.hidden).foregroundStyle(Color.accentColor).parkListRow()
     .sheet(isPresented: $choosing) {
-      VStack(alignment: .leading, spacing: 16) {
-        Text(tr("导出 PDF")).font(.headline)
-        Picker(tr("每个文件最多页数"), selection: $limit) {
-          ForEach(choices, id: \.self) { value in
-            Text(value == 0 ? tr("不限") : tr("{value0} 页").replacingOccurrences(of: "{value0}", with: String(value))).tag(value)
+      ErokoSheet(title: tr("导出 PDF"), closeTitle: tr("取消"), close: { choosing = false }) {
+        Button(tr("导出")) { choosing = false; jobs.start(work, pdfPages: limit) }
+      } content: {
+        Form {
+          Section {
+            Picker(tr("每个文件最多页数"), selection: $limit) {
+              ForEach(choices, id: \.self) { value in
+                Text(value == 0 ? tr("不限") : tr("{value0} 页").replacingOccurrences(of: "{value0}", with: String(value))).tag(value)
+              }
+            }.pickerStyle(.menu)
+          } footer: {
+            Text(tr("超过页数或单个文件过大时自动分成多个文件；导出在后台进行。"))
           }
-        }
-        Text(tr("超过页数或单个文件过大时自动分成多个文件；导出在后台进行。"))
-        HStack {
-          Button(tr("取消"), role: .cancel) { choosing = false }
-          Button(tr("导出")) { choosing = false; jobs.start(work, pdfPages: limit) }
-        }
-      }.padding()
+        }.formStyle(.grouped).parkListSpacing().scrollContentBackground(.hidden)
+      }.parkCompactSheet()
     }
     if jobs.running(work.libraryID, pdf: false) || jobs.running(work.libraryID, pdf: true) { ProgressView(tr("正在导出…")) }
     if failed { Text(tr("加载失败")) }
@@ -983,8 +1017,9 @@ import UniformTypeIdentifiers
   @State private var removeFailed = false
   var body: some View {
     let names = Dictionary(grouping: files, by: \.lastPathComponent)
-    VStack(alignment: .leading) {
-      HStack { Text(tr("导出文件")).font(.headline); Spacer(); Button(tr("完成")) { dismiss() }.parkEdgeBack { dismiss() } }.padding()
+    ErokoSheet(title: tr("导出文件"), closeTitle: tr("关闭"), close: { dismiss() }) {
+      EmptyView()
+    } content: {
       List {
         if !jobs.jobs.isEmpty {
           Section(header: Text(tr("导出任务"))) {
@@ -1004,19 +1039,22 @@ import UniformTypeIdentifiers
             }
           }
         }
-        Section(header: Text(tr("已导出"))) {
+        Section {
           if failed { Text(tr("加载失败")); Button(tr("重试")) { retry += 1 } }
-          else if files.isEmpty && jobs.jobs.isEmpty { Text(tr("还没有导出文件")) }
+          else if files.isEmpty && jobs.jobs.isEmpty {
+            ParkEmptyState(icon: "folder", title: tr("还没有导出文件"))
+              .listRowBackground(Color.clear).listRowSeparator(.hidden)
+          }
           ForEach(files, id: \.self) { file in
             VStack(alignment: .leading) {
               SavedFileExportButton(url: file, filename: file.lastPathComponent, label: file.lastPathComponent, tr: tr)
               if (names[file.lastPathComponent]?.count ?? 0) > 1 { Text(verbatim: file.deletingLastPathComponent().path).font(.caption) }
-              HStack {
-                FileShareButton(url: file, label: tr("分享")).fixedSize()
+              ParkFlowLayout(spacing: 16, lineSpacing: 4) {
+                FileShareButton(url: file, label: tr("分享"))
                   .accessibilityHint(Text(verbatim: file.lastPathComponent))
                   .accessibilityIdentifier("export-share:" + file.lastPathComponent)
                 if ["pdf", "cbz"].contains(file.pathExtension.lowercased()) {
-                  Button(tr("删除"), role: .destructive) {
+                  Button(role: .destructive) {
                     do {
                       let current = URL(fileURLWithPath: file.path)
                       let stat = try current.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
@@ -1024,7 +1062,7 @@ import UniformTypeIdentifiers
                       removal = Removal(id: current, modified: modified, size: size)
                       removeFailed = false
                     } catch { removeFailed = true }
-                  }
+                  } label: { ErokoCommand(title: tr("删除"), icon: "trash", destructive: true) }
                   .accessibilityHint(Text(file.lastPathComponent))
                   .accessibilityIdentifier("export-delete:" + file.lastPathComponent)
                 }
@@ -1032,12 +1070,11 @@ import UniformTypeIdentifiers
             }
           }
           if removeFailed { Text(tr("操作失败，请重试")) }
+        } header: {
+          if !files.isEmpty { Text(tr("已导出")) }
         }
-      }.buttonStyle(.borderless)
+      }.parkInsetList().buttonStyle(.borderless)
     }
-    #if os(macOS)
-    .frame(minWidth: 420, idealWidth: 500, minHeight: 320, idealHeight: 420)
-    #endif
     .alert(item: $removal) { item in
       Alert(title: Text(tr("删除导出文件？")),
             message: Text(verbatim: (names[item.id.lastPathComponent]?.count ?? 0) > 1 ? item.id.path : item.id.lastPathComponent),
@@ -1074,11 +1111,15 @@ import UniformTypeIdentifiers
 
   var body: some View {
     let picked = works.filter { selection.selected.contains($0.libraryID) }
-    VStack(spacing: 6) {
-      HStack(spacing: 10) {
-        Text(tr("已选择 {value0} 项").replacingOccurrences(of: "{value0}", with: String(picked.count)))
-            .font(.subheadline.bold().monospacedDigit())
-        Spacer(minLength: 0)
+    let all = !works.isEmpty && picked.count == works.count
+    VStack(spacing: 8) {
+      CollectionSelectionHeader(count: tr("已选择 {value0} 项").replacingOccurrences(of: "{value0}", with: String(picked.count))) {
+        Button {
+          selection.selected = all ? [] : Set(works.map(\.libraryID))
+        } label: {
+          Text(tr(all ? "取消全选" : "全选")).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+        }.disabled(works.isEmpty).accessibilityIdentifier("download-select-all")
+      } trailing: {
         Button { selection.finish() } label: {
           Text(tr("取消")).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
         }
@@ -1103,7 +1144,7 @@ import UniformTypeIdentifiers
           .buttonStyle(.plain).accessibilityLabel(tr("更多")).disabled(picked.isEmpty)
       }
       if failed { Text(tr("操作失败，请重试")).font(.footnote) }
-    }.padding(.horizontal, 16).padding(.vertical, 10).parkGlass().padding(.horizontal, 12).padding(.vertical, 6)
+    }.collectionSelectionBar()
      .disabled(busy)
      .alert(tr("删除下载？"), isPresented: $confirm) {
        Button(tr("删除"), role: .destructive) {
@@ -1219,16 +1260,19 @@ import UniformTypeIdentifiers
         .foregroundStyle(.primary).multilineTextAlignment(.leading)
         .lineLimit(size.isAccessibilityCategory ? nil : grid ? 2 : 3)
         .fixedSize(horizontal: false, vertical: true)
-      HStack(spacing: 6) {
+      let state = HStack(spacing: 6) {
         Image(systemName: symbol).foregroundStyle(tint).accessibilityHidden(true)
-        Text(statusTitle).lineLimit(size.isAccessibilityCategory ? nil : 2)
-        if !detail.isEmpty && !size.isAccessibilityCategory {
-          Spacer(minLength: 0)
-          Text(detail).monospacedDigit().lineLimit(1).minimumScaleFactor(0.8)
-        }
+        Text(statusTitle)
       }.foregroundStyle(.secondary).font(.caption.weight(.medium))
-      if size.isAccessibilityCategory && !detail.isEmpty {
-        Text(detail).font(.footnote.monospacedDigit()).foregroundStyle(.secondary)
+      let bytes = detail
+      if bytes.isEmpty {
+        state
+      } else {
+        CollectionMetadata {
+          state
+        } trailing: {
+          Text(bytes).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+        }
       }
       if let info, !complete, let ratio = NextEngine.progress(done: info.done, total: info.total) {
         ProgressView(value: ratio).tint(tint).accessibilityLabel(Text(tr("下载")))
@@ -1334,12 +1378,16 @@ import UniformTypeIdentifiers
     HStack(spacing: 0) {
       if !work.chapters.isEmpty {
         Button { chapters = true } label: {
-          HStack(spacing: 4) {
-            Image(systemName: "list.bullet.rectangle")
-            if !grid && !size.isAccessibilityCategory { Text(tr("章节")) }
-            Text(String(work.chapters.count)).monospacedDigit()
-          }.font(.subheadline.weight(.medium)).frame(minWidth: 44, minHeight: 44)
+          ViewThatFits(in: .horizontal) {
+            HStack(spacing: 4) {
+              Image(systemName: "list.bullet.rectangle")
+              if !grid && !size.isAccessibilityCategory { Text(tr("章节")) }
+              Text(String(work.chapters.count)).monospacedDigit()
+            }.font(.subheadline.weight(.medium)).fixedSize()
+            ParkControlIcon(symbol: "list.bullet.rectangle")
+          }.frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
         }.buttonStyle(.plain).foregroundStyle(.secondary).accessibilityLabel(tr("下载的章节"))
+          .accessibilityValue(Text(String(work.chapters.count)))
           .accessibilityIdentifier("download-chapters")
       }
       Spacer(minLength: 0)
@@ -1369,16 +1417,31 @@ import UniformTypeIdentifiers
   }
 
   private var chapterSheet: some View {
-    VStack(spacing: 0) {
-      ParkTitleBar(backTitle: tr("返回"), title: tr("下载的章节"), back: { chapters = false })
+    DownloadedChaptersSheet(work: work, tr: tr, close: { chapters = false }, read: read) {
+      if work.media == "comic" { ComicExportActions(jobs: queue.exports, work: work, session: session, tr: tr) }
+    }
+  }
+}
+
+@MainActor struct DownloadedChaptersSheet<Actions: View>: View {
+  let work: LibraryWork
+  let tr: (String) -> String
+  let close: () -> Void
+  let read: (String) -> Void
+  @ViewBuilder let actions: () -> Actions
+
+  var body: some View {
+    ErokoSheet(title: tr("下载的章节"), closeTitle: tr("关闭"), close: close) {
+      EmptyView()
+    } content: {
       List {
         Section {
           Text(work.title).font(.headline).fixedSize(horizontal: false, vertical: true)
-          if work.media == "comic" { ComicExportActions(jobs: queue.exports, work: work, session: session, tr: tr) }
+          actions()
         }
         ForEach(work.chapters, id: \.id) { chapter in
           Button {
-            chapters = false
+            close()
             read(chapter.id)
           } label: {
             HStack(spacing: 10) {
@@ -1387,9 +1450,9 @@ import UniformTypeIdentifiers
               Spacer()
               Image(systemName: "chevron.forward").font(.caption.bold()).foregroundStyle(.secondary)
             }.frame(minHeight: 44).contentShape(Rectangle())
-          }.buttonStyle(.plain)
+          }.buttonStyle(.plain).parkListRow()
         }
       }.parkInsetList()
-    }.parkCanvas(ParkTone.mint)
+    }
   }
 }

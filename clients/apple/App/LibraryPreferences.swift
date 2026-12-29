@@ -102,7 +102,8 @@ private struct MissingRestoredSite:Identifiable {
                     if failed {
                         Label(tr("操作失败，请重试"), systemImage: "exclamationmark.circle").foregroundStyle(.red)
                         if candidate == nil && review == nil {
-                            Button { attempt += 1 } label: { Label(tr("重试"), systemImage: "arrow.clockwise") }.parkSecondary()
+                            Button { attempt += 1 } label: { Label(tr("重试"), systemImage: "arrow.clockwise") }
+                                .parkSecondary().controlSize(.large)
                         }
                     }
                     if busy { ProgressView().frame(maxWidth: .infinity) }
@@ -299,7 +300,7 @@ private struct MissingRestoredSite:Identifiable {
                             Spacer()
                             Label(tr("查看"), systemImage: "chevron.forward").font(.subheadline)
                         }.frame(minHeight: 44).contentShape(Rectangle())
-                    }.accessibilityIdentifier("backup-review-" + item.id)
+                    }.parkListRow().accessibilityIdentifier("backup-review-" + item.id)
                 }
                 if filtered.isEmpty { Text(tr("没有匹配的记录")).foregroundStyle(.secondary) }
             } header: { ErokoHeading(title: tr("内置站点"), icon: "shippingbox", count: missingSites.count) }
@@ -336,145 +337,154 @@ private struct MissingRestoredSite:Identifiable {
             Button {
                 restored = false; failed = false; message = nil; retryBackup = nil
                 missingSites = []; reviewingSite = nil; inventory.query = ""; siteFilter = ""; open = true
-            } label: { ErokoCommand(title: tr("备份与恢复"), icon: "externaldrive") }
+            } label: { ErokoCommand(title: tr("备份与恢复"), icon: "externaldrive") }.parkListRow()
         }
-            .sheet(isPresented: $open) {
-                VStack(alignment: .leading, spacing: 0) {
-                    HStack {
-                        Text(tr("备份与恢复")).font(.title2.bold()).accessibilityAddTraits(.isHeader)
-                        Spacer()
-                        Button(tr("完成")) { open = false }.parkSecondary().disabled(busy)
-                    }.parkHeader()
-                    List {
-                        Section {
-                            Button {
-                                library = true; settings = true; sources = true; credentials = false
-                                encrypt = true; password = ""; confirmation = ""
-                                creating = true
-                            } label: { ErokoCommand(title: tr("创建备份"), icon: "plus.circle") }
-                                .accessibilityIdentifier("backup-create")
-                            Button { picking = true } label: {
-                                ErokoCommand(title: tr("从文件恢复"), icon: "folder")
-                            }.accessibilityIdentifier("backup-import")
-                        } footer: {
-                            Text(tr("新自动备份使用本机密钥加密，仅可在本机恢复。")).font(.footnote)
-                        }
-                        if let url = retryBackup {
-                            Button(tr("重试")) { selectedBackup = url }
-                                .accessibilityIdentifier("backup-restore-retry")
-                        }
-                        if restored { Text(tr("恢复完成")).accessibilityIdentifier("backup-restored") }
-                        pendingSites
-                        Section {
-                            Picker(tr("自动备份"), selection: Binding(get: { inventory.hours }, set: { value in
-                                change { try await session.updateBackupInterval(value) }
-                            })) {
-                                ForEach([0, 12, 24, 72, 168], id: \.self) { value in
-                                    Text(tr([0:"关闭", 12:"每 12 小时", 24:"每天", 72:"每 3 天", 168:"每周"][value]!)).tag(value)
-                                }
-                            }.pickerStyle(.menu)
-                            Picker(tr("保留份数"), selection: Binding(get: { inventory.copies }, set: { value in
-                                change { try await session.updateBackupRetention(value) }
-                            })) {
-                                ForEach([1, 2, 3, 5, 10], id: \.self) { Text(String($0)).tag($0) }
-                            }.pickerStyle(.menu)
-                        }
-                        backupFiles
-                    }.parkInsetList().disabled(busy)
-                    if busy { ProgressView().padding(.horizontal) }
-                    if failed { Text(tr("操作失败，请重试")).padding(.horizontal) }
-                    if let message { Text(tr(message)).padding(.horizontal) }
+        .sheet(isPresented: $open) { backupSheet }
+    }
+
+    private var backupSheet: some View {
+        ErokoSheet(title: tr("备份与恢复"), closeTitle: tr("完成"), close: { if !busy { open = false } }) {
+            if busy { ProgressView() }
+        } content: {
+            AppleSettingsForm {
+                Section {
+                    Button {
+                        library = true; settings = true; sources = true; credentials = false
+                        encrypt = true; password = ""; confirmation = ""
+                        creating = true
+                    } label: { ErokoCommand(title: tr("创建备份"), icon: "plus.circle") }.parkListRow()
+                        .accessibilityIdentifier("backup-create")
+                    Button { picking = true } label: {
+                        ErokoCommand(title: tr("从文件恢复"), icon: "folder")
+                    }.parkListRow().accessibilityIdentifier("backup-import")
                 }
-                #if os(macOS)
-                .frame(minWidth: 470, minHeight: 430)
-                #endif
-                .nextCanvas().interactiveDismissDisabled(busy)
-                .sheet(item:$reviewingSite){item in
-                    RestoredSiteReviewPage(item:item,session:session,tr:tr,close:{reviewingSite=nil},
-                      resolved:{missingSites.removeAll{$0.id==item.id};reviewingSite=nil}).id(item.id)
+                if failed { Text(tr("操作失败，请重试")).foregroundStyle(.red) }
+                if let message { Text(tr(message)).foregroundStyle(.red) }
+                if let url = retryBackup {
+                    Button(tr("重试")) { selectedBackup = url }
+                        .accessibilityIdentifier("backup-restore-retry")
                 }
-                .task { do { try await refresh() } catch { if !Task.isCancelled { failed = true } } }
-                .fileImporter(isPresented: $picking, allowedContentTypes: [UTType(filenameExtension: "parkbak") ?? .data]) { result in
-                    switch result {
-                    case .success(let url): selectedBackup = url
-                    case .failure(let error):
-                        if (error as NSError).code != NSUserCancelledError { failed = true }
-                    }
+                if restored { Text(tr("恢复完成")).accessibilityIdentifier("backup-restored") }
+                pendingSites
+                Section {
+                    Picker(tr("自动备份"), selection: Binding(get: { inventory.hours }, set: { value in
+                        change { try await session.updateBackupInterval(value) }
+                    })) {
+                        ForEach([0, 12, 24, 72, 168], id: \.self) { value in
+                            Text(tr([0:"关闭", 12:"每 12 小时", 24:"每天", 72:"每 3 天", 168:"每周"][value]!)).tag(value)
+                        }
+                    }.pickerStyle(.menu)
+                    Picker(tr("保留份数"), selection: Binding(get: { inventory.copies }, set: { value in
+                        change { try await session.updateBackupRetention(value) }
+                    })) {
+                        ForEach([1, 2, 3, 5, 10], id: \.self) { Text(String($0)).tag($0) }
+                    }.pickerStyle(.menu).accessibilityIdentifier("backup-retention")
+                } footer: {
+                    Text(tr("新自动备份使用本机密钥加密，仅可在本机恢复。"))
                 }
-                .alert(tr("删除备份？"), isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }), presenting: removing) { url in
-                    Button(tr("删除"), role: .destructive) { change { try await session.deleteBackup(url) } }
-                    Button(tr("取消"), role: .cancel) {}
-                } message: { Text($0.lastPathComponent) }
-                .sheet(isPresented: Binding(get: { selectedBackup != nil }, set: { if !$0 { selectedBackup = nil } }),
-                       onDismiss: { password = "" }) {
-                    VStack(alignment: .leading, spacing: 12) {
-                        ErokoHeading(title: tr("恢复备份？"), icon: "arrow.counterclockwise")
-                        ScrollView {
-                            VStack(alignment: .leading, spacing: 16) {
-                                Text(verbatim: selectedBackup?.lastPathComponent ?? "").font(.headline).textSelection(.enabled)
-                                Text(tr("备份会与当前数据合并：收藏与进度保留合并规则，设置会被覆盖；如果包含登录与确认状态，也会替换对应站点的当前会话。"))
-                                SecureField(tr("备份密码（本机或未加密备份留空）"), text: $password)
-                                    .textFieldStyle(.roundedBorder).privacySensitive()
-                            }.erokoPanel()
-                        }
-                        HStack {
-                            Button(tr("取消"), role: .cancel) { selectedBackup = nil }
-                            Spacer()
-                            Button(tr("恢复")) {
-                                guard let url = selectedBackup else { return }
-                                selectedBackup = nil
-                                restore(url, password: password.isEmpty ? nil : password)
-                            }.parkPrimary().accessibilityIdentifier("backup-restore-confirm")
-                        }
-                    }.padding().nextCanvas()
-                    #if os(macOS)
-                    .frame(minWidth: 440, minHeight: 380)
-                    #endif
+                backupFiles
+            }
+        }
+        #if os(macOS)
+        .frame(minWidth: 470, minHeight: 430)
+        #endif
+        .disabled(busy).interactiveDismissDisabled(busy)
+        .sheet(item:$reviewingSite){item in
+            RestoredSiteReviewPage(item:item,session:session,tr:tr,close:{reviewingSite=nil},
+              resolved:{missingSites.removeAll{$0.id==item.id};reviewingSite=nil}).id(item.id)
+        }
+        .task { do { try await refresh() } catch { if !Task.isCancelled { failed = true } } }
+        .fileImporter(isPresented: $picking, allowedContentTypes: [UTType(filenameExtension: "parkbak") ?? .data]) { result in
+            switch result {
+            case .success(let url): selectedBackup = url
+            case .failure(let error):
+                if (error as NSError).code != NSUserCancelledError { failed = true }
+            }
+        }
+        .alert(tr("删除备份？"), isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }), presenting: removing) { url in
+            Button(tr("删除"), role: .destructive) { change { try await session.deleteBackup(url) } }
+            Button(tr("取消"), role: .cancel) {}
+        } message: { Text($0.lastPathComponent) }
+        .sheet(isPresented: Binding(get: { selectedBackup != nil }, set: { if !$0 { selectedBackup = nil } }),
+               onDismiss: { password = "" }) { restoreSheet }
+        .sheet(isPresented: $creating, onDismiss: { password = ""; confirmation = "" }) { createSheet }
+    }
+
+    private var restoreSheet: some View {
+        ErokoSheet(title: tr("恢复备份？"), closeTitle: tr("取消"), close: { selectedBackup = nil }) {
+            Button(tr("恢复")) {
+                guard let url = selectedBackup, !busy else { return }
+                selectedBackup = nil
+                restore(url, password: password.isEmpty ? nil : password)
+            }.accessibilityIdentifier("backup-restore-confirm")
+        } content: {
+            AppleSettingsForm {
+                Section {
+                    Text(verbatim: selectedBackup?.lastPathComponent ?? "")
+                        .font(.headline).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                    Text(tr("备份会与当前数据合并：收藏与进度保留合并规则，设置会被覆盖；如果包含登录与确认状态，也会替换对应站点的当前会话。"))
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-                .sheet(isPresented: $creating, onDismiss: { password = ""; confirmation = "" }) {
-                    VStack(alignment: .leading) {
-                        ErokoHeading(title: tr("备份内容"), icon: "shippingbox")
-                        ScrollView {
-                            VStack(alignment: .leading, spacing: 12) {
-                                Toggle(tr("书库"), isOn: $library)
-                                Toggle(tr("应用设置"), isOn: $settings)
-                                Toggle(tr("站点列表与站点设置"), isOn: $sources)
-                                Toggle(tr("站点登录与确认状态"), isOn: $credentials).disabled(!sources)
-                                if credentials { Text(tr("包括 Cookie、令牌、私有数据和敏感请求头。部分站点可能需要重新验证。")).font(.footnote) }
-                                Divider()
-                                Toggle(tr("密码加密"), isOn: $encrypt).disabled(credentials)
-                                if encrypt {
-                                    Text(tr("请妥善保管密码，遗失后无法恢复备份。")).font(.footnote)
-                                    SecureField(tr("备份密码"), text: $password).textFieldStyle(.roundedBorder).privacySensitive()
-                                    SecureField(tr("确认备份密码"), text: $confirmation).textFieldStyle(.roundedBorder).privacySensitive()
-                                    if !confirmation.isEmpty && !password.utf8.elementsEqual(confirmation.utf8) {
-                                        Text(tr("两次输入的密码不一致")).foregroundColor(.red)
-                                    }
-                                } else {
-                                    Text(tr("未加密的备份可被他人直接读取。")).foregroundColor(.red)
-                                }
-                            }.erokoPanel()
-                        }
-                        HStack {
-                            Button(tr("取消"), role: .cancel) { creating = false }.parkSecondary()
-                            Spacer()
-                            Button(tr("创建备份")) {
-                                let secret = encrypt ? password : nil
-                                creating = false
-                                change { try await session.createBackup(library: library, settings: settings, sources: sources,
-                                                                         credentials: credentials, password: secret) }
-                            }.parkPrimary().disabled((!library && !settings && !sources) ||
-                                      (encrypt && (password.isEmpty || !password.utf8.elementsEqual(confirmation.utf8))))
-                                .accessibilityIdentifier("backup-create-confirm")
-                        }
-                    }.padding().nextCanvas()
-                    .onChange(of: sources) { _, value in if !value { credentials = false } }
-                    .onChange(of: credentials) { _, value in if value { encrypt = true } }
-                    #if os(macOS)
-                    .frame(minWidth: 380, minHeight: 330)
-                    #endif
+                Section {
+                    SecureField(tr("备份密码"), text: $password).privacySensitive()
+                } footer: {
+                    Text(tr("备份密码（本机或未加密备份留空）"))
                 }
             }
+        }.disabled(busy).interactiveDismissDisabled(busy)
+        #if os(macOS)
+        .frame(minWidth: 440, minHeight: 380)
+        #endif
+    }
+
+    private var createSheet: some View {
+        let matching = password.utf8.elementsEqual(confirmation.utf8)
+        let canCreate = (library || settings || sources) && (!credentials || (sources && encrypt))
+            && (!encrypt || (!password.isEmpty && matching))
+        return ErokoSheet(title: tr("备份内容"), closeTitle: tr("取消"), close: { creating = false }) {
+            Button(tr("创建备份")) {
+                let secret = encrypt ? password : nil
+                creating = false
+                change { try await session.createBackup(library: library, settings: settings, sources: sources,
+                                                         credentials: credentials, password: secret) }
+            }.disabled(!canCreate).accessibilityIdentifier("backup-create-confirm")
+        } content: {
+            AppleSettingsForm {
+                Section {
+                    Toggle(tr("书库"), isOn: $library)
+                    Toggle(tr("应用设置"), isOn: $settings)
+                    Toggle(isOn: $sources) {
+                        Text(tr("站点列表与站点设置")).fixedSize(horizontal: false, vertical: true)
+                    }
+                    Toggle(isOn: $credentials) {
+                        Text(tr("站点登录与确认状态")).fixedSize(horizontal: false, vertical: true)
+                    }.disabled(!sources)
+                } footer: {
+                    if credentials {
+                        Text(tr("包括 Cookie、令牌、私有数据和敏感请求头。部分站点可能需要重新验证。"))
+                    }
+                }
+                Section {
+                    Toggle(tr("密码加密"), isOn: $encrypt).disabled(credentials)
+                    if encrypt {
+                        SecureField(tr("备份密码"), text: $password).privacySensitive()
+                        SecureField(tr("确认备份密码"), text: $confirmation).privacySensitive()
+                        if !confirmation.isEmpty && !matching {
+                            Text(tr("两次输入的密码不一致")).foregroundStyle(.red)
+                        }
+                    }
+                } footer: {
+                    if encrypt {
+                        Text(tr("请妥善保管密码，遗失后无法恢复备份。"))
+                    } else {
+                        Text(tr("未加密的备份可被他人直接读取。")).foregroundStyle(.red)
+                    }
+                }
+            }
+        }
+        .onChange(of: sources) { _, value in if !value { credentials = false } }
+        .onChange(of: credentials) { _, value in if value { encrypt = true } }
+        .disabled(busy).interactiveDismissDisabled(busy)
     }
 }
 
@@ -510,18 +520,19 @@ extension Notification.Name {
         }
     }
     var body:some View {
-        Section(header:Text(tr("阅读设置"))) {
-            Stepper(tr("每个站点的图片并发数")+" · "+String(concurrency),
-                value:Binding(get:{concurrency},set:{save(.concurrency($0))}),in:2...12)
-                .disabled(busy || !ready)
-            Stepper(tr("预加载页数")+" · "+String(preload),
-                value:Binding(get:{preload},set:{save(.preload($0))}),in:0...10)
-                .disabled(busy || !ready)
+        Section {
+            ParkCountPicker(title: tr("每个站点的图片并发数"), value: concurrency, range: 2...12) {
+                save(.concurrency($0))
+            }.disabled(busy || !ready).accessibilityIdentifier("reader-image-concurrency")
+            ParkCountPicker(title: tr("预加载页数"), value: preload, range: 0...10) {
+                save(.preload($0))
+            }.disabled(busy || !ready).accessibilityIdentifier("reader-preload")
             Toggle(tr("读完后删除"),isOn:Binding(get:{clean},set:{value in
                 if value {confirm=true} else{save(.deleteRead(false))}
             })).disabled(busy || !ready)
-            Text(tr("章节被标记为已读后删除它的下载（本地导入的作品除外）")).font(.caption)
             if failed {Button(tr("重试")){retry += 1}}
+        } footer: {
+            Text(tr("章节被标记为已读后删除它的下载（本地导入的作品除外）"))
         }.confirmationDialog(tr("读完后删除"),isPresented:$confirm,titleVisibility:.visible) {
             Button(tr("读完后删除"),role:.destructive){save(.deleteRead(true))}
             Button(tr("取消"),role:.cancel){}
@@ -580,7 +591,7 @@ extension Notification.Name {
                             Spacer()
                             Image(systemName: chosen == site.id ? "checkmark.circle.fill" : "circle")
                         }.frame(minHeight: 44).contentShape(Rectangle())
-                    }.buttonStyle(.plain).accessibilityAddTraits(chosen == site.id ? [.isSelected] : [])
+                    }.buttonStyle(.plain).parkListRow(.regular).accessibilityAddTraits(chosen == site.id ? [.isSelected] : [])
                 }
             }.parkInsetList().scrollDismissesKeyboard(.interactively)
             Button(role: .destructive) {
@@ -600,7 +611,7 @@ extension Notification.Name {
     }
 
     var body: some View {
-        Section(header: Text(tr("存储空间"))) {
+        Section {
             ForEach([true, false], id: \.self) { home in
                 Button {
                     perform {
@@ -610,11 +621,11 @@ extension Notification.Name {
                     }
                 } label: {
                     ErokoCommand(title: tr(home ? "主页数据缓存" : "媒体缓存"), icon: home ? "house" : "photo")
-                }
+                }.parkListRow()
             }
             Button { confirming = true } label: {
                 ErokoCommand(title: tr("删除已读章节的下载"), icon: "trash", destructive: true)
-            }
+            }.parkListRow()
                 .alert(tr("删除已读章节的下载"), isPresented: $confirming) {
                     Button(tr("取消"), role: .cancel) {}
                     Button(tr("删除"), role: .destructive) {
@@ -635,7 +646,7 @@ extension Notification.Name {
                 }
             } label: {
                 ErokoCommand(title: tr("清除某个站点的 Cookie"), icon: "globe")
-            }
+            }.parkListRow()
             .sheet(isPresented: $choosingSite) {
                 sitePicker
             }
@@ -649,7 +660,7 @@ private struct AppleSettingsForm<Content: View>: View {
 
     var body: some View {
         Form(content: content)
-            .formStyle(.grouped)
+            .formStyle(.grouped).parkListSpacing()
             .scrollContentBackground(.hidden)
             .scrollDismissesKeyboard(.interactively)
             .frame(maxWidth: 760).frame(maxWidth: .infinity)
@@ -688,7 +699,7 @@ private struct AppleSettingsForm<Content: View>: View {
         } label: {
             LabeledContent(access.tr("自定义 DoH")) {
                 Text(URL(string: savedEndpoint)?.host ?? access.tr("关闭"))
-                    .privacySensitive().foregroundStyle(.secondary).lineLimit(1)
+                    .privacySensitive().foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
         }
         .accessibilityIdentifier("network-doh")
@@ -700,38 +711,33 @@ private struct AppleSettingsForm<Content: View>: View {
     private var editor: some View {
         let endpoint = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         let valid = validSiteDoh(endpoint: endpoint)
-        return ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                ErokoHeading(title: access.tr("自定义 DoH"), icon: "network")
-                TextField("https://1.1.1.1/dns-query", text: $draft)
-                    .accessibilityIdentifier("doh-address")
-                    .accessibilityLabel(access.tr("自定义 DoH"))
-                    .privacySensitive().autocorrectionDisabled()
-                    #if os(iOS)
-                    .textInputAutocapitalization(.never).keyboardType(.URL)
-                    #endif
-                    .textFieldStyle(.roundedBorder)
-                Text(access.tr("优先通过此服务解析站点和媒体域名，失败时不回退。留空恢复默认。"))
-                    .font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                if !valid {
-                    Text(access.tr("请输入有效的公网 HTTPS DoH 地址"))
-                        .font(.footnote).foregroundStyle(.red)
+        return ErokoSheet(title: access.tr("自定义 DoH"), closeTitle: access.tr("取消"), close: { editing = false }) {
+            Button(access.tr("保存")) {
+                guard configureSiteDoh(endpoint: endpoint) else { return }
+                savedEndpoint = endpoint
+                editing = false
+            }.disabled(!valid || endpoint == savedEndpoint)
+        } content: {
+            AppleSettingsForm {
+                Section {
+                    TextField("https://1.1.1.1/dns-query", text: $draft)
+                        .accessibilityIdentifier("doh-address")
+                        .accessibilityLabel(access.tr("自定义 DoH"))
+                        .privacySensitive().autocorrectionDisabled()
+                        #if os(iOS)
+                        .textInputAutocapitalization(.never).keyboardType(.URL)
+                        #endif
+                    if !valid {
+                        Text(access.tr("请输入有效的公网 HTTPS DoH 地址"))
+                            .font(.footnote).foregroundStyle(.red)
+                    }
+                } footer: {
+                    Text(access.tr("优先通过此服务解析站点和媒体域名，失败时不回退。留空恢复默认。"))
                 }
-                HStack {
-                    Button(access.tr("取消")) { editing = false }.parkSecondary()
-                    Spacer()
-                    Button(access.tr("保存")) {
-                        guard configureSiteDoh(endpoint: endpoint) else { return }
-                        savedEndpoint = endpoint
-                        editing = false
-                    }.parkPrimary().disabled(!valid || endpoint == savedEndpoint)
-                }
-            }.padding()
+            }
         }
-        .scrollDismissesKeyboard(.interactively)
-        #if os(iOS)
-        .presentationDetents([.medium, .large])
-        #else
+        .parkCompactSheet()
+        #if os(macOS)
         .frame(minWidth: 420, minHeight: 290)
         #endif
     }
@@ -768,11 +774,17 @@ private struct AppleSettingsForm<Content: View>: View {
             ))
             .accessibilityIdentifier("app-update-automatic")
             if updates.status == .current {
-                Label(access.tr("软件已是最新版本"), systemImage: "checkmark.circle.fill")
-                    .foregroundStyle(.secondary).font(.subheadline)
+                Label {
+                    Text(access.tr("软件已是最新版本")).foregroundStyle(.primary)
+                } icon: {
+                    Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+                }.font(.subheadline.weight(.medium))
             } else if failed {
-                Label(access.tr(updates.status == .invalid ? "软件版本信息无效" : "无法检查软件更新，请检查网络后重试"),
-                      systemImage: "exclamationmark.circle").font(.subheadline)
+                Label {
+                    Text(access.tr(updates.status == .invalid ? "软件版本信息无效" : "无法检查软件更新，请检查网络后重试"))
+                } icon: {
+                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                }.font(.subheadline)
             }
             if updates.available == nil {
                 releaseLink(AppRelease.latestPage)
@@ -819,6 +831,70 @@ private struct AppleSettingsForm<Content: View>: View {
     }
 }
 
+@MainActor private struct SubscriptionPreferences: View {
+    @ObservedObject var access: LibraryAccess
+    let session: ProgressSession?
+    private var hours: Int { access.privacy?.subscriptionHours ?? 0 }
+    private var enabled: Bool { access.privacy?.subscriptionNotifications == true }
+    #if os(iOS)
+    @ObservedObject private var scheduler = SubscriptionScheduler.shared
+    @State private var requesting = false
+    @State private var notice: String?
+    #endif
+
+    var body: some View {
+        Section(header: Label(access.tr("订阅与通知"), systemImage: "bell.fill")
+            .font(.subheadline.weight(.semibold)).foregroundStyle(ParkTone.tangerine).textCase(nil)) {
+            Picker(access.tr("自动检查订阅"), selection: Binding(get: { hours }, set: { value in
+                Task {
+                    await access.updatePreference("subscriptionUpdateHours", json: String(value))
+                    if hours == value { await SubscriptionScheduler.shared.schedule(hours: value) }
+                }
+            })) {
+                ForEach(Array(Set([0, 1, 3, 6, 12, 24, hours])).sorted(), id: \.self) { item in
+                    Text(item == 0 ? access.tr("关闭") :
+                        access.tr("每 {hours} 小时").replacingOccurrences(of: "{hours}", with: String(item))).tag(item)
+                }
+            }.pickerStyle(.menu).accessibilityIdentifier("subscription-interval")
+            #if os(iOS)
+            if scheduler.schedulingFailed { Text(access.tr("系统未安排后台刷新，仍可手动检查订阅。")) }
+            Toggle(access.tr("订阅系统通知"), isOn: Binding(get: { enabled }, set: { value in
+                notice = nil
+                if value { requesting = true }
+                else { Task { await access.updatePrivacy("subscriptionNotifications", enabled: false) } }
+            }))
+            .disabled(requesting || session == nil)
+            .task(id: requesting) {
+                guard requesting, let session else { return }
+                defer { requesting = false }
+                do {
+                    guard try await SubscriptionNotifications.shared.requestPermission() else {
+                        notice = "需要通知权限才能发送更新提醒"
+                        return
+                    }
+                    try Task.checkCancellation()
+                    await access.updatePrivacy("subscriptionNotifications", enabled: true)
+                    if enabled { try await SubscriptionNotifications.shared.deliver(session) }
+                } catch {
+                    if !Task.isCancelled { notice = siteMessage(error) }
+                }
+            }
+            if let notice { Text(access.tr(notice)).font(.footnote) }
+            #else
+            Toggle(access.tr("订阅通知"), isOn: Binding(get: { enabled }, set: { value in
+                Task { await access.updatePrivacy("subscriptionNotifications", enabled: value) }
+            }))
+            #endif
+            if enabled {
+                Toggle(access.tr("通知中显示内容标题"), isOn: Binding(
+                    get: { access.privacy?.subscriptionNotificationPreview == true },
+                    set: { value in Task { await access.updatePrivacy("subscriptionNotificationPreview", enabled: value) } }
+                ))
+            }
+        }
+    }
+}
+
 @MainActor struct AppleSettingsPanel: View {
     @ObservedObject var access: LibraryAccess
     let session: ProgressSession?
@@ -834,7 +910,6 @@ private struct AppleSettingsForm<Content: View>: View {
     @State private var searchTranslationSettings=false
     @State private var shortVideoSettings = false
     @State private var runtimeLog = false
-    @State private var subscriptionSettings = false
     @State private var proxy = ""
     @State private var invalidProxy = false
     #if os(macOS)
@@ -871,7 +946,8 @@ private struct AppleSettingsForm<Content: View>: View {
     private func searchLabels(_ topic: Topic) -> [String] {
         let labels: [String] = switch topic {
         case .appearance: ["强调色", "主题", "跟随系统", "浅色", "深色"] + accents.map { $0.1 }
-        case .privacy: ["模糊封面", "安全屏幕", "应用锁", "通知显示预览", "订阅与通知设置", "离开多久后重新锁定"]
+        case .privacy: ["模糊封面", "安全屏幕", "应用锁", "离开多久后重新锁定", "订阅与通知设置", "自动检查订阅",
+                        "订阅系统通知", "订阅通知", "通知显示预览", "通知中显示内容标题"]
         case .reading: ["短视频设置", "每个站点的图片并发数", "预加载页数", "读完后删除"]
         case .language: ["界面语言", "自动翻译可见内容", "内容翻译", "目标语言", "翻译包管理"]
         case .network: ["HTTP 代理", "自定义 DoH", "DNS", "省流量模式", "未设置（使用系统网络 / VPN）"]
@@ -924,9 +1000,9 @@ private struct AppleSettingsForm<Content: View>: View {
                                     Text(note).font(.footnote).foregroundStyle(.secondary)
                                 }
                             }.fixedSize(horizontal: false, vertical: true)
-                        }.padding(.vertical, 5).frame(minHeight: 52).contentShape(Rectangle())
+                        }.frame(minHeight: 52).contentShape(Rectangle())
                     }
-                    .listRowBackground(NextTheme.paper(scheme))
+                    .parkListRow(.large).listRowBackground(NextTheme.paper(scheme))
                     .accessibilityIdentifier("settings-" + String(describing: item))
                     .disabled(session == nil && (item == .reading || item == .storage || item == .about))
                 }
@@ -978,7 +1054,7 @@ private struct AppleSettingsForm<Content: View>: View {
                     AppleReaderImageSettings(session: session, tr: access.tr)
                     if InstalledSources.library != nil {
                         Section(header: Text(access.tr("短视频"))) {
-                            Button { shortVideoSettings = true } label: { ErokoCommand(title: access.tr("短视频设置"), icon: "play.rectangle") }
+                            Button { shortVideoSettings = true } label: { ErokoCommand(title: access.tr("短视频设置"), icon: "play.rectangle") }.parkListRow()
                         }
                     }
                 }
@@ -993,14 +1069,14 @@ private struct AppleSettingsForm<Content: View>: View {
             case .about:
                 Section {
                     HStack(spacing: 16) {
-                        LibraryMark()
+                        LibraryMark(size: 44)
                         VStack(alignment: .leading, spacing: 4) {
                             Text("Eroko").font(.headline)
                             if !access.appUpdates.installed.isEmpty {
                                 Text(access.appUpdates.installed).foregroundStyle(.secondary)
                             }
                         }
-                    }.padding(.vertical, 6)
+                    }.parkListRow(.large)
                 }
                 AppUpdateSection(access: access)
                 if let repository = URL(string: "https://github.com/RickyUKI/Eroko") {
@@ -1021,16 +1097,8 @@ private struct AppleSettingsForm<Content: View>: View {
             }
             if access.failed { Text(access.tr("保存失败，请重试")).foregroundColor(.red) }
         }
+        .accentColor(access.privacy?.seedColor.map { Color(parkRGB: $0) } ?? NextTheme.tint(scheme))
         .disabled(access.busy)
-        .sheet(isPresented: $subscriptionSettings) {
-            if let session {
-                SubscriptionPage(session: session, locale: access.locale, incognito: access.privacy?.incognito == true,
-                    tr: access.tr, back: { subscriptionSettings = false }, fromSettings: true)
-                #if os(macOS)
-                .frame(minWidth: 460, minHeight: 390)
-                #endif
-            }
-        }
         .sheet(isPresented:$searchTranslationSettings){
           if let session{SearchTranslationPanel(session:session,library:nil,original:nil,tr:access.tr,close:{searchTranslationSettings=false},accepted:{_ in})}
         }
@@ -1046,36 +1114,40 @@ private struct AppleSettingsForm<Content: View>: View {
             if let session { AppleRuntimeLogPage(session: session, tr: access.tr) }
         }
         .sheet(isPresented: $editProxy) {
-            VStack(alignment: .leading, spacing: 12) {
-                ErokoHeading(title: access.tr("HTTP 代理"), icon: "network")
-                TextField(access.tr("填写代理主机:端口，留空表示不使用"), text: $proxy)
-                    .accessibilityIdentifier("proxy-address").privacySensitive().autocorrectionDisabled()
-                    #if os(iOS)
-                    .textInputAutocapitalization(.never).keyboardType(.URL)
-                    #endif
-                    .textFieldStyle(.roundedBorder).onChange(of: proxy) { invalidProxy = false }
-                if invalidProxy { Text(access.tr("代理地址格式无效，请填写主机:端口")) }
-                if access.failed { Text(access.tr("保存失败，请重试")) }
-                HStack {
-                    Button(access.tr("取消")) { editProxy = false }.parkSecondary()
-                    Spacer()
-                    Button(access.tr("保存")) {
-                        let value = proxy.trimmingCharacters(in: .whitespacesAndNewlines)
-                        guard value.isEmpty || ProgressSession.proxySummary(value) != nil else { invalidProxy = true; return }
-                        Task {
-                            guard let encoded = try? JSONEncoder().encode(value) else { return }
-                            await access.updatePreference("proxy", json: String(decoding: encoded, as: UTF8.self))
-                            if !access.failed { editProxy = false }
-                        }
-                    }.parkPrimary()
+            ErokoSheet(title: access.tr("HTTP 代理"), closeTitle: access.tr("取消"), close: { editProxy = false }) {
+                Button(access.tr("保存")) {
+                    let value = proxy.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard value.isEmpty || ProgressSession.proxySummary(value) != nil else { invalidProxy = true; return }
+                    Task {
+                        guard let encoded = try? JSONEncoder().encode(value) else { return }
+                        await access.updatePreference("proxy", json: String(decoding: encoded, as: UTF8.self))
+                        if !access.failed { editProxy = false }
+                    }
                 }
-            }.padding().disabled(access.busy).interactiveDismissDisabled(access.busy)
+            } content: {
+                AppleSettingsForm {
+                    Section {
+                        TextField("127.0.0.1:8080", text: $proxy)
+                            .accessibilityLabel(access.tr("HTTP 代理"))
+                            .accessibilityIdentifier("proxy-address").privacySensitive().autocorrectionDisabled()
+                            #if os(iOS)
+                            .textInputAutocapitalization(.never).keyboardType(.URL)
+                            #endif
+                            .onChange(of: proxy) { invalidProxy = false }
+                        if invalidProxy { Text(access.tr("代理地址格式无效，请填写主机:端口")).foregroundStyle(.red) }
+                        if access.failed { Text(access.tr("保存失败，请重试")).foregroundStyle(.red) }
+                    } footer: {
+                        Text(access.tr("填写代理主机:端口，留空表示不使用"))
+                    }
+                }
+            }.disabled(access.busy).interactiveDismissDisabled(access.busy)
                 .onDisappear { proxy = "" }
+                .parkCompactSheet()
         }
     }
 
     @ViewBuilder private var appearance: some View {
-        Section(header: Label(access.tr("外观"), systemImage: "paintpalette.fill").font(.subheadline.weight(.semibold)).foregroundStyle(ParkTone.iris).textCase(nil)) {
+        Section {
             Picker(access.tr("主题"), selection: Binding(get: { access.privacy?.themeMode ?? 0 }, set: { mode in
                 Task { await access.updatePreference("themeMode", json: String(mode)) }
             })) {
@@ -1109,7 +1181,7 @@ private struct AppleSettingsForm<Content: View>: View {
     }
 
     @ViewBuilder private var privacy: some View {
-        Section(header: Label(access.tr("隐私与安全"), systemImage: "lock.fill").font(.subheadline.weight(.semibold)).foregroundStyle(ParkTone.mint).textCase(nil)) {
+        Section {
             Toggle(access.tr("模糊封面"), isOn: Binding(
                 get: { access.privacy?.blurCovers == true },
                 set: { value in Task { await access.updatePrivacy("blurCovers", enabled: value) } }
@@ -1133,24 +1205,12 @@ private struct AppleSettingsForm<Content: View>: View {
                     Text(access.tr("15 分钟")).tag(900)
                 }.pickerStyle(.menu)
             }
-            Toggle(access.tr("订阅通知"), isOn: Binding(
-                get: { access.privacy?.subscriptionNotifications == true },
-                set: { value in Task { await access.updatePrivacy("subscriptionNotifications", enabled: value) } }
-            ))
-            Toggle(access.tr("通知显示预览"), isOn: Binding(
-                get: { access.privacy?.subscriptionNotificationPreview == true },
-                set: { value in Task { await access.updatePrivacy("subscriptionNotificationPreview", enabled: value) } }
-            ))
         }
-        if session != nil {
-            Section(header: Label(access.tr("订阅与通知"), systemImage: "bell.fill").font(.subheadline.weight(.semibold)).foregroundStyle(ParkTone.tangerine).textCase(nil)) {
-                Button { subscriptionSettings = true } label: { ErokoCommand(title: access.tr("订阅与通知设置"), icon: "bell") }
-            }
-        }
+        SubscriptionPreferences(access: access, session: session)
     }
 
     @ViewBuilder private var network: some View {
-        Section(header: Label(access.tr("网络"), systemImage: "network").font(.subheadline.weight(.semibold)).foregroundStyle(ParkTone.ocean).textCase(nil)) {
+        Section {
             Picker(access.tr("省流量模式"), selection: Binding(
                 get: { access.privacy?.savingMode ?? .off },
                 set: { (mode: DataSavingMode) in
@@ -1160,20 +1220,24 @@ private struct AppleSettingsForm<Content: View>: View {
                 Text(access.tr("普通省流")).tag(DataSavingMode.standard)
                 Text(access.tr("超级省流")).tag(DataSavingMode.searchOnly)
             }.pickerStyle(.menu).disabled(access.busy)
-            Button(access.tr("HTTP 代理")) {
+            Button {
                 proxy = access.privacy?.proxy ?? ""
                 invalidProxy = false
                 editProxy = true
+            } label: {
+                let stored = access.privacy?.proxy ?? ""
+                LabeledContent(access.tr("HTTP 代理")) {
+                    Text(stored.isEmpty ? access.tr("未设置（使用系统网络 / VPN）") :
+                        ProgressSession.proxySummary(stored) ?? access.tr("代理地址格式无效，请填写主机:端口"))
+                        .foregroundStyle(.secondary).privacySensitive().fixedSize(horizontal: false, vertical: true)
+                }
             }
-            let stored = access.privacy?.proxy ?? ""
-            Text(stored.isEmpty ? access.tr("未设置（使用系统网络 / VPN）") :
-                ProgressSession.proxySummary(stored) ?? access.tr("代理地址格式无效，请填写主机:端口")).font(.caption).privacySensitive()
             SiteDohSettings(access: access)
         }
     }
 
     @ViewBuilder private var language: some View {
-        Section(header: Text(access.tr("语言"))) {
+        Section {
             Picker(access.tr("界面语言"), selection: Binding(
                 get: { access.privacy?.language.flatMap { $0 == "system" ? nil : $0 } ?? "" },
                 set: { value in
@@ -1194,14 +1258,14 @@ private struct AppleSettingsForm<Content: View>: View {
         }
         if session != nil, InstalledSources.library != nil {
             Section(header: Text(access.tr("内容翻译"))) {
-                Button { searchTranslationSettings = true } label: { ErokoCommand(title: access.tr("目标语言"), icon: "globe") }
+                Button { searchTranslationSettings = true } label: { ErokoCommand(title: access.tr("目标语言"), icon: "globe") }.parkListRow()
                 Toggle(access.tr("自动翻译可见内容"), isOn: Binding(get: { access.privacy?.autoTranslateContent == true }, set: { active in
                     Task { await access.updatePreference("autoTranslateContent", json: String(active)) }
                 }))
                 Text(access.tr("翻译时，所选标题、简介、标签、评论、正文、字幕、弹幕及搜索词会发送给 Google 翻译。已命中当前语言词包的内容不发送；账号凭据、Cookie 和阅读记录不作为翻译数据发送。")).font(.caption)
             }
             Section(header: Text(access.tr("官方标签翻译包"))) {
-                Button { dictionaries = true } label: { ErokoCommand(title: access.tr("翻译包管理"), icon: "books.vertical") }
+                Button { dictionaries = true } label: { ErokoCommand(title: access.tr("翻译包管理"), icon: "books.vertical") }.parkListRow()
             }
         }
     }
@@ -1214,7 +1278,7 @@ private struct AppleSettingsForm<Content: View>: View {
             ParkSearchField(title: access.tr("搜索"), text: $search.interests, clearTitle: access.tr("清空"), submit: {})
             if options.isEmpty { Text(access.tr("没有匹配的记录")).foregroundStyle(.secondary) }
         } header: {
-            ErokoHeading(title: access.tr("首页兴趣"), icon: "square.grid.2x2", count: categories.count)
+            Text(access.tr("已选择 {value0} 项").replacingOccurrences(of: "{value0}", with: String(categories.count)))
         }
         Section {
             ForEach(options) { option in
@@ -1234,7 +1298,7 @@ private struct AppleSettingsForm<Content: View>: View {
                     } icon: {
                         Image(systemName: option.symbol).foregroundStyle(option.tint)
                     }
-                }.frame(minHeight: 44).disabled(categories.count == 1 && categories.contains(option.id))
+                }.disabled(categories.count == 1 && categories.contains(option.id))
             }
         }
     }

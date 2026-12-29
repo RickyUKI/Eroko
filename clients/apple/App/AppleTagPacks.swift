@@ -31,16 +31,23 @@ import SwiftUI
           Text(tr("仅下载本站当前语言的标签词库；可在“搜索与翻译”的“翻译包管理”中选择站点和语言，下载或删除词包。")).font(.caption)
           Button { perform(.install) } label: {
             Label(tr("立即下载"), systemImage: "arrow.down.circle.fill")
+              .frame(maxWidth: .infinity)
           }.parkPrimary()
           if let failed {
             Text(tr(failed == .install ? "翻译包安装失败，请重试" : "操作失败，请重试"))
-            Button(tr("重试")) { perform(failed) }
+            Button(tr("重试")) { perform(failed) }.parkSecondary().controlSize(.large)
           }
-          Menu(tr("不再提醒")) {
-            Button(tr("本站不再提醒")) { perform(.ignoreSite) }
-            Button(tr("所有站点不再提醒")) { perform(.ignoreAll) }
-          }
-          Button(tr("下次提醒")) { guides.deferred.insert(key.source); finish() }
+          ParkFlowLayout(spacing: 16, lineSpacing: 4) {
+            Menu {
+              Button(tr("本站不再提醒")) { perform(.ignoreSite) }
+              Button(tr("所有站点不再提醒")) { perform(.ignoreAll) }
+            } label: {
+              ErokoCommand(title: tr("不再提醒"), icon: "chevron.down")
+            }.menuIndicator(.hidden)
+            Button { guides.deferred.insert(key.source); finish() } label: {
+              ErokoCommand(title: tr("下次提醒"), icon: "clock")
+            }
+          }.buttonStyle(.plain)
         }.padding(ParkGap.page).disabled(busy)
       }
     }.task(id: revision) {
@@ -227,11 +234,16 @@ import SwiftUI
       }.parkInsetList().disabled(operation != nil)
       .safeAreaInset(edge: .bottom) {
         if total > 0 {
-          HStack(spacing: 12) {
+          VStack(spacing: 4) {
             ProgressView(value: Double(completed), total: Double(total))
-            Text("\(completed) / \(total)").font(.footnote.monospacedDigit())
-            Button { userCancelled = true; operation?.cancel() } label: { Label(tr("取消"), systemImage: "stop.fill") }.parkSecondary()
-          }.padding(ParkGap.page)
+            HStack(spacing: 12) {
+              Text("\(completed) / \(total)").font(.footnote.monospacedDigit())
+              Spacer(minLength: 0)
+              Button { userCancelled = true; operation?.cancel() } label: {
+                ErokoCommand(title: tr("取消"), icon: "stop.fill")
+              }.buttonStyle(.plain)
+            }
+          }.padding(.horizontal, ParkGap.page).padding(.vertical, 8)
         }
       }
     }

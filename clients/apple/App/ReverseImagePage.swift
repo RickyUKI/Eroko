@@ -381,8 +381,8 @@ private actor PictureDecoder {
             })) {
               Label { Text(engine.name ?? engine.key).lineLimit(nil).fixedSize(horizontal: false, vertical: true) } icon: {
                 ParkSiteAvatar(key: engine.key, name: engine.name ?? engine.key, brandColor: engine.brandColor, size: 28)
-              }.frame(minHeight: 44)
-            }.toggleStyle(.switch).disabled(querying)
+              }
+            }.toggleStyle(.switch).parkListRow(.regular).disabled(querying)
           }
         } header: { Text(tr("选择服务（可多选）")) } footer: {
           Text(tr("点击搜索后，图片会上传至所选服务；请勿上传私人或敏感图片"))
@@ -569,7 +569,7 @@ private actor PictureDecoder {
             Button(role: .destructive) { erase = [entry.id] } label: {
               ParkControlIcon(symbol: "trash").foregroundStyle(.red)
             }.accessibilityLabel(tr("删除") + " · " + entry.time)
-          }.buttonStyle(.plain)
+          }.buttonStyle(.plain).parkListRow(.regular)
         }
       }.parkInsetList()
     }.task{await readHistory()}
@@ -603,21 +603,27 @@ private struct ReversePreview:View {
   @State private var failed=false
   @State private var attempt=0
   var body:some View {
-    VStack {
-      ParkBack(tr("返回"),action:close)
+    ErokoSheet(title: tr("预览图"), closeTitle: tr("关闭"), close: close, actions: {}) {
       if let image {
         ErokoPicture(pixels: image, title: tr("预览图"), open: nil, maximumZoom: 6)
+      } else {
+        List {
+          if let u = URL(string: address), ["https","http"].contains(u.scheme?.lowercased() ?? ""),
+             let host = u.host, !host.isEmpty, u.user == nil, u.password == nil {
+            Section(header: Text(host).textCase(nil)) {
+              ReverseRowAction(title: tr("在浏览器中打开"), icon: "safari") {
+                openURL(u) { if !$0 { failed = true } }
+              }
+              if failed { Text(tr("无法打开原站")) }
+            }
+          } else if !address.hasPrefix("data:") {
+            Text(tr("无法打开原站"))
+          } else if failed {
+            ReverseRowAction(title: tr("图片加载失败，点击重试"), icon: "arrow.clockwise") { attempt += 1 }
+          } else { ProgressView().frame(maxWidth: .infinity) }
+        }.parkInsetList()
       }
-      else if let u=URL(string:address),["https","http"].contains(u.scheme?.lowercased() ?? ""),u.host != nil,u.user==nil,u.password==nil {
-        ReversePrimaryAction(title: tr("在浏览器中打开"), icon: "safari") {
-          openURL(u) { if !$0 { failed = true } }
-        }
-        if failed {Text(tr("无法打开原站"))}
-      } else if failed {
-        ReverseRowAction(title: tr("图片加载失败，点击重试"), icon: "arrow.clockwise") { attempt += 1 }
-      }
-      else {ProgressView()}
-    }.padding().task(id:attempt){
+    }.task(id:attempt){
       guard address.hasPrefix("data:") else{return}
       do {
         guard address.utf8.count<=524_288,let comma=address.firstIndex(of:","),

@@ -91,9 +91,9 @@ import ImageIO
                     ForEach(shown) { track in
                       Button(track.name) { selected = track.id; subtitle = "" }
                     }
-                  } label: { choice(section.name, icon: "music.note.list") }.buttonStyle(.plain)
+                  } label: { choice(tr("当前曲目"), name: section.name, icon: "music.note.list") }.buttonStyle(.plain)
                 } else {
-                  Label(section.name, systemImage: "waveform").font(.headline).lineLimit(3)
+                  Label(section.name, systemImage: "waveform").font(.headline).fixedSize(horizontal: false, vertical: true)
                 }
                 if section.id != current {
                   Button { select(section.id, 0) } label: {
@@ -104,7 +104,7 @@ import ImageIO
               if let node {
                 Menu {
                   ForEach(rows) { row in Button(row.name) { subtitle = row.id } }
-                } label: { choice(node.name, icon: "captions.bubble") }.buttonStyle(.plain)
+                } label: { choice(tr("字幕"), name: node.name, icon: "captions.bubble") }.buttonStyle(.plain)
               }
             }.padding(16).nextTransportPanel()
             if wait || (node != nil && loaded != request && !failed) { ProgressView().frame(maxWidth: .infinity) }
@@ -128,13 +128,16 @@ import ImageIO
       catch{if !Task.isCancelled{failed=true;wait=false}}
     }
   }
-  private func choice(_ name: String, icon: String) -> some View {
+  private func choice(_ title: String, name: String, icon: String) -> some View {
     HStack {
-      Image(systemName: icon).foregroundStyle(NextTheme.tint(scheme))
-      Text(name).lineLimit(2).truncationMode(.middle)
-      Spacer()
-      Image(systemName: "chevron.up.chevron.down").font(.caption.bold())
+      Image(systemName: icon).foregroundStyle(NextTheme.tint(scheme)).accessibilityHidden(true)
+      VStack(alignment: .leading, spacing: 4) {
+        Text(title).font(.caption).foregroundStyle(.secondary)
+        Text(verbatim: name).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+      }.frame(maxWidth: .infinity, alignment: .leading)
+      Image(systemName: "chevron.up.chevron.down").font(.caption.bold()).accessibilityHidden(true)
     }.font(.subheadline.weight(.medium)).frame(minHeight: 44).contentShape(Rectangle())
+      .accessibilityElement(children: .ignore).accessibilityLabel(title).accessibilityValue(name)
   }
 }
 
@@ -432,9 +435,14 @@ struct VoiceWorkInformation {
       HStack(spacing: 7) {
         Image(systemName: symbol)
         Text(tr(value.wrappedValue == "all" ? title : selected))
+          .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
         Image(systemName: "chevron.down").font(.caption2.bold())
-      }.font(.subheadline.weight(.medium)).frame(minHeight: 32)
-    }.parkSecondary().accessibilityLabel(Text(tr(title))).accessibilityValue(Text(tr(selected)))
+      }.font(.subheadline.weight(.semibold))
+        .foregroundStyle(value.wrappedValue == "all" ? Color.primary : NextTheme.tint(scheme))
+        .padding(.horizontal, 12).padding(.vertical, 4)
+        .frame(minHeight: 44).contentShape(Capsule())
+    }.buttonStyle(.plain).parkFilterPill(active: value.wrappedValue != "all")
+      .accessibilityLabel(Text(tr(title))).accessibilityValue(Text(tr(selected)))
   }
 
   private func downloadButton(_ node: VoiceNode) -> some View {

@@ -294,10 +294,11 @@ private struct RecordingCatalog {
   }
 
   @ViewBuilder private func volumeRow(_ part: RecordingVolume) -> some View {
-    if textSize >= .extraExtraExtraLarge {
+    ViewThatFits(in: .horizontal) {
+      if textSize < .extraExtraExtraLarge {
+        HStack(spacing: 8) { volumeActions(part) }
+      }
       VStack(alignment: .leading, spacing: 8) { volumeActions(part) }
-    } else {
-      HStack(spacing: 8) { volumeActions(part) }
     }
   }
 
@@ -325,8 +326,10 @@ private struct RecordingCatalog {
             Label(tr("文件") + " · MP4", systemImage: "folder")
           }.accessibilityIdentifier("record-to-files")
         } label: {
-          HStack(spacing: 6) { Image(systemName: "square.and.arrow.down"); Text(tr("保存")) }.frame(minHeight: 30).fixedSize()
-        }.parkSecondary().disabled(busy).accessibilityHint(tr("导出视频文件"))
+          Label(tr("保存"), systemImage: "square.and.arrow.down")
+            .font(.subheadline.weight(.semibold)).padding(.horizontal, 12).padding(.vertical, 4)
+            .frame(minHeight: 44).contentShape(Capsule())
+        }.buttonStyle(.plain).parkFilterPill(active: false).disabled(busy).accessibilityHint(tr("导出视频文件"))
           .accessibilityIdentifier("record-save-" + id)
         #else
         Button(tr("保存")) { beginSave(part, photos: false) }.parkSecondary().disabled(busy)

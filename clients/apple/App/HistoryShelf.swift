@@ -61,31 +61,31 @@ import SwiftUI
     @State private var busy = false
     @State private var revision = 0
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text(tr("屏蔽作者")).font(.headline)
-            Text(work.title)
-            if let authors {
-                if authors.isEmpty { Text(tr("本站未提供作者信息")) }
-                else {
-                    Picker(tr("作者"), selection: $chosen) {
-                        ForEach(authors,id: \.self) { Text($0).tag(Optional($0)) }
-                    }
+        ErokoSheet(title: tr("屏蔽作者"), closeTitle: tr("取消"), close: { dismiss() }) {
+            Button(tr("确定")) {
+                guard let chosen else { return }
+                busy = true
+                Task {
+                    defer { busy = false }
+                    do { try await session.blockHistoryWork(work, author: chosen); dismiss() } catch { failed = true }
                 }
-            } else if !failed { ProgressView() }
-            if failed { Button(tr("操作失败，请重试")) { revision += 1 } }
-            HStack {
-                Button(tr("取消")) { dismiss() }.keyboardShortcut(.cancelAction).parkEdgeBack { dismiss() }
-                Spacer()
-                Button(tr("确定")) {
-                    guard let chosen else { return }
-                    busy = true
-                    Task {
-                        defer { busy = false }
-                        do { try await session.blockHistoryWork(work, author: chosen); dismiss() } catch { failed = true }
+            }.keyboardShortcut(.defaultAction).disabled(chosen == nil)
+        } content: {
+            Form {
+                Text(work.title).font(.headline).fixedSize(horizontal: false, vertical: true)
+                if let authors {
+                    if authors.isEmpty { Text(tr("本站未提供作者信息")) }
+                    else {
+                        Section(tr("作者")) {
+                            Picker(tr("作者"), selection: $chosen) {
+                                ForEach(authors, id: \.self) { Text($0).tag(Optional($0)) }
+                            }.pickerStyle(.inline).labelsHidden()
+                        }
                     }
-                }.keyboardShortcut(.defaultAction).disabled(chosen == nil)
-            }
-        }.padding().disabled(busy).interactiveDismissDisabled(busy)
+                } else if !failed { ProgressView() }
+                if failed { Button(tr("操作失败，请重试")) { revision += 1 } }
+            }.formStyle(.grouped).parkListSpacing()
+        }.disabled(busy).interactiveDismissDisabled(busy)
         .task(id: revision) {
             failed = false
             do {
@@ -225,7 +225,7 @@ import SwiftUI
     var body: some View {
         VStack(spacing: 0) {
             if failed {
-                Button(tr("站点加载失败，请重试")) { revision += 1 }.parkSecondary()
+                Button(tr("站点加载失败，请重试")) { revision += 1 }.parkSecondary().controlSize(.large)
             } else if !loaded {
                 ProgressView()
             } else if let selected {
@@ -244,11 +244,14 @@ import SwiftUI
                             Spacer()
                             Image(systemName: "chevron.forward").font(.footnote.weight(.semibold))
                                 .foregroundStyle(.secondary)
-                        }.contentShape(Rectangle()).frame(minHeight: 44)
+                        }.frame(minHeight: 44).contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.plain).parkListRow()
                 }
+                .parkInsetList()
+                #if os(macOS)
                 .scrollContentBackground(.hidden)
+                #endif
             }
         }.frame(maxWidth: .infinity, maxHeight: .infinity)
         .onReceive(NotificationCenter.default.publisher(for: .parkHomeSiteVisibilityChanged)) { event in
@@ -327,7 +330,7 @@ import SwiftUI
                 } else if next {
                     Button(tr("加载更多")) { request(append: true) }
                 } else if items.isEmpty { Text(tr("暂无内容")) }
-            }
+            }.parkInsetList()
         }
         .onChange(of: folder) {
             clearPage()
@@ -540,6 +543,7 @@ private struct HistoryDay: Identifiable {
     let locale: String
     let incognito: Bool
     let tr: (String) -> String
+    let discover: () -> Void
     let resume: (LibraryWork, String) -> Void
     @Environment(\.dismiss) private var dismiss
     @Environment(\.sizeCategory) private var size
@@ -558,12 +562,13 @@ private struct HistoryDay: Identifiable {
     @State private var revision = 0
 
     init(session: ProgressSession, locale: String, incognito: Bool, tr: @escaping (String) -> String,
-         scope: Scope = .all, resume: @escaping (LibraryWork, String) -> Void) {
+         scope: Scope = .all, discover: @escaping () -> Void, resume: @escaping (LibraryWork, String) -> Void) {
         self.session = session
         self.locale = locale
         self.incognito = incognito
         self.tr = tr
         self._scope = State(initialValue: scope)
+        self.discover = discover
         self.resume = resume
     }
 
@@ -625,7 +630,7 @@ private struct HistoryDay: Identifiable {
             Text(tr("浏览历史")).font(.headline).accessibilityAddTraits(.isHeader)
             Spacer(minLength: 0)
             if selecting {
-                Button(tr("取消"), action: clearSelection).parkSecondary()
+                Button(tr("取消"), action: clearSelection).parkSecondary().controlSize(.large)
             } else if !history.snapshot.works.isEmpty {
                 CollectionLayoutButton(grid: history.grid, tr: tr, change: changeLayout)
                     .accessibilityIdentifier("history-layout")
@@ -652,44 +657,41 @@ private struct HistoryDay: Identifiable {
         VStack(spacing: 6) {
             ParkSearchField(title: tr("搜索历史"), text: $query, clearTitle: tr("清空"), submit: {})
                 .onChange(of: query) { changedFilter() }
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 18) {
-                    Menu {
-                        Picker(tr("内容范围"), selection: Binding(get: { scope }, set: {
-                            scope = $0
-                            source = nil
-                            changedFilter()
-                        })) {
-                            Text(tr("全部分类")).tag(Scope.all)
-                            ForEach(appleCategoryOptions.filter {
-                                scope == .domain($0.id) || history.snapshot.availableDomains.contains($0.id)
-                            }) { option in Text(tr(option.label)).tag(Scope.domain(option.id)) }
-                        }
-                    } label: { CollectionFilter(title: scopeTitle, icon: "square.grid.2x2", active: scope != .all) }
-                        .accessibilityIdentifier("history-domain")
-                    Divider().frame(height: 16)
-                    Menu {
-                        Picker(tr("站点"), selection: Binding(get: { source }, set: {
-                            source = $0
-                            changedFilter()
-                        })) {
-                            Text(tr("全部站点")).tag(String?.none)
-                            ForEach(history.sources, id: \.self) { key in
-                                Text(history.snapshot.siteNames[key] ?? key).tag(Optional(key))
-                            }
-                        }
-                    } label: {
-                        CollectionFilter(title: source.map { history.snapshot.siteNames[$0] ?? $0 } ?? tr("全部站点"),
-                                         icon: "globe", active: source != nil)
-                    }.accessibilityIdentifier("history-source")
-                    if source != nil || scope != .all || !query.isEmpty {
-                        Button(action: reset) {
-                            Label(tr("重置"), systemImage: "arrow.counterclockwise")
-                                .font(.subheadline.weight(.medium)).frame(minHeight: 44)
-                        }.foregroundStyle(NextTheme.tint(scheme))
+            ParkFlowLayout(spacing: 18, lineSpacing: 4) {
+                Menu {
+                    Picker(tr("内容范围"), selection: Binding(get: { scope }, set: {
+                        scope = $0
+                        source = nil
+                        changedFilter()
+                    })) {
+                        Text(tr("全部分类")).tag(Scope.all)
+                        ForEach(appleCategoryOptions.filter {
+                            scope == .domain($0.id) || history.snapshot.availableDomains.contains($0.id)
+                        }) { option in Text(tr(option.label)).tag(Scope.domain(option.id)) }
                     }
-                }.buttonStyle(.plain).fixedSize()
-            }.fixedSize(horizontal: false, vertical: true)
+                } label: { CollectionFilter(title: scopeTitle, icon: "square.grid.2x2", active: scope != .all) }
+                    .accessibilityIdentifier("history-domain")
+                Menu {
+                    Picker(tr("站点"), selection: Binding(get: { source }, set: {
+                        source = $0
+                        changedFilter()
+                    })) {
+                        Text(tr("全部站点")).tag(String?.none)
+                        ForEach(history.sources, id: \.self) { key in
+                            Text(history.snapshot.siteNames[key] ?? key).tag(Optional(key))
+                        }
+                    }
+                } label: {
+                    CollectionFilter(title: source.map { history.snapshot.siteNames[$0] ?? $0 } ?? tr("全部站点"),
+                                     icon: "globe", active: source != nil)
+                }.accessibilityIdentifier("history-source")
+                if source != nil || scope != .all || !query.isEmpty {
+                    Button(action: reset) {
+                        Label(tr("重置"), systemImage: "arrow.counterclockwise")
+                            .font(.subheadline.weight(.medium)).frame(minHeight: 44)
+                    }.foregroundStyle(NextTheme.tint(scheme))
+                }
+            }.buttonStyle(.plain).menuIndicator(.hidden)
         }
     }
 
@@ -701,7 +703,7 @@ private struct HistoryDay: Identifiable {
                 let empty = history.snapshot.works.isEmpty
                 ParkEmptyState(icon: "clock.arrow.circlepath", title: tr(empty ? "暂无浏览记录" : "没有匹配的记录"),
                     actionTitle: tr(empty ? "发现" : "重置"),
-                    action: { if empty { dismiss() } else { reset() } })
+                    action: { if empty { discover() } else { reset() } })
                     .padding(.top, 36)
             }
         } else {
@@ -711,7 +713,7 @@ private struct HistoryDay: Identifiable {
                     Text(String(day.rows.count)).font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
                 }
                 if history.grid {
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: size.isAccessibilityCategory ? 240 : 150),
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: size >= .extraExtraLarge ? 232 : 151),
                                                 spacing: 12, alignment: .top)], spacing: 12) {
                         entries(day.rows)
                     }
@@ -742,23 +744,19 @@ private struct HistoryDay: Identifiable {
     }
 
     private var selectionBar: some View {
-        HStack(spacing: 10) {
+        CollectionSelectionHeader(count: tr("已选择 {value0} 项").replacingOccurrences(of: "{value0}", with: String(selected.count))) {
             Button {
                 selected = HistoryVisible.toggleAll(history.ids, selected: selected)
             } label: {
                 Text(tr(HistoryVisible.all(history.ids, selected: selected) ? "取消全选" : "全选"))
                     .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
             }.disabled(history.ids.isEmpty)
-            Spacer(minLength: 0)
-            Text(tr("已选择 {value0} 项").replacingOccurrences(of: "{value0}", with: String(selected.count)))
-                .font(.subheadline.weight(.semibold).monospacedDigit())
-            Spacer(minLength: 0)
+        } trailing: {
             Button(role: .destructive) {
                 propose(history.filtered.filter { selected.contains($0.libraryID) })
-            } label: { ParkControlIcon(symbol: "trash") }
+            } label: { ParkControlIcon(symbol: "trash").foregroundStyle(.red) }
                 .accessibilityLabel(tr("删除")).disabled(selected.isEmpty)
-        }.padding(.horizontal, 16).padding(.vertical, 8).parkGlass()
-            .padding(.horizontal, ParkGap.page).padding(.vertical, 8)
+        }.collectionSelectionBar()
     }
 
     private func clearSelection() {
@@ -825,26 +823,38 @@ private struct HistoryDay: Identifiable {
     let details: () -> Void
     let open: () -> Void
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.sizeCategory) private var size
+
+    private var siteName: some View {
+        HStack(spacing: 6) {
+            ParkSiteAvatar(key: work.source, name: site, brandColor: nil, size: 22)
+            Text(work.source == "local" ? tr("本地") : site)
+                .font(.caption.weight(.semibold)).lineLimit(size.isAccessibilityCategory ? nil : 2)
+        }
+    }
 
     var body: some View {
         HStack(alignment: .center, spacing: 10) {
             Button(action: primary) {
                 VStack(alignment: .leading, spacing: 9) {
-                    HStack(spacing: 6) {
-                        ParkSiteAvatar(key: work.source, name: site, brandColor: nil, size: 22)
-                        Text(work.source == "local" ? tr("本地") : site)
-                            .font(.caption.weight(.semibold)).lineLimit(1)
-                        Spacer(minLength: 0)
-                        if selecting { CollectionMark(selected: marked) }
-                        else if let ms = work.historyMs {
+                    if !selecting, let ms = work.historyMs {
+                        CollectionMetadata {
+                            siteName
+                        } trailing: {
                             Text(Date(timeIntervalSince1970: Double(ms) / 1000), style: .time)
-                                .font(.caption.monospacedDigit()).foregroundStyle(.secondary).lineLimit(1)
+                                .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                        }
+                    } else {
+                        HStack(spacing: 6) {
+                            siteName
+                            Spacer(minLength: 0)
+                            if selecting { CollectionMark(selected: marked) }
                         }
                     }
                     Text(work.title).font(grid ? .subheadline.bold() : .headline)
-                        .lineLimit(grid ? 3 : 2).frame(maxWidth: .infinity, alignment: .leading)
+                        .lineLimit(size.isAccessibilityCategory ? nil : grid ? 3 : 2).frame(maxWidth: .infinity, alignment: .leading)
                     if let title = card?.history.chapterTitle, !title.isEmpty && title != work.title {
-                        Text(title).font(.footnote).foregroundStyle(.secondary).lineLimit(2)
+                        Text(title).font(.footnote).foregroundStyle(.secondary).lineLimit(size.isAccessibilityCategory ? nil : 2)
                     }
                     if let card, card.fraction > 0 {
                         ProgressView(value: Double(card.fraction)).tint(NextTheme.tint(scheme))

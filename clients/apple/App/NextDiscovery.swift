@@ -372,24 +372,27 @@ private enum DiscoveryRow: Identifiable {
     }
 
     @ViewBuilder private var filters: some View {
+        let dimension = scopeMenu(title: "内容范围", key: \.dimension,
+            labels: [("all", "全部"), ("twoD", "二次元"), ("threeD", "三次元")])
+        let media = scopeMenu(title: "媒体类型", key: \.media,
+            labels: [("all", "全部"), ("image", "图片"), ("video", "视频"), ("voice", "音频"), ("other", "其他")])
+        let translate = TranslationControls(page: translation, tr: tr, compact: true).parkRoundButton()
+        let refresh = Button { directory.refresh() } label: { ParkControlIcon(symbol: "arrow.clockwise") }
+            .parkRoundButton().accessibilityLabel(Text(tr("刷新")))
         ParkGlassGroup {
             ViewThatFits(in: .horizontal) {
-                filterControls
-                ScrollView(.horizontal, showsIndicators: false) { filterControls.fixedSize() }
+                HStack(spacing: 8) {
+                    dimension.fixedSize()
+                    media.fixedSize()
+                    Spacer(minLength: 0)
+                    translate
+                    refresh
+                }
+                VStack(spacing: 10) {
+                    HStack(spacing: 10) { dimension; translate }
+                    HStack(spacing: 10) { media; refresh }
+                }
             }
-        }
-    }
-
-    private var filterControls: some View {
-        HStack(spacing: 8) {
-            scopeMenu(title: "内容范围", key: \.dimension,
-                      labels: [("all", "全部"), ("twoD", "二次元"), ("threeD", "三次元")])
-            scopeMenu(title: "媒体类型", key: \.media,
-                      labels: [("all", "全部"), ("image", "图片"), ("video", "视频"), ("voice", "音频"), ("other", "其他")])
-            Spacer(minLength: 0)
-            TranslationControls(page: translation, tr: tr, compact: true).parkRoundButton()
-            Button { directory.refresh() } label: { ParkControlIcon(symbol: "arrow.clockwise") }
-                .parkRoundButton().accessibilityLabel(Text(tr("刷新")))
         }
     }
 
@@ -409,12 +412,14 @@ private enum DiscoveryRow: Identifiable {
             }
         } label: {
             HStack(spacing: 5) {
-                Text(tr(name)).font(.subheadline.weight(.semibold)).lineLimit(2).minimumScaleFactor(0.82)
+                Text(tr(name)).font(.subheadline.weight(.semibold)).fixedSize(horizontal: false, vertical: true)
                 Image(systemName: "chevron.down").font(.caption2.bold())
-            }.padding(.horizontal, 12)
+            }.padding(.horizontal, 12).padding(.vertical, 6)
                 .foregroundStyle(active == "all" ? Color.primary : NextTheme.tint(scheme))
-                .parkFilterPill(active: active != "all")
-        }.buttonStyle(.plain).accessibilityLabel(tr(title)).accessibilityValue(tr(name))
+                .frame(maxWidth: .infinity, minHeight: 44).contentShape(Capsule())
+        }.buttonStyle(.plain).menuIndicator(.hidden)
+            .parkFilterPill(active: active != "all")
+            .accessibilityLabel(tr(title)).accessibilityValue(tr(name))
     }
 
     private func categoryHeader(_ group: DiscoveryIndex.Group) -> some View {
@@ -423,16 +428,21 @@ private enum DiscoveryRow: Identifiable {
         return VStack(spacing: 12) {
             Divider()
             HStack(spacing: 6) {
-                if group.sources.count == 1, let only = group.sources.first {
-                    Button { open(only, nil) } label: {
-                        Label(tr(category.label), systemImage: category.symbol).font(.title2.bold())
-                            .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading).contentShape(Rectangle())
-                    }.buttonStyle(.plain).accessibilityIdentifier("home-domain-" + group.id)
+                if group.sources.count == 1 {
+                    Label(tr(category.label), systemImage: category.symbol).font(.title2.bold())
+                        .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
+                        .accessibilityAddTraits(.isHeader)
+                        .accessibilityIdentifier("home-domain-" + group.id)
                 } else if group.sources.isEmpty {
                     Button { references(group.id, group.catalogs) } label: {
-                        Label(tr(category.label), systemImage: category.symbol)
-                            .font(.title2.bold()).frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
+                        HStack {
+                            Label(tr(category.label), systemImage: category.symbol).font(.title2.bold())
+                            Spacer(minLength: 6)
+                            Image(systemName: "chevron.forward").font(.footnote.bold()).foregroundStyle(.secondary)
+                        }.frame(minHeight: 48).contentShape(Rectangle())
                     }.buttonStyle(.plain)
+                        .accessibilityLabel(tr(category.label) + " · " + tr("搜索作品资料"))
+                        .accessibilityIdentifier("domain-references:" + group.id)
                 } else {
                     Button { selection.toggle(group.id, session: session) } label: {
                         HStack(spacing: 9) {
@@ -452,7 +462,7 @@ private enum DiscoveryRow: Identifiable {
                         .accessibilityHint(tr(expanded ? "收起" : "展开"))
                         .accessibilityIdentifier("home-domain-" + group.id)
                 }
-                domainActions(group)
+                if !group.sources.isEmpty { domainActions(group) }
             }
         }.padding(.horizontal, ParkGap.page).padding(.top, 12).padding(.bottom, 2)
     }

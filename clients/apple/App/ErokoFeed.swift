@@ -228,7 +228,7 @@ import ParkCore
     return changed + bounds + (dateRanges[scope] != nil ? 1 : 0)
   }
 
-  private func tool(_ title: String, symbol: String, highlight: Bool = false, menu: Bool = false, count: Int = 0) -> some View {
+  private func toolLabel(_ title: String, symbol: String, menu: Bool = false, count: Int = 0) -> some View {
     HStack(spacing: 7) {
       Image(systemName: symbol).foregroundStyle(accent)
       Text(title).lineLimit(1)
@@ -237,7 +237,11 @@ import ParkCore
       }
       if menu { Image(systemName: "chevron.down").font(.caption2.bold()).foregroundStyle(.secondary) }
     }.font(.subheadline.weight(.semibold)).foregroundStyle(.primary)
-      .padding(.horizontal, 14).parkFilterPill(active: highlight)
+      .padding(.horizontal, 14).frame(minHeight: 44).contentShape(Capsule())
+  }
+
+  private func tool(_ title: String, symbol: String, count: Int = 0) -> some View {
+    toolLabel(title, symbol: symbol, count: count).parkFilterPill(active: count > 0)
   }
 
   /// Some sources call a feed "Popular" even when its actual order is by date.
@@ -314,16 +318,16 @@ import ParkCore
           ForEach(forms, id: \.0) { key, name in Text(tr(name)).tag(key) }
         }
       } label: {
-        tool(tr(forms.first { $0.0 == voiceForm }?.1 ?? "媒体类型"), symbol: "waveform", highlight: voiceForm != "all", menu: true)
-      }
+        toolLabel(tr(forms.first { $0.0 == voiceForm }?.1 ?? "媒体类型"), symbol: "waveform", menu: true)
+      }.menuIndicator(.hidden).parkFilterPill(active: voiceForm != "all")
       Menu {
         Picker(tr("语言"), selection: $voiceLanguage) {
           Text(tr("全部")).tag("all")
           ForEach(languages, id: \.0) { key, name in Text(tr(name)).tag(key) }
         }
       } label: {
-        tool(tr(languages.first { $0.0 == voiceLanguage }?.1 ?? "语言"), symbol: "globe", highlight: voiceLanguage != "all", menu: true)
-      }
+        toolLabel(tr(languages.first { $0.0 == voiceLanguage }?.1 ?? "语言"), symbol: "globe", menu: true)
+      }.menuIndicator(.hidden).parkFilterPill(active: voiceLanguage != "all")
     }.buttonStyle(.plain)
   }
 
@@ -350,11 +354,6 @@ import ParkCore
           if catalog?.hasSettings == true {
             Button { settingsPanel = .settings } label: { Label(tr("站点设置"), systemImage: "gearshape") }
           }
-          if site.category == "shortvideo", site.nativeVideo, catalog != nil, !awaitingSearch {
-            Button { shortStart = nil; showShorts = true } label: {
-              Label(tr("短视频模式"), systemImage: "play.rectangle")
-            }.accessibilityIdentifier("short-range")
-          }
         } label: { ParkControlIcon(symbol: "ellipsis") }
           .parkRoundButton().accessibilityLabel(tr("更多"))
       }.parkHeader()
@@ -368,6 +367,10 @@ import ParkCore
 
   @ViewBuilder private var controlsBar: some View {
     HStack(spacing: 8) {
+      if site.category == "shortvideo", site.nativeVideo, catalog != nil, !awaitingSearch {
+        Button { shortStart = nil; showShorts = true } label: { tool(tr("短视频模式"), symbol: "play.rectangle.fill") }
+          .accessibilityIdentifier("short-range")
+      }
       if let channel = directoryChannel {
         Button {
           searchingText = false
@@ -389,14 +392,11 @@ import ParkCore
             model.request(.retry)
           } else { showFilters = true }
         } label: {
-          tool(filterTitle, symbol: "slider.horizontal.3", highlight: count > 0, count: count)
+          tool(filterTitle, symbol: "slider.horizontal.3", count: count)
         }.accessibilityIdentifier("site-filter").disabled(catalog == nil || (model.loading && filters[scope] == nil))
       }
       if site.album, catalog != nil, startingLink == nil, !awaitingSearch, searching || feed != nil {
         Button { openAlbum() } label: { tool(tr("相册"), symbol: "photo.stack") }
-      }
-      if site.category == "shortvideo", site.nativeVideo, catalog != nil, !awaitingSearch {
-        Button { shortStart = nil; showShorts = true } label: { tool(tr("短视频模式"), symbol: "play.rectangle.fill") }
       }
       if !searchOnly && site.random && startingTag == nil && startingLink == nil {
         Button {
@@ -931,9 +931,8 @@ struct SiteCategorySelection {
       }
       Spacer()
       if site.search == true {
-        Button { typing = false; workSearch = true } label: {
-          Label(tr("搜索作品"), systemImage: "magnifyingglass").lineLimit(2)
-        }.parkSecondary().accessibilityIdentifier("directory-search-works")
+        Button { typing = false; workSearch = true } label: { ParkControlIcon(symbol: "magnifyingglass") }
+          .parkRoundButton().accessibilityLabel(tr("搜索作品")).accessibilityIdentifier("directory-search-works")
       }
     }.parkHeader()
   }
@@ -956,7 +955,7 @@ struct SiteCategorySelection {
           Text(current.map { label(field, $0) } ?? tr("选择分类")).foregroundStyle(.secondary)
           Image(systemName: "chevron.up.chevron.down").font(.caption.bold())
         }.frame(minHeight: 44).contentShape(Rectangle())
-      }.buttonStyle(.plain)
+      }.buttonStyle(.plain).parkListRow()
     }
   }
 
@@ -990,7 +989,7 @@ struct SiteCategorySelection {
                   Image(systemName: "chevron.forward").font(.caption.bold()).foregroundStyle(.secondary)
                 }
               }.frame(minHeight: 44).contentShape(Rectangle())
-            }.buttonStyle(.plain).accessibilityAddTraits(selected.contains(row.value) ? .isSelected : [])
+            }.buttonStyle(.plain).parkListRow().accessibilityAddTraits(selected.contains(row.value) ? .isSelected : [])
           }
         }
       } header: { Text(catalog.localized(option.label ?? option.key)).textCase(nil) }

@@ -199,7 +199,7 @@ enum InstalledSources {
         if rows.isEmpty {
           ParkEmptyState(icon: "magnifyingglass", title: tr("暂无内容"))
         } else {
-          LazyVGrid(columns: [GridItem(.adaptive(minimum: size.isAccessibilityCategory ? 300 : 255),
+          LazyVGrid(columns: [GridItem(size.isAccessibilityCategory ? .flexible(minimum: 0) : .adaptive(minimum: 255),
                                        spacing: 14, alignment: .top)], spacing: 12) {
             ForEach(rows) { site in directoryTile(site) }
           }.padding(.horizontal, ParkGap.page)
@@ -258,7 +258,7 @@ struct DiscoveryTab: View {
         Text(title).font(.body.weight(selected ? .bold : .medium)).lineLimit(1)
           .foregroundStyle(selected ? Color.primary : Color.secondary)
         Capsule().fill(selected ? NextTheme.accent : Color.clear).frame(height: 3)
-      }.fixedSize(horizontal: true, vertical: false).frame(minHeight: 44).contentShape(Rectangle())
+      }.fixedSize(horizontal: true, vertical: false).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
     }.buttonStyle(.plain).accessibilityAddTraits(selected ? .isSelected : [])
   }
 }
@@ -772,6 +772,31 @@ struct DiscoveryTab: View {
   }
 }
 
+/// All actions share the same width and grow together if a translation wraps.
+private struct SiteActionLayout: Layout {
+  private let spacing: CGFloat = 9
+
+  func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+    guard !subviews.isEmpty else { return .zero }
+    let count = CGFloat(subviews.count)
+    let gaps = spacing * (count - 1)
+    let width = proposal.width.flatMap { $0.isFinite ? $0 : nil }
+      ?? (subviews.map { $0.sizeThatFits(.unspecified).width }.max() ?? 0) * count + gaps
+    let cell = ProposedViewSize(width: max(0, width - gaps) / count, height: nil)
+    let height = subviews.map { $0.sizeThatFits(cell).height }.max() ?? 0
+    return CGSize(width: width, height: max(44, height))
+  }
+
+  func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+    guard !subviews.isEmpty else { return }
+    let step = (bounds.width + spacing) / CGFloat(subviews.count)
+    let cell = ProposedViewSize(width: max(0, step - spacing), height: bounds.height)
+    for (index, view) in subviews.enumerated() {
+      view.place(at: CGPoint(x: bounds.minX + CGFloat(index) * step, y: bounds.minY), proposal: cell)
+    }
+  }
+}
+
 @MainActor struct SiteOrderView: View {
   @Environment(SiteDisplayOrder.self) private var displayOrder
   @Environment(\.colorScheme) private var scheme
@@ -808,37 +833,38 @@ struct DiscoveryTab: View {
   @State private var pendingUpdate: ProgressSession.SiteUpdate?
 
   private var chosen: [ProgressSession.ManagedSite] { rows.filter { selected.contains($0.id) } }
+  private var selectionCount: String {
+    tr("已选 {count}").replacingOccurrences(of: "{count}", with: String(selected.count))
+  }
   private var removable: [ProgressSession.ManagedSite] { chosen.filter(\.thirdParty) }
   private var linkKeys: [String] { repository.filter { $0.linkVersion != nil }.compactMap(\.key) }
 
-  private func actionLabel(_ title: String, symbol: String, icon: Bool) -> some View {
-    HStack(spacing: 5) {
-      if icon { Image(systemName: symbol).foregroundStyle(NextTheme.tint(scheme)).accessibilityHidden(true) }
-      Text(tr(title)).foregroundStyle(.primary)
-    }.font(.subheadline.weight(.semibold)).fixedSize(horizontal: true, vertical: true)
-      .padding(.horizontal, 8).padding(.vertical, 6)
-      .frame(maxWidth: .infinity).parkFilterPill(active: false)
+  private func actionLabel(_ title: String, symbol: String) -> some View {
+    ViewThatFits(in: .horizontal) {
+      if typeSize < .xxLarge {
+        HStack(spacing: 5) {
+          Image(systemName: symbol).foregroundStyle(NextTheme.tint(scheme)).accessibilityHidden(true)
+          Text(title)
+        }.fixedSize()
+      }
+      Text(title).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+    }.font(.subheadline.weight(.semibold)).foregroundStyle(.primary)
+      .padding(.horizontal, 8).padding(.vertical, 4)
+      .frame(minWidth: 0, maxWidth: .infinity, minHeight: 44, maxHeight: .infinity)
+      .contentShape(Capsule())
   }
 
-  private func managementActions(icons: Bool) -> some View {
-    HStack(spacing: 9) {
-      Button { selecting = true } label: { actionLabel("批量操作", symbol: "checklist", icon: icons) }
-        .disabled(rows.isEmpty)
-      Button { adding = true } label: { actionLabel("添加站点", symbol: "plus", icon: icons) }
-      Button { checkUpdates() } label: {
-        actionLabel("检查更新", symbol: "arrow.triangle.2.circlepath", icon: icons)
-      }.accessibilityIdentifier("sites-check-updates")
-    }.buttonStyle(.plain)
-  }
-
-  @ViewBuilder private var actions: some View {
-    if selecting {
-      ParkFlowLayout(spacing: 8, lineSpacing: 6) {
-        Button(tr("取消")) { selecting = false; selected.removeAll() }
-        Button(tr(selected.count == rows.count ? "取消全选" : "全选")) {
-          selected = selected.count == rows.count ? [] : Set(rows.map(\.id))
-        }
-        Menu(tr("批量操作") + " (\(selected.count))") {
+  private var managementActions: some View {
+    SiteActionLayout {
+      if selecting {
+        let all = selected.count == rows.count
+        Button { selecting = false; selected.removeAll() } label: {
+          actionLabel(tr("取消"), symbol: "xmark")
+        }.parkFilterPill(active: false).accessibilityIdentifier("sites-batch-cancel")
+        Button { selected = all ? [] : Set(rows.map(\.id)) } label: {
+          actionLabel(tr(all ? "取消全选" : "全选"), symbol: all ? "circle" : "checkmark.circle")
+        }.parkFilterPill(active: false).accessibilityIdentifier("sites-batch-all")
+        Menu {
           Button(tr("启用")) { edit("enable") }
           Button(tr("停用")) { edit("disable") }
           Button(tr("置顶")) { edit("first") }
@@ -850,17 +876,65 @@ struct DiscoveryTab: View {
             }
           }
           Button(tr("卸载"), role: .destructive) { removing = true }.disabled(removable.isEmpty)
-        }.disabled(selected.isEmpty)
+        } label: {
+          actionLabel(tr("批量操作"), symbol: "checklist")
+        }.menuStyle(.button).menuIndicator(.hidden)
+          .parkFilterPill(active: false)
+          .accessibilityValue(Text(selectionCount))
+          .disabled(selected.isEmpty).accessibilityIdentifier("sites-batch-actions")
+      } else {
+        Button { selecting = true } label: { actionLabel(tr("批量操作"), symbol: "checklist") }
+          .parkFilterPill(active: false).disabled(rows.isEmpty).accessibilityIdentifier("sites-batch-start")
+        Button { adding = true } label: { actionLabel(tr("添加站点"), symbol: "plus") }
+          .parkFilterPill(active: false)
+        Button { checkUpdates() } label: {
+          if case .unavailable? = updater.status {
+            actionLabel(tr("重试"), symbol: "arrow.clockwise")
+          } else {
+            actionLabel(tr("检查更新"), symbol: "arrow.triangle.2.circlepath")
+          }
+        }.parkFilterPill(active: false).accessibilityIdentifier("sites-check-updates")
       }
+    }.buttonStyle(.plain)
+  }
+
+  @ViewBuilder private var actions: some View {
+    if typeSize.isAccessibilitySize {
+      ScrollView(.horizontal) { managementActions.fixedSize() }
+        .fixedSize(horizontal: false, vertical: true).scrollClipDisabled()
     } else {
-      ViewThatFits(in: .horizontal) {
-        managementActions(icons: true)
-        managementActions(icons: false)
-        ScrollView(.horizontal, showsIndicators: false) {
-          managementActions(icons: true).fixedSize()
-        }.scrollClipDisabled()
-      }
+      managementActions
     }
+  }
+
+  private func siteLabel(_ row: ProgressSession.ManagedSite) -> some View {
+    let delay = displayOrder.elapsed[row.id].map { "\(Int(($0 * 1000).rounded())) ms" }
+    let status = [delay, row.enabled ? nil : tr("未启用")].compactMap { $0 }.joined(separator: " · ")
+    return HStack(spacing: 12) {
+      ParkSiteAvatar(key: row.id, name: row.name, brandColor: nil, size: 32)
+      VStack(alignment: .leading, spacing: 3) {
+        Text(row.name).font(.body.weight(.medium))
+        if !status.isEmpty {
+          Text(status).font(.footnote.monospacedDigit()).foregroundStyle(.secondary)
+        }
+      }.multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+      Spacer(minLength: 0)
+    }
+  }
+
+  private func selectionRow(_ row: ProgressSession.ManagedSite) -> some View {
+    let included = selected.contains(row.id)
+    return Button {
+      if included { selected.remove(row.id) } else { selected.insert(row.id) }
+    } label: {
+      HStack(spacing: 8) {
+        siteLabel(row)
+        Image(systemName: included ? "checkmark.circle.fill" : "circle")
+          .font(.title2).foregroundStyle(included ? NextTheme.tint(scheme) : Color.secondary)
+          .frame(width: 44, height: 44).accessibilityHidden(true)
+      }.frame(minHeight: 48).contentShape(Rectangle())
+    }.buttonStyle(.plain).accessibilityAddTraits(included ? .isSelected : [])
+      .accessibilityIdentifier("site-select:" + row.id)
   }
 
   private func managedRow(_ row: ProgressSession.ManagedSite, index: Int) -> some View {
@@ -868,17 +942,7 @@ struct DiscoveryTab: View {
       ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
       : AnyLayout(HStackLayout(spacing: 8))
     return layout {
-      HStack(spacing: 12) {
-        ParkSiteAvatar(key: row.id, name: row.name, brandColor: nil, size: 32)
-        VStack(alignment: .leading, spacing: 4) {
-          Text(row.name).font(.body.weight(.medium)).fixedSize(horizontal: false, vertical: true)
-          if let elapsed = displayOrder.elapsed[row.id] {
-            Text("\(Int((elapsed * 1000).rounded())) ms").font(.footnote.monospacedDigit()).foregroundStyle(.secondary)
-          }
-          if !row.enabled { Text(tr("未启用")).font(.footnote).foregroundStyle(.secondary) }
-        }
-        Spacer(minLength: 0)
-      }
+      siteLabel(row)
       HStack(spacing: 10) {
         if typeSize.isAccessibilitySize {
           Text(tr("启用")).font(.subheadline)
@@ -939,10 +1003,7 @@ struct DiscoveryTab: View {
       }.font(.subheadline.weight(.medium)).fixedSize(horizontal: false, vertical: true)
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityIdentifier("sites-update-status")
-      if case .unavailable = status {
-        Button(tr("重试")) { checkUpdates() }.buttonStyle(.borderless)
-      }
-    }.frame(minHeight: 40).accessibilityElement(children: .contain)
+    }.accessibilityElement(children: .contain).parkListRow()
   }
 
   private var updateSummary: some View {
@@ -1005,7 +1066,11 @@ struct DiscoveryTab: View {
         ParkBack(tr("返回"), action: back)
         Text(tr("站点管理")).font(.headline)
         Spacer()
-        if !selecting {
+        if selecting {
+          Text(selectionCount).font(.subheadline.weight(.medium)).monospacedDigit()
+            .foregroundStyle(.secondary).multilineTextAlignment(.trailing)
+            .accessibilityIdentifier("sites-selected-count")
+        } else {
           Menu {
             Button(tr("分类顺序")) { categories = true }
             Button(tr("测速并自动排序")) { measuring = true }.disabled(rows.isEmpty)
@@ -1028,11 +1093,10 @@ struct DiscoveryTab: View {
       ParkGlassGroup {
         if checking {
           Button { updater.cancel() } label: {
-            Label(tr("取消"), systemImage: "xmark.circle")
-          }.parkSecondary().accessibilityIdentifier("sites-cancel-check")
+            actionLabel(tr("取消"), symbol: "xmark.circle")
+          }.buttonStyle(.plain).fixedSize().accessibilityIdentifier("sites-cancel-check")
         } else {
-          VStack(alignment: .leading, spacing: 8) { actions }
-            .parkSecondary().disabled(measuring)
+          actions.disabled(measuring)
         }
       }.tint(NextTheme.tint(scheme)).padding(.horizontal, ParkGap.page).padding(.vertical, 4)
       if measuring {
@@ -1060,7 +1124,7 @@ struct DiscoveryTab: View {
                   .foregroundStyle(NextTheme.tint(scheme)).frame(width: 32).accessibilityHidden(true)
                 Text(tr("自动检查"))
               }
-            }.disabled(measuring)
+            }.disabled(measuring).parkListRow()
           }
           if !updates.isEmpty { Section { updateList } }
           if !repository.isEmpty {
@@ -1087,15 +1151,13 @@ struct DiscoveryTab: View {
           }
         }
         ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
-          if selecting {
-            Toggle(row.name, isOn: Binding(get: { selected.contains(row.id) }, set: { value in
-              if value { selected.insert(row.id) } else { selected.remove(row.id) }
-            }))
-          } else {
-            managedRow(row, index: index)
-          }
+          Group {
+            if selecting { selectionRow(row) }
+            else { managedRow(row, index: index) }
+          }.alignmentGuide(.listRowSeparatorLeading) { _ in 44 }
+            .parkListRow(.regular)
         }
-      }.parkInsetList().contentMargins(.top, 8, for: .scrollContent).disabled(checking)
+      }.parkInsetList().disabled(checking)
         .refreshable {
           guard !busy, !selecting, !measuring, !checking else { return }
           checkUpdates()
@@ -1296,7 +1358,7 @@ struct DiscoveryTab: View {
             .accessibilityLabel(Text(tr("上移") + " " + label)).disabled(index == 0)
           Button { move(index, 1) } label: { ParkControlIcon(symbol: "arrow.down") }
             .accessibilityLabel(Text(tr("下移") + " " + label)).disabled(index + 1 == rows.count)
-        }.buttonStyle(.borderless)
+        }.buttonStyle(.borderless).parkListRow(.regular)
       }.parkInsetList()
     }.parkCanvas(ParkTone.iris)
     .disabled(saving).interactiveDismissDisabled(saving)

@@ -967,29 +967,26 @@ enum ShortCachePlan {
   @State private var failed=false
   @State private var attempt=0
   var body:some View {
-    VStack(spacing: 0) {
-      ParkTitleBar(backTitle: tr("返回"), title: tr("短视频设置"), back: close)
-      ScrollView {
-        VStack(alignment: .leading, spacing: 14) {
-          if failed {
-            Button { attempt += 1 } label: { Label(tr("重试"), systemImage: "arrow.clockwise") }.parkSecondary()
-          }
-          if ready {
-            VStack(spacing: 10) {
-              Stepper(value: Binding(get: { preload }, set: { set(true,$0) }), in: 0...20) {
-                Label(tr("预加载视频数") + " · " + String(preload), systemImage: "arrow.down.circle")
-              }.frame(minHeight: 44)
-              Divider()
-              Stepper(value: Binding(get: { retained }, set: { set(false,$0) }), in: 0...5) {
-                Label(tr("保留已看视频数") + " · " + String(retained), systemImage: "clock")
-              }.frame(minHeight: 44)
-            }.monospacedDigit().padding(16).nextTransportPanel()
+    ErokoSheet(title: tr("短视频设置"), closeTitle: tr("关闭"), close: close) {
+      if saving { ProgressView() }
+    } content: {
+      Form {
+        if failed {
+          Button { attempt += 1 } label: { Label(tr("重试"), systemImage: "arrow.clockwise") }.parkListRow()
+        }
+        if ready {
+          Section {
+            ParkCountPicker(title: tr("预加载视频数"), value: preload, range: 0...20) { set(true, $0) }
+              .accessibilityIdentifier("short-video-preload")
+            ParkCountPicker(title: tr("保留已看视频数"), value: retained, range: 0...5) { set(false, $0) }
+              .accessibilityIdentifier("short-video-retained")
+          } footer: {
             Text(tr("提前加载后续视频，保留最近看过的视频及缓冲。仅在当前页面有效；设为 0 可关闭，数量越多占用的内存和流量越多。"))
-              .font(.footnote).lineSpacing(4).foregroundStyle(.secondary)
-          } else if !failed { ProgressView().frame(maxWidth: .infinity) }
-        }.padding(ParkGap.page).frame(maxWidth: 580).frame(maxWidth: .infinity)
-      }
-    }.nextCanvas().disabled(saving).task(id:attempt){
+              .fixedSize(horizontal: false, vertical: true)
+          }
+        } else if !failed { ProgressView().frame(maxWidth: .infinity) }
+      }.formStyle(.grouped).parkListSpacing().scrollContentBackground(.hidden)
+    }.parkCompactSheet().disabled(saving).interactiveDismissDisabled(saving).task(id:attempt){
       do {let v=try await session.shortVideoLimits();try Task.checkCancellation();preload=v.preload;retained=v.retained;failed=false;ready=true;changed?(preload,retained)}
       catch{if !Task.isCancelled{failed=true}}
     }
@@ -1358,11 +1355,17 @@ struct MovieReader: View {
               }
             }
           } label: {
-            HStack(spacing: 5) {
-              Image(systemName: "slider.horizontal.3")
-              Text(lines[selected].label).lineLimit(1).frame(maxWidth: 84)
-            }.frame(minHeight: 36)
-          }.parkSecondary().disabled(changing)
+            HStack(spacing: 6) {
+              Image(systemName: "slider.horizontal.3").font(.system(size: 17, weight: .semibold))
+              if !textSize.isAccessibilityCategory && !lines[selected].label.isEmpty {
+                Text(lines[selected].label).font(.subheadline.weight(.semibold)).lineLimit(1)
+              }
+            }.padding(.horizontal, 12)
+              .frame(minWidth: 44, maxWidth: textSize.isAccessibilityCategory ? 44 : 124, minHeight: 44)
+              .foregroundStyle(NextTheme.tint(scheme)).contentShape(Capsule())
+          }.buttonStyle(.plain).parkFilterPill(active: false)
+            .accessibilityLabel(Text(lines[selected].label.isEmpty ? tr("更多") : lines[selected].label))
+            .disabled(changing)
         }
       }.parkHeader()
   }
@@ -1556,8 +1559,9 @@ struct MovieReader: View {
       changeTrack(tracks[index + 1], play: true, offset:0)
     }
     .sheet(isPresented: $showingQueue) {
-      VStack(spacing: 0) {
-        ParkTitleBar(backTitle: tr("返回"), title: tr("播放列表"), back: { showingQueue = false })
+      ErokoSheet(title: tr("播放列表"), closeTitle: tr("关闭"), close: { showingQueue = false }) {
+        EmptyView()
+      } content: {
         ScrollViewReader { proxy in
           List(tracks) { track in
             Button {
@@ -1566,10 +1570,10 @@ struct MovieReader: View {
             } label: {
               MediaFileLabel(name: track.name, kind: track.type, tr: tr, current: track.id == key.chapterId)
                 .padding(.vertical, 5)
-            }.buttonStyle(.plain).accessibilityAddTraits(track.id == key.chapterId ? .isSelected : []).id(track.id)
+            }.buttonStyle(.plain).parkListRow().accessibilityAddTraits(track.id == key.chapterId ? .isSelected : []).id(track.id)
           }.parkInsetList().onAppear { proxy.scrollTo(key.chapterId, anchor: .center) }
         }
-      }.nextCanvas()
+      }
     }
     .sheet(isPresented: $showingVoiceTimeline) {
       if let state = voiceTimeline, let choices = voiceCaptions, let session = playback.session {

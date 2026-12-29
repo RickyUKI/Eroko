@@ -62,35 +62,29 @@ import SwiftUI
     let group = rows.filter { $0.section == active.section }
     let boards = group.filter { $0.kind == active.kind }
     return VStack(alignment: .leading, spacing: 14) {
-      Menu {
-        ForEach(boards) { board in
-          Button { select(board) } label: {
-            if board.id == active.id { Label(boardLabel(board), systemImage: "checkmark") }
-            else { Text(boardLabel(board)) }
-          }
-        }
-      } label: {
-        HStack(spacing: 14) {
-          ParkSiteAvatar(key: active.site.key, name: active.site.name ?? active.site.key, brandColor: active.site.brandColor, size: 44)
-          VStack(alignment: .leading, spacing: 4) {
-            if active.label != (active.site.name ?? active.site.key) {
-              Text(active.site.name ?? active.site.key).font(.subheadline.weight(.medium)).foregroundStyle(.secondary)
+      if boards.count > 1 {
+        Menu {
+          ForEach(boards) { board in
+            Button { select(board) } label: {
+              if board.id == active.id { Label(boardLabel(board), systemImage: "checkmark") }
+              else { Text(boardLabel(board)) }
             }
-            Text(active.label).font(.title3.bold()).foregroundStyle(.primary)
-              .fixedSize(horizontal: false, vertical: true).multilineTextAlignment(.leading)
           }
-          Spacer(minLength: 0)
-          if boards.count > 1 {
-            Image(systemName: "chevron.up.chevron.down").font(.subheadline.bold()).foregroundStyle(.secondary)
-              .frame(width: 34, height: 34).parkGlass(in: Circle(), interactive: true)
-          }
-        }.contentShape(Rectangle())
-      }.buttonStyle(.plain).disabled(boards.count < 2).accessibilityIdentifier("chart-board")
+        } label: { boardHeader(active, selectable: true) }
+          .buttonStyle(.plain).menuIndicator(.hidden)
+          .accessibilityLabel(boardLabel(active)).accessibilityIdentifier("chart-board")
+      } else {
+        boardHeader(active, selectable: false)
+          .accessibilityElement(children: .combine).accessibilityIdentifier("chart-board")
+      }
       ParkGlassGroup {
-        ParkFlowLayout(spacing: 10, lineSpacing: 10) {
+        ParkAdaptiveActions {
           choice(active.category, charts.map(\.category), categoryName) { select(settings.board(in: charts, category: $0)) }
+            .accessibilityIdentifier("chart-category")
           choice(active.section, rows.map(\.section), sectionName) { select(settings.board(in: charts, category: active.category, section: $0)) }
+            .accessibilityIdentifier("chart-section")
           choice(active.kind, group.map(\.kind), kindName) { select(settings.board(in: charts, category: active.category, section: active.section, kind: $0)) }
+            .accessibilityIdentifier("chart-kind")
         }
       }
       if !active.metric.isEmpty {
@@ -98,6 +92,25 @@ import SwiftUI
           .fixedSize(horizontal: false, vertical: true)
       }
     }.disabled(busy).erokoPanel()
+  }
+
+  // Keep the entire label a single menu target. Glass on a nested glyph can
+  // become the menu's preview shape and shrink its hit area to the glyph.
+  private func boardHeader(_ board: SiteChart, selectable: Bool) -> some View {
+    let name = board.site.name ?? board.site.key
+    return HStack(spacing: 12) {
+      ParkSiteAvatar(key: board.site.key, name: name, brandColor: board.site.brandColor, size: 44)
+        .accessibilityHidden(true)
+      VStack(alignment: .leading, spacing: 3) {
+        Text(name).font(.headline).foregroundStyle(.primary)
+        if board.label != name { Text(board.label).font(.subheadline).foregroundStyle(.secondary) }
+      }.fixedSize(horizontal: false, vertical: true).multilineTextAlignment(.leading)
+        .frame(maxWidth: .infinity, alignment: .leading)
+      if selectable {
+        Image(systemName: "chevron.up.chevron.down").font(.subheadline.bold())
+          .foregroundStyle(NextTheme.tint(scheme)).accessibilityHidden(true)
+      }
+    }.frame(maxWidth: .infinity, minHeight: 52, alignment: .leading).contentShape(Rectangle())
   }
 
   private func select(_ board: SiteChart?) {
@@ -125,11 +138,11 @@ import SwiftUI
       }
     } label: {
       HStack(spacing: 5) {
-        Text(label(title)).font(.subheadline.weight(.medium))
+        Text(label(title)).font(.subheadline.weight(.medium)).fixedSize(horizontal: false, vertical: true)
         if values.count > 1 { Image(systemName: "chevron.down").font(.caption2.bold()) }
-      }.padding(.horizontal, 12).padding(.vertical, 9)
-        .foregroundStyle(NextTheme.tint(scheme)).frame(minHeight: 44).contentShape(Capsule())
-    }.buttonStyle(.plain).disabled(values.count <= 1)
+      }.padding(.horizontal, 12).padding(.vertical, 8)
+        .foregroundStyle(NextTheme.tint(scheme)).frame(maxWidth: .infinity, minHeight: 44).contentShape(Capsule())
+    }.buttonStyle(.plain).menuIndicator(.hidden).disabled(values.count <= 1)
       .parkGlass(in: Capsule(), interactive: values.count > 1)
   }
   private func sectionName(_ id: String) -> String { tr(id == "market" ? "市场排行榜" : "站点排行榜") }
@@ -282,20 +295,25 @@ private struct RankingFeed {
       }
     }
     .sheet(isPresented: $filters) {
-      PluginFilterForm(localize: chart.localized, definitions: definitions ?? [], values: values, tr: tr) { next, _, _, _ in
+      let options = definitions ?? []
+      let form = PluginFilterForm(localize: chart.localized, definitions: options, values: values, tr: tr) { next, _, _, _ in
         let state = try await session.rememberChart(chart, values: next)
         saved(state); values = next; resetFeed()
       }
+      if options.count == 1, let choices = options.first?.values, choices.count <= 4 {
+        form.parkCompactSheet()
+      } else { form }
     }
     .sheet(isPresented: $configuring) {
-      VStack(spacing: 0) {
-        ParkTitleBar(backTitle: tr("返回"), title: tr("排行榜配置"), back: { configuring = false })
+      ErokoSheet(title: tr("排行榜配置"), closeTitle: tr("关闭"), close: { configuring = false }, actions: { EmptyView() }) {
         List {
           Section(tr("详情站点")) {
             Menu {
                 Button(tr("源站优先")) { configure(detail: "") }
                 ForEach(candidates) { site in Button(site.name ?? site.key) { configure(detail: site.key) } }
             } label: { settingLabel(candidates.first { $0.key == settings.detailSources?[chart.category] }?.name ?? tr("源站优先"), icon: "doc.text.fill") }
+              .buttonStyle(.plain).menuIndicator(.hidden).parkListRow()
+              .accessibilityIdentifier("chart-detail-source")
           }
           Section(tr("搜索站点")) {
             if searchSiteError { Text(tr("站点加载失败，请重试")).foregroundStyle(.secondary) }
@@ -305,10 +323,12 @@ private struct RankingFeed {
                 Button(tr("域首选项")) { configure(search: "preferred") }
                 ForEach(searchSites) { site in Button(site.name ?? site.key) { configure(search: site.key) } }
             } label: { settingLabel(searchSites.first { $0.key == chosen }?.name ?? tr(chosen == "preferred" ? "域首选项" : "全部"), icon: "magnifyingglass") }
+              .buttonStyle(.plain).menuIndicator(.hidden).parkListRow()
+              .accessibilityIdentifier("chart-search-source")
           }
           if let error { Text(tr(error)) }
         }.parkInsetList()
-      }.nextCanvas().disabled(committing)
+      }.parkCompactSheet().disabled(committing).interactiveDismissDisabled(committing)
        .task {
          do {
            let options = try await session.searchScope(library, category: chart.category)
@@ -328,7 +348,7 @@ private struct RankingFeed {
         Spacer(minLength: 0)
         if let definitions, !definitions.isEmpty {
           Button { filters = true } label: { ParkControlIcon(symbol: "line.3.horizontal.decrease") }
-            .parkRoundButton().accessibilityLabel(tr("筛选"))
+            .parkRoundButton().accessibilityLabel(tr("筛选")).accessibilityIdentifier("chart-filters")
         }
         Button { replacing = true; revision += 1 } label: { ParkControlIcon(symbol: "arrow.clockwise") }
           .parkRoundButton().disabled(loading || committing).accessibilityLabel(tr("刷新"))
@@ -373,14 +393,17 @@ private struct RankingFeed {
   private func settingLabel(_ text: String, icon: String) -> some View {
     HStack(spacing: 12) {
       ParkGlyph(name: icon, tint: icon == "magnifyingglass" ? ParkTone.ocean : ParkTone.tangerine)
-      Text(text).foregroundStyle(.primary)
+      Text(text).foregroundStyle(.primary).multilineTextAlignment(.leading)
+        .fixedSize(horizontal: false, vertical: true)
       Spacer()
-      Image(systemName: "chevron.up.chevron.down").font(.footnote.weight(.bold))
-    }.frame(minHeight: 48)
+      Image(systemName: "chevron.up.chevron.down").font(.footnote.weight(.bold)).foregroundStyle(NextTheme.tint(scheme))
+    }.frame(minHeight: 44).contentShape(Rectangle())
   }
 
-  /// The cover and title share the primary action. Secondary actions have
-  /// independent hit targets and never change the height of the card.
+  /// The cover and title share the primary action. Keep secondary actions
+  /// separate, below the summary when large text needs the available width.
+  @Environment(\.dynamicTypeSize) private var typeSize
+
   private struct RowAction: Identifiable {
     let id: String
     let title: String
@@ -422,17 +445,20 @@ private struct RankingFeed {
 
   private func entry(_ item: RankingFeed.Entry) -> some View {
     let actions = actions(for: item)
+    let largeText = typeSize >= .xxLarge
+    let rowLayout = largeText ? AnyLayout(VStackLayout(alignment: .trailing, spacing: 4)) : AnyLayout(HStackLayout(spacing: 4))
+    let actionLayout = largeText ? AnyLayout(HStackLayout(spacing: 8)) : AnyLayout(VStackLayout(spacing: 2))
     let summary = ChartRowSummary(session: session, chart: chart, row: item.item,
                                   rank: item.item.rankingPosition ?? item.position + 1, tr: tr)
     return VStack(alignment: .leading, spacing: 8) {
-      HStack(spacing: 4) {
+      rowLayout {
         if let primary = actions.first {
           Button(action: primary.run) { summary }
             .buttonStyle(.plain).accessibilityHint(primary.title)
             .accessibilityIdentifier("chart-entry-" + String(item.position))
         } else { summary }
         if actions.count > 1 {
-          VStack(spacing: 2) {
+          actionLayout {
             ForEach(actions.dropFirst()) { action in
               Button(action: action.run) {
                 Image(systemName: action.symbol).font(.body.weight(.medium))
@@ -598,31 +624,38 @@ private struct RankingFeed {
         Image(systemName: on ? "checkmark.circle.fill" : "circle")
           .font(.title3).foregroundStyle(on ? Color.accentColor : Color.secondary.opacity(0.4))
       }.frame(minHeight: 44).contentShape(Rectangle())
-    }.buttonStyle(.plain).accessibilityAddTraits(selected == choice.value || members.contains(choice.value) ? .isSelected : [])
+    }.buttonStyle(.plain).parkListRow().accessibilityAddTraits(selected == choice.value || members.contains(choice.value) ? .isSelected : [])
   }
 
   @ViewBuilder private func commonFields(_ dimensions: [String]) -> some View {
     let labels = ["pages": "页数", "likes": "点赞数", "duration": "时长", "score": "评分", "favorites": "收藏数"]
     ForEach(dimensions, id: \.self) { dimension in
       if let rule = commonRules[dimension], let label = labels[dimension] {
-        VStack(alignment: .leading) {
+        VStack(alignment: .leading, spacing: 6) {
           Text(tr(label)).font(.headline)
           ForEach(["min", "max"].filter(rule.range.contains), id: \.self) { key in
-            TextField(tr(key == "min" ? "最小值" : "最大值"), text: Binding(
-              get: { limits[dimension]?[key] ?? "" },
-              set: { limits[dimension, default: [:]][key] = $0 }))
+            let title = tr(key == "min" ? "最小值" : "最大值")
+            LabeledContent(title) {
+              TextField(tr("不限"), text: Binding(
+                get: { limits[dimension]?[key] ?? "" },
+                set: { limits[dimension, default: [:]][key] = $0 }))
+                .multilineTextAlignment(.trailing).accessibilityLabel(title)
+            }.frame(minHeight: 44)
           }
           if !rule.sort.isEmpty {
-            Picker(tr("排序"), selection: Binding(get: { limits[dimension]?["order"] ?? "" }, set: { order in
-              if !order.isEmpty {
-                for other in SiteCommonRule.dimensions where other != dimension { limits[other]?["order"] = nil }
+            LabeledContent(tr("排序")) {
+              Picker(tr("排序"), selection: Binding(get: { limits[dimension]?["order"] ?? "" }, set: { order in
+                if !order.isEmpty {
+                  for other in SiteCommonRule.dimensions where other != dimension { limits[other]?["order"] = nil }
+                }
+                limits[dimension, default: [:]]["order"] = order
+              })) {
+                Text(tr("不限")).tag("")
+                if rule.sort.contains("asc") { Text(tr("升序")).tag("asc") }
+                if rule.sort.contains("desc") { Text(tr("降序")).tag("desc") }
               }
-              limits[dimension, default: [:]]["order"] = order
-            })) {
-              Text(tr("不限")).tag("")
-              if rule.sort.contains("asc") { Text(tr("升序")).tag("asc") }
-              if rule.sort.contains("desc") { Text(tr("降序")).tag("desc") }
-            }
+              .pickerStyle(.menu).labelsHidden()
+            }.frame(minHeight: 44)
           }
         }
       }
@@ -630,15 +663,14 @@ private struct RankingFeed {
   }
 
   var body: some View {
+    ErokoSheet(title: tr("筛选"), closeTitle: tr("取消"), close: { dismiss() },
+               closeID: "filter-close", actions: { EmptyView() }) {
+      filterContent
+    }.disabled(busy).interactiveDismissDisabled(busy)
+  }
+
+  private var filterContent: some View {
     VStack(spacing: 0) {
-      HStack(spacing: 12) {
-        ParkGlyph(name: "slider.horizontal.3", tint: ParkTone.iris)
-        Text(tr("筛选")).font(.title3.bold())
-        Spacer()
-        Button { dismiss() } label: { ParkControlIcon(symbol: "xmark") }
-          .parkRoundButton().accessibilityLabel(tr("取消")).accessibilityIdentifier("filter-close")
-          .parkEdgeBack { dismiss() }
-      }.parkHeader()
       List {
         if allowsDates {
           if let dates {
@@ -653,7 +685,7 @@ private struct RankingFeed {
             Button {
               let today = Calendar(identifier: .gregorian).startOfDay(for: Date())
               dates = today...today
-            } label: { Label(tr("日期范围"), systemImage: "calendar").frame(minHeight: 44) }
+            } label: { Label(tr("日期范围"), systemImage: "calendar") }
           }
         }
         ForEach(definitions) { option in
@@ -668,7 +700,7 @@ private struct RankingFeed {
                   Spacer()
                   Image(systemName: active == option.key ? "chevron.up" : "chevron.down").font(.caption.bold()).foregroundStyle(.secondary)
                 }.frame(minHeight: 44).contentShape(Rectangle())
-              }.buttonStyle(.plain).disabled(request == nil)
+              }.buttonStyle(.plain).parkListRow().disabled(request == nil)
               if active == option.key, let request {
                 RemoteFilterChoices(load: {
                   if let cached = choices[request], let end = expiry[request], end > Date() { return cached }
@@ -707,7 +739,7 @@ private struct RankingFeed {
         }
       }.parkInsetList()
       if failed { Label(tr("保存失败，请重试"), systemImage: "exclamationmark.circle").font(.footnote).foregroundStyle(.secondary) }
-      HStack(spacing: 12) {
+      ParkAdaptiveActions {
         Button {
           active = nil
           values = resetValues ?? SiteBrowseOptions.defaults(definitions)
@@ -715,7 +747,9 @@ private struct RankingFeed {
           limits = [:]
           if remember != nil { remember = false }
           failed = false
-        } label: { Label(tr("重置"), systemImage: "arrow.counterclockwise") }.parkSecondary().controlSize(.large)
+        } label: {
+          Label(tr("重置"), systemImage: "arrow.counterclockwise").frame(maxWidth: .infinity)
+        }.parkSecondary().controlSize(.large)
         Button {
           busy = true
           Task {
@@ -740,7 +774,7 @@ private struct RankingFeed {
           else { Label(tr("应用"), systemImage: "checkmark").frame(maxWidth: .infinity) }
         }.parkPrimary().accessibilityIdentifier("filter-apply")
       }.padding(.horizontal, ParkGap.page).padding(.vertical, 12)
-    }.parkCanvas(ParkTone.iris).disabled(busy).interactiveDismissDisabled(busy)
+    }
   }
 }
 
@@ -829,8 +863,9 @@ private struct RankingFeed {
                   ParkSiteAvatar(key: site.key, name: site.name ?? site.key, brandColor: site.brandColor, size: 26)
                   Text(site.name ?? site.key).font(.subheadline.weight(.medium)).lineLimit(1)
                   if sites.count > 1 { Image(systemName: "chevron.down").font(.caption.bold()) }
-                }.frame(minHeight: 44)
-              }.disabled(sites.count < 2 || loading).accessibilityLabel(tr("详情站点") + " " + (site.name ?? site.key))
+                }.padding(.horizontal, 12).frame(minHeight: 44).contentShape(Capsule())
+              }.buttonStyle(.plain).menuIndicator(.hidden).parkFilterPill(active: false)
+                .disabled(sites.count < 2 || loading).accessibilityLabel(tr("详情站点") + " " + (site.name ?? site.key))
             }
           }.parkHeader()
           ScrollView {
