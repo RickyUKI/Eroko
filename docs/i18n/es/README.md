@@ -1,61 +1,91 @@
-[简体中文](../../../README.md) · [繁體中文](../zh-Hant/README.md) · [日本語](../ja/README.md) · [한국어](../ko/README.md) · [English](../en/README.md) · [Español](README.md) · [Русский](../ru/README.md) · [العربية](../ar/README.md)
+<p align="center">
+  <img src="../../images/eroko/cover.svg" width="100%" alt="Eroko · iPhone, iPad, Mac">
+</p>
 
-<p align="center"><img src="../../images/eroko/cover.svg" alt="Eroko · iPhone · iPad · Mac" width="100%"></p>
+<p align="center" dir="ltr">
+  <a href="../../../README.md">简体中文</a>&nbsp;·&nbsp;<a href="../zh-Hant/README.md">繁體中文</a>&nbsp;·&nbsp;<a href="../ja/README.md">日本語</a>&nbsp;·&nbsp;<a href="../ko/README.md">한국어</a> &emsp;
+  <a href="../en/README.md">English</a>&nbsp;·&nbsp;<strong>Español</strong>&nbsp;·&nbsp;<a href="../ru/README.md">Русский</a>&nbsp;·&nbsp;<a href="../ar/README.md">العربية</a>
+</p>
 
-<p align="center"><strong>Eroko es una app de código abierto que reúne contenido para adultos de varios sitios en iPhone, iPad y Mac.</strong></p>
+<h1 align="center">Agregador de contenido para adultos · 18+</h1>
 
-Busca cómics, vídeos, novelas y obras de audio para adultos en varios sitios a la vez. Organiza tus favoritos y consulta las novedades en un solo lugar. Para proteger tu privacidad, puedes activar «Difuminar portadas» y «Bloqueo de la app».
+Eroko es una app de código abierto para iPhone, iPad y Mac. Busca vídeos, galerías, cómics, novelas y obras de audio para adultos en varios sitios a la vez. Gestiona tus favoritos, suscripciones y progreso de lectura en una sola biblioteca.
 
-> **18+** El contenido lo proporcionan y alojan sitios de terceros. Para usar Eroko debes tener al menos 18 años, haber alcanzado la mayoría de edad en tu lugar de residencia y respetar la legislación local.
+<p align="center">
+  <a href="https://github.com/RickyUKI/Eroko/releases/latest"><strong>Descargar&nbsp;IPA</strong></a> ·
+  <a href="PLATFORMS.md">Guía&nbsp;de&nbsp;instalación</a> ·
+  <a href="SITES.md">Catálogo&nbsp;de&nbsp;sitios</a> ·
+  <a href="https://github.com/RickyUKI/Eroko/issues">Informar&nbsp;de&nbsp;un&nbsp;problema</a>
+</p>
 
-[Descargar IPA](https://github.com/RickyUKI/Eroko/releases/latest) · [Plataformas e instalación](PLATFORMS.md) · [Catálogo de sitios](SITES.md) · [Informar de un problema](https://github.com/RickyUKI/Eroko/issues)
+> Debes tener al menos 18 años y haber alcanzado la mayoría de edad en tu lugar de residencia. Los sitios de terceros proporcionan y alojan el contenido. Respeta la legislación local y las normas de cada sitio.
 
-## Descarga y plataformas
-
-**iPhone / iPad** · iOS 17+ · iPadOS 17+
-
-Firma el IPA antes de instalarlo. Antes de actualizar, haz una copia de la biblioteca y conserva la identidad de firma y el identificador de la app para mantener el acceso a los datos.
-
-**Mac** · macOS 14+ · [Xcode](../../BUILD_APPLE.md)
-
-Compila Eroko desde el código fuente en Xcode. Elige el esquema Eroko y un Mac como destino.
-
-Si activas la comprobación automática, la gestión de sitios buscará actualizaciones de plugins al abrirse. Revisa el origen y la versión antes de confirmar. Los plugins compatibles se actualizan por separado.
+<p align="center" dir="ltr">
+  <a href="../../images/eroko/library.png"><img src="../../images/eroko/library.png" width="30%" alt="Biblioteca de favoritos"></a>&nbsp;&nbsp;
+  <a href="../../images/eroko/player.png"><img src="../../images/eroko/player.png" width="30%" alt="Reproducción de audio"></a>&nbsp;&nbsp;
+  <a href="../../images/eroko/downloads.png"><img src="../../images/eroko/downloads.png" width="30%" alt="Descargas para uso sin conexión"></a>
+</p>
+<p align="center"><sub>Biblioteca de favoritos　·　Reproducción de audio　·　Descargas para uso sin conexión<br>Capturas del simulador con contenido de ejemplo guardado en el dispositivo</sub></p>
 
 ## Primeros pasos
 
-1. En Explorar, elige una categoría y un sitio, o busca por obra, etiqueta, enlace o código.
-2. Abre una obra para leerla o verla. Guárdala en Favoritos o descárgala para usarla sin conexión.
+**iPhone / iPad** · iOS 17+ / iPadOS 17+<br>
+Descarga el IPA sin firmar desde la sección **Assets** de la [última versión](https://github.com/RickyUKI/Eroko/releases/latest). Fírmalo antes de instalarlo.
 
-## Controles de vídeo y iPhone Duo
+**Mac** · macOS 14+<br>
+Sigue la [guía de compilación](../../BUILD_APPLE.md#首次构建) para compilar la app desde el código fuente en Xcode. Elige el esquema Eroko y un Mac como destino.
 
-- **Gestos** · Toca dos veces a la izquierda o a la derecha para retroceder o avanzar 10 segundos. Toca dos veces en el centro para pausar o reanudar. Desliza el dedo en horizontal y suéltalo al llegar al tiempo deseado. Si una publicación tiene varios adjuntos, el gesto cambia de archivo. Para avanzar o retroceder, usa la barra de progreso o abre el vídeo a pantalla completa.
-- **Pantalla completa** · En el iPhone, incluida la pantalla exterior del iPhone Duo, al activar la pantalla completa en vertical, la app intenta girar a horizontal. La pantalla interior sigue la orientación del sistema.
-- **Con el dispositivo a medio abrir** · Si el pliegue es horizontal y hay espacio, el vídeo aparece arriba y los controles debajo. Si es vertical, el vídeo ocupa toda la pantalla y los controles evitan el pliegue.
-- **Cómics** · En el modo de lectura por páginas, activa «Mostrar dos páginas al desplegar». Si hay espacio, verás una página doble. Al cambiar de vista se conserva la página actual.
+> Haz una copia de la biblioteca antes de actualizar. Usa la misma identidad de firma y el mismo identificador de la app al instalar la nueva versión. La copia de la biblioteca excluye los archivos descargados.
 
-## Limitaciones y preguntas
+## Cómo usar Eroko
 
-La taberna envía los mensajes, el historial, la definición del personaje, tu perfil de rol y las entradas pertinentes del libro de mundo al servicio de IA que elijas. Puede haber cargos. Las conversaciones de incógnito no se guardan automáticamente, pero generar una respuesta sigue enviando este contexto. Consulta [la taberna y los libros de mundo](SITES.md).
+- **Elige tus sitios** · Activa y ordena los sitios que usas en «Gestionar sitios». En «Buscar actualizaciones» puedes actualizar los plugins compatibles por separado.
+- **Busca en varios sitios** · En «Explorar», busca por título, etiqueta o código. También puedes abrir una obra desde «Rankings» para ver su ficha y una vista previa.
+- **Organiza tus favoritos** · Agrupa obras de distintos sitios en «Favoritos» y consulta los capítulos nuevos en «Actualizaciones de la biblioteca». Descarga las obras que lo permitan para abrirlas sin conexión.
+- **Configura tu privacidad** · Activa el «Modo incógnito» en «Más». En «Privacidad y seguridad» puedes configurar «Bloqueo de la app», «Pantalla segura» y «Difuminar portadas».
 
-Las sugerencias en línea están desactivadas de forma predeterminada. Al activarlas, los sitios pueden recibir el texto antes de que envíes la búsqueda. El modo incógnito desactiva estas sugerencias y pausa las comprobaciones automáticas de suscripciones, biblioteca y actualizaciones.
+## Preguntas frecuentes
 
-La lectura, reproducción, comentarios, suscripciones y descargas dependen de cada sitio. Consulta las opciones disponibles en la app. Las actualizaciones de sitios pueden exigir actualizar la app.
+<details>
+<summary><strong>¿Tengo que reinstalar Eroko para actualizar los sitios?</strong></summary>
 
-La búsqueda por imagen envía imágenes al servicio elegido. El historial local no está cifrado. Las contraseñas y cookies son visibles al iniciar sesión manualmente. Ten cuidado al compartir pantalla.
+Los plugins compatibles se actualizan por separado. Comprueba el origen y la versión antes de confirmar la instalación. Los plugins de sitios, búsqueda por imagen y metadatos se publican en [ramas independientes](../../EROKO.md#独立站点更新). Los sitios añadidos a mano conservan su dirección de actualización original. Si usas la versión 0.10.6 o una anterior, actualiza primero la aplicación.
 
-**¿Cómo guardo favoritos y progreso?**
+</details>
 
-Exporta o restaura .parkbak en Más → Ajustes de la app → Almacenamiento → Copia y restauración. La restauración combina los datos y excluye las descargas. Puedes incluir opcionalmente el estado de acceso y confirmación de los sitios, incluidas las cookies, para usarlo en otro dispositivo. Las sesiones caducadas o vinculadas al dispositivo pueden requerir una nueva verificación. Las copias con cuentas de sitios o cookies requieren cifrado.
+<details>
+<summary><strong>¿Qué hago si un sitio me pide verificar el acceso o iniciar sesión?</strong></summary>
 
-Las copias manuales se cifran con contraseña de forma predeterminada. Solo puedes desactivar el cifrado si no incluyen credenciales. Aun así, pueden contener personajes y conversaciones. Las copias automáticas se cifran con la clave local. La actualización no cifra los archivos antiguos, así que protégelos.
+Pulsa «Confirmar acceso» junto al aviso y sigue las instrucciones del sitio. Si ya ves la página y la app no vuelve automáticamente, pulsa «Volver a leer el contenido original». Para identificarte, elige «Iniciar sesión en la web» si el sitio lo permite. Las funciones disponibles varían según el sitio.
 
-Las copias de la biblioteca de las aplicaciones nativas excluyen las claves del modelo.
+</details>
 
-Las partidas en línea no se incluyen en .parkbak. La importación y exportación del juego solo abarca localStorage. Excluye IndexedDB y genera archivos sin cifrar.
+<details>
+<summary><strong>¿Cómo hago una copia de la biblioteca y la restauro?</strong></summary>
 
-[Guía de registros](DIAGNOSTICS.md)
+En «Más → Ajustes de la app → Almacenamiento → Copia y restauración» puedes exportar o restaurar un archivo `.parkbak`. La restauración combina los favoritos y el progreso de lectura. La copia excluye las descargas, las claves de API de los modelos de IA y las partidas de juegos en línea. Desde el juego solo puedes importar y exportar datos de `localStorage`. Los archivos exportados no incluyen `IndexedDB` y se guardan sin cifrar.
 
-[API de plugins](SOURCE_API.md)
+Las copias manuales se cifran con contraseña de forma predeterminada. El cifrado es obligatorio si incluyes cuentas de sitios o cookies. Las copias automáticas se cifran con una clave local. Protege también las copias antiguas y las que guardes sin cifrar. Pueden contener personajes y conversaciones. La actualización no cifra los archivos anteriores.
 
-[Proyecto original](../../../README.upstream.md) · [AGPL-3.0-only](../../../LICENSE) · [NOTICE](../../../NOTICE.md) · [Licenses](../../licenses/README.md)
+Tras cambiar de dispositivo, es posible que tengas que volver a verificar las sesiones caducadas o vinculadas al dispositivo anterior.
+
+</details>
+
+<details>
+<summary><strong>¿Qué datos se envían a terceros?</strong></summary>
+
+La búsqueda por imagen envía la imagen al servicio que elijas. El historial local no está cifrado. Al iniciar sesión manualmente pueden verse contraseñas y cookies. Tenlo en cuenta al compartir pantalla.
+
+Las sugerencias en línea están desactivadas de forma predeterminada. Si las activas, los sitios pueden recibir texto mientras escribes. El modo incógnito desactiva las sugerencias y pausa las comprobaciones automáticas de suscripciones, biblioteca y actualizaciones.
+
+La «Taberna» envía los mensajes, el historial de la conversación, la descripción del personaje, tu perfil de rol y las entradas pertinentes del libro de mundo al servicio de IA que elijas. El servicio puede cobrar por las respuestas. En modo incógnito se sigue enviando este contexto, aunque las conversaciones no se guardan automáticamente.
+
+</details>
+
+## Documentación y código fuente
+
+[Historial de versiones](https://github.com/RickyUKI/Eroko/releases) · [Compilación y pruebas](../../BUILD_APPLE.md) · [API de plugins](SOURCE_API.md) · [Guía de registros](DIAGNOSTICS.md) · [Descargar código fuente](https://github.com/RickyUKI/Eroko/archive/refs/heads/main.zip)
+
+[RickyUKI](https://github.com/RickyUKI) mantiene Eroko de forma independiente y lo ha rediseñado a partir del [proyecto original de twobirdsfly](../../../README.upstream.md). Gracias a su autor y a todas las personas que han contribuido al proyecto.
+
+[AGPL-3.0-only](../../../LICENSE) · [Declaración de modificaciones](../../../NOTICE.md) · [Licencias de terceros](../../licenses/README.md) · [Créditos de los recursos](../../media/CREDITS.md)

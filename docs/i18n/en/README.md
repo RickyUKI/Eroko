@@ -1,61 +1,91 @@
-[简体中文](../../../README.md) · [繁體中文](../zh-Hant/README.md) · [日本語](../ja/README.md) · [한국어](../ko/README.md) · [English](README.md) · [Español](../es/README.md) · [Русский](../ru/README.md) · [العربية](../ar/README.md)
+<p align="center">
+  <img src="../../images/eroko/cover.svg" width="100%" alt="Eroko · iPhone, iPad, Mac">
+</p>
 
-<p align="center"><img src="../../images/eroko/cover.svg" alt="Eroko · iPhone · iPad · Mac" width="100%"></p>
+<p align="center" dir="ltr">
+  <a href="../../../README.md">简体中文</a>&nbsp;·&nbsp;<a href="../zh-Hant/README.md">繁體中文</a>&nbsp;·&nbsp;<a href="../ja/README.md">日本語</a>&nbsp;·&nbsp;<a href="../ko/README.md">한국어</a> &emsp;
+  <strong>English</strong>&nbsp;·&nbsp;<a href="../es/README.md">Español</a>&nbsp;·&nbsp;<a href="../ru/README.md">Русский</a>&nbsp;·&nbsp;<a href="../ar/README.md">العربية</a>
+</p>
 
 <h1 align="center">Adult content aggregator · 18+</h1>
 
-Eroko is an open-source app for discovering and organizing adult content on **iPhone, iPad and Mac**. Site plugins let you search across multiple sources for videos, comics, novels and audio, browse rankings, and keep favorites and subscriptions in one place. Privacy options include blurred covers and an app lock.
+Eroko is an open-source app for iPhone, iPad and Mac. Search multiple sites for adult videos, galleries, comics, novels and audio, then manage favorites, subscriptions and reading progress in one library.
 
-> **Adults only.** You must be at least 18 and of legal age in your jurisdiction. Third-party sites provide and host the content. Follow local laws and each site's terms of use.
+<p align="center">
+  <a href="https://github.com/RickyUKI/Eroko/releases/latest"><strong>Download&nbsp;IPA</strong></a> ·
+  <a href="PLATFORMS.md">Install</a> ·
+  <a href="SITES.md">Sites</a> ·
+  <a href="https://github.com/RickyUKI/Eroko/issues">Feedback</a>
+</p>
 
-[Download IPA](https://github.com/RickyUKI/Eroko/releases/latest) · [Platforms and installation](PLATFORMS.md) · [Site catalog](SITES.md) · [Report an issue](https://github.com/RickyUKI/Eroko/issues)
+> You must be at least 18 and of legal age where you live. Third-party sites provide and host the content. Follow local laws and each site's terms of use.
 
-## Download and platforms
-
-**iPhone / iPad** · iOS 17+ · iPadOS 17+
-
-Sign the IPA before installing it. Back up your library before upgrading and keep the same signing identity and app identifier to retain access to your data.
-
-**Mac** · macOS 14+ · [Xcode](../../BUILD_APPLE.md)
-
-Build Eroko from source in Xcode using the Eroko scheme and a Mac destination.
-
-When automatic checks are on, Eroko looks for plugin updates each time you open site management. Review the source and version, then confirm installation. Compatible plugins can update independently of the app.
+<p align="center" dir="ltr">
+  <a href="../../images/eroko/library.png"><img src="../../images/eroko/library.png" width="30%" alt="Library"></a>&nbsp;&nbsp;
+  <a href="../../images/eroko/player.png"><img src="../../images/eroko/player.png" width="30%" alt="Audio player"></a>&nbsp;&nbsp;
+  <a href="../../images/eroko/downloads.png"><img src="../../images/eroko/downloads.png" width="30%" alt="Offline downloads"></a>
+</p>
+<p align="center"><sub>Library　·　Audio player　·　Offline downloads<br>Simulator screenshots with local sample content</sub></p>
 
 ## Get started
 
-1. In Discover, choose a category and browse sites, or search by work, tag, link or video code.
-2. Open a work to read or watch. Add it to Favorites, or download it for offline use.
+**iPhone / iPad** · iOS 17+ / iPadOS 17+<br>
+Download the unsigned IPA from **Assets** in the [latest release](https://github.com/RickyUKI/Eroko/releases/latest). Sign it before installing it on your device.
 
-## Video controls and iPhone Duo
+**Mac** · macOS 14+<br>
+Use the [build guide](../../BUILD_APPLE.md#首次构建) to compile Eroko from source. In Xcode, select the Eroko scheme and a Mac destination.
 
-- **Video gestures** · Double-tap the left or right side to skip back or ahead 10 seconds. Double-tap the center to pause or resume. Drag across the video to preview a time, then release to jump there. In posts with multiple attachments, swiping switches items. Use the timeline or enter full screen to seek.
-- **Full screen** · On iPhone, including the outer display of iPhone Duo, tapping full screen in portrait requests landscape. The inner display follows the system orientation.
-- **Partially folded** · With a horizontal fold and enough space, the video sits above the controls. With a vertical fold, the video fills the screen and the controls stay clear of the crease.
-- **Comics** · In page mode, enable “Show two pages when unfolded” to see a spread when space allows. Switching between one and two pages keeps your place.
+> Back up your library before upgrading. Keep the same signing identity and app identifier when you install over an existing copy. Library backups exclude downloaded media.
 
-## Limitations and FAQ
+## Using Eroko
 
-Tavern sends messages, chat history, character definitions, your persona and matching lorebook entries to your chosen AI service. Charges may apply. Incognito chats are not saved automatically, but generating a reply still sends this context. See [Tavern and lorebooks](SITES.md).
+- **Choose sites** · Go to More → Manage sites to enable and reorder sites. Select Check for updates to update compatible plugins independently of the app.
+- **Search across sites** · Search by title, tag or code in Discover, or browse rankings for details and previews.
+- **Follow updates** · Group favorites from different sites together and check Library updates for new chapters. Download works for offline use where supported.
+- **Control your privacy** · Turn on Incognito mode in More. Under Privacy & security, you can lock the app, secure the screen and blur covers.
 
-Online suggestions are off by default. Enabling them may send text to sites before you submit a search. Incognito mode disables online suggestions and pauses automatic checks for subscriptions, library changes and updates.
+## Frequently asked questions
 
-Reading, playback, comments, subscriptions and downloads vary by site. Check what the app offers for each site. Site updates may require an app upgrade.
+<details>
+<summary><strong>Do site updates require reinstalling Eroko?</strong></summary>
 
-Image search sends images to the selected service. Local image search history is unencrypted. Passwords and cookies are visible during manual sign-in, so take care when sharing your screen.
+Compatible plugins update independently. Review the source and version before confirming. Site, image search and metadata plugins use [separate release branches](../../EROKO.md#独立站点更新). Manually added sites keep their original update URLs. If you use 0.10.6 or earlier, update the app first.
 
-**How do I keep favorites and progress?**
+</details>
 
-Export or restore .parkbak under More → App settings → Storage → Backup and restore. Restore merges data and excludes downloaded files. Site sign-in and confirmation state, including cookies, can be included optionally for use on another device. Expired or device-bound sessions may require verification again. Backups containing site accounts or cookies require encryption.
+<details>
+<summary><strong>What if a site asks me to verify access or sign in?</strong></summary>
 
-Manual backups use password encryption by default. You can choose an unencrypted file only if it excludes credentials. It may still contain characters and chats. Automatic backups use the local encryption key. Upgrading leaves older plaintext files unchanged, so keep them private.
+Select **Confirm access** and follow the instructions on the site. If the page loads but you are still in the browser, select **Read original content again**. For sites that support it, use **Sign in on the web** to log in. Playback, subscriptions and downloads vary by site.
 
-Native library backups exclude model keys.
+</details>
 
-Online game saves are excluded from .parkbak. The separate in-game import/export covers only localStorage. It excludes IndexedDB and creates unencrypted files.
+<details>
+<summary><strong>How do I back up and restore my library?</strong></summary>
 
-[Log guide](DIAGNOSTICS.md)
+Go to More → App settings → Storage → Backup and restore to export or restore a `.parkbak` file. Restoring merges favorites and progress and replaces the settings you select. Backups with site accounts or cookies require encryption. Manual backups use password encryption by default. Automatic backups use a local key.
 
-[Plugin API](SOURCE_API.md)
+Library backups exclude downloaded files, AI service API keys and online game saves. The separate in-game export includes only `localStorage`, excludes `IndexedDB` and is unencrypted.
 
-[Upstream project](../../../README.upstream.md) · [AGPL-3.0-only](../../../LICENSE) · [NOTICE](../../../NOTICE.md) · [Licenses](../../licenses/README.md)
+Expired or device-bound sessions may require verification again after a transfer. Keep unencrypted backups private. They may include characters and chats, and upgrading the app leaves older files unencrypted.
+
+</details>
+
+<details>
+<summary><strong>What data goes to third parties?</strong></summary>
+
+Image search sends your image to the service you choose. Local image search history is unencrypted. Passwords and cookies can be visible during manual sign-in. Be careful when sharing your screen.
+
+Online suggestions are off by default. When enabled, sites may receive text before you submit a search. Incognito mode turns off online suggestions and pauses automatic checks for subscriptions, library changes and updates.
+
+To generate replies, Tavern sends your messages, chat history, character definitions, persona and matching lorebook entries to your chosen AI service. Charges may apply. Incognito mode prevents automatic chat saves but still sends this context.
+
+</details>
+
+## Documentation and source code
+
+[Release history](https://github.com/RickyUKI/Eroko/releases) · [Build and test](../../BUILD_APPLE.md) · [Plugin API](SOURCE_API.md) · [Log guide](DIAGNOSTICS.md) · [Download source](https://github.com/RickyUKI/Eroko/archive/refs/heads/main.zip)
+
+Eroko is based on [the original project by twobirdsfly](../../../README.upstream.md) and independently maintained by [RickyUKI](https://github.com/RickyUKI). Thanks to the original author and all contributors.
+
+[AGPL-3.0-only](../../../LICENSE) · [Notice of changes](../../../NOTICE.md) · [Third-party licenses](../../licenses/README.md) · [Media credits](../../media/CREDITS.md)

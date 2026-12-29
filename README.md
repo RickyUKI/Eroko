@@ -1,99 +1,91 @@
 <p align="center">
-  <img src="docs/images/eroko/cover.svg" width="100%" alt="Eroko · 成人内容聚合与管理 App（18+）">
+  <img src="docs/images/eroko/cover.svg" width="100%" alt="Eroko · iPhone, iPad, Mac">
+</p>
+
+<p align="center" dir="ltr">
+  <strong>简体中文</strong>&nbsp;·&nbsp;<a href="docs/i18n/zh-Hant/README.md">繁體中文</a>&nbsp;·&nbsp;<a href="docs/i18n/ja/README.md">日本語</a>&nbsp;·&nbsp;<a href="docs/i18n/ko/README.md">한국어</a> &emsp;
+  <a href="docs/i18n/en/README.md">English</a>&nbsp;·&nbsp;<a href="docs/i18n/es/README.md">Español</a>&nbsp;·&nbsp;<a href="docs/i18n/ru/README.md">Русский</a>&nbsp;·&nbsp;<a href="docs/i18n/ar/README.md">العربية</a>
 </p>
 
 <h1 align="center">成人内容聚合 · 18+</h1>
 
-Eroko 是一款适用于 **iPhone、iPad 和 Mac** 的开源成人内容聚合与管理 App。通过站点插件，你可以跨站搜索成人视频、漫画、小说和音声，在一个地方查看排行榜、管理收藏和追踪更新。
-
-> **仅限成年人使用。** 你须年满 18 岁并达到所在地的法定成年年龄。作品由第三方站点提供和托管，请遵守当地法律及各站点的使用规则。
+Eroko 是一款适用于 iPhone、iPad 和 Mac 的开源成人内容聚合应用。你可以跨站搜索视频、图集、漫画、小说和音声，将收藏、订阅和阅读进度集中在一个书库。
 
 <p align="center">
-  <a href="https://github.com/RickyUKI/Eroko/releases/latest"><strong>下载 IPA</strong></a> · <a href="#安装与升级">安装</a> · <a href="#iphone-duo">iPhone Duo</a> · <a href="https://github.com/RickyUKI/Eroko/issues">反馈</a>
+  <a href="https://github.com/RickyUKI/Eroko/releases/latest"><strong>下载&nbsp;IPA</strong></a> ·
+  <a href="docs/PLATFORMS.md">安装指南</a> ·
+  <a href="docs/SITES.md">站点目录</a> ·
+  <a href="https://github.com/RickyUKI/Eroko/issues">反馈</a>
 </p>
 
-<p align="center">
-  <a href="docs/images/eroko/library.png"><img src="docs/images/eroko/library.png" width="30%" alt="收藏页按分类展示作品和书库更新"></a>&nbsp;&nbsp;
-  <a href="docs/images/eroko/player.png"><img src="docs/images/eroko/player.png" width="30%" alt="音频播放器可切换曲目、调整倍速和后台播放"></a>&nbsp;&nbsp;
-  <a href="docs/images/eroko/downloads.png"><img src="docs/images/eroko/downloads.png" width="30%" alt="下载页可按媒体类型和任务状态筛选离线内容"></a>
+> 仅限年满 18 岁且达到当地法定成年年龄的用户。内容由第三方站点提供和托管，请遵守当地法律与站点规则。
+
+<p align="center" dir="ltr">
+  <a href="docs/images/eroko/library.png"><img src="docs/images/eroko/library.png" width="30%" alt="收藏书库"></a>&nbsp;&nbsp;
+  <a href="docs/images/eroko/player.png"><img src="docs/images/eroko/player.png" width="30%" alt="音频播放"></a>&nbsp;&nbsp;
+  <a href="docs/images/eroko/downloads.png"><img src="docs/images/eroko/downloads.png" width="30%" alt="离线下载"></a>
 </p>
-<p align="center"><sub>收藏书库　·　音频播放　·　离线下载<br>模拟器截图，使用本地示例作品</sub></p>
+<p align="center"><sub>收藏书库　·　音频播放　·　离线下载<br>模拟器截图，使用本地示例内容</sub></p>
 
-## 跨站发现与个人收藏
+## 快速开始
 
-- **选择站点**　在「站点管理」启用常用站点，按自己的习惯排序。兼容的站点插件可以单独更新。
-- **跨站搜索**　输入作品名、标签或编号，一次查找多个站点。也可以从排行榜打开作品详情，查看资料和预览。
-- **收藏与追更**　把不同站点的作品归到同一组收藏，在「书库更新」里查看新章节，或通过订阅跟踪更新。
-- **隐私设置**　可开启模糊封面、安全屏幕和应用锁。在「我的」中可以直接切换无痕模式。
-- **浏览与下载**　在应用内看视频、读漫画和小说、听音声。支持下载的作品可离线打开，具体功能取决于来源站点。
+**iPhone / iPad** · iOS 17+ / iPadOS 17+<br>
+在[最新发布页](https://github.com/RickyUKI/Eroko/releases/latest)的 **Assets** 中下载未签名的 IPA，自行签名后安装。
 
-## iPhone 视频手势
+**Mac** · macOS 14+<br>
+按[构建指南](docs/BUILD_APPLE.md#首次构建)在 Xcode 中选择 Eroko 方案，以 Mac 为目标从源码构建。
 
-| 操作 | 效果 |
-| --- | --- |
-| 双击左侧或右侧 | 后退或前进 10 秒，对应一侧显示跳转图标 |
-| 双击中间 | 暂停或继续播放 |
-| 在画面中间左右拖动 | 预览目标时间，松手跳转，竖屏和全屏均可用 |
-| 长按画面 | 临时以 2 倍速播放，松手恢复 |
-| 竖屏时轻点右下角的四角图标 | 优先切换到横屏全屏，退出时恢复原方向 |
+> 升级前请备份书库，覆盖安装时沿用原签名身份和应用标识。备份不含已下载的媒体文件。
 
-以上手势适用于内置播放器。浏览含多个附件的帖子时，左右滑动用来翻页。想调整进度，可以拖动进度条，或进入全屏再横滑。
+## 主要功能
 
-## iPhone Duo
-
-在外屏上点全屏，播放器和普通 iPhone 一样优先转到横屏。**播放中直接展开手机**，内屏会跟随系统方向，继续播放当前视频。
-
-| 使用方式 | 画面与操作 |
-| --- | --- |
-| 完全展开 | 内屏可用侧栏切换页面。漫画翻页模式可开启「展开时双页显示」，切回单页时保留原页码 |
-| 横向半折，放在桌上 | 上下空间足够时，上半屏播放视频，下半屏放置进度条和播放按钮 |
-| 竖向半折，像翻书一样握持 | 视频保持全屏，按钮和进度条避开折痕。拖动进度时可以连续滑过中间的间隔 |
-
-## 安装与升级
-
-**iPhone 和 iPad**（iOS 17 / iPadOS 17 或更新版本）
-
-1. 在[最新版本](https://github.com/RickyUKI/Eroko/releases/latest)的 **Assets** 中下载 `.ipa`，自行签名后安装。
-2. 首次打开时，在「隐私偏好」中按需开启模糊封面、安全屏幕和应用锁。
-3. 打开「站点管理」选择常用站点，再到「发现」浏览或搜索。
-
-**升级前**，建议在「我的 → 应用设置 → 存储空间 → 备份与恢复」导出书库。备份不含下载的媒体文件。覆盖安装请沿用原签名身份和应用标识。
-
-**Mac**（macOS 14 或更新版本）可按 [Apple 开发指南](docs/BUILD_APPLE.md#首次构建)从源码构建，在 Xcode 中选择 Eroko 方案和 Mac 目标设备。
+- **选择站点**　在「我的 → 站点管理」启用常用站点、调整顺序，或单独更新站点插件。
+- **跨站搜索**　在「发现」按作品名、标签或编号搜索，也可以从排行榜打开作品详情和预览。
+- **收藏与追更**　将跨站收藏分组，在「书库更新」查看新章节。支持下载的作品可离线浏览。
+- **隐私设置**　在「我的」切换无痕模式，或在「隐私与安全」中设置应用锁、安全屏幕和模糊封面。
 
 ## 常见问题
 
 <details>
-<summary><strong>站点更新需要重新安装 App 吗？</strong></summary>
+<summary><strong>更新站点需要重新安装应用吗？</strong></summary>
 
-兼容当前版本的插件可以独立更新。在「站点管理 → 检查更新」中核对来源和版本，选中需要更新的插件并确认。站点、反搜和资料插件分别通过[三个分支](docs/EROKO.md#独立站点更新)发布。自行添加的第三方站点仍使用原地址。
-
-使用 0.10.6 或更早版本时，请先覆盖安装新版客户端以切换更新地址。
+兼容当前版本的插件可在「站点管理 → 检查更新」中单独升级。核对来源和版本后再确认安装。站点、反搜和资料插件分别通过[独立分支](docs/EROKO.md#独立站点更新)发布，手动添加的站点仍使用原更新地址。使用 0.10.6 或更早版本时，请先升级应用。
 
 </details>
 
 <details>
 <summary><strong>站点要求验证或登录怎么办？</strong></summary>
 
-在弹出的原站网页中手动完成验证。应用确认通过后会自动返回并重试一次。如果已经看到正常页面却没有自动返回，可以点「重新读取原内容」。在搜索结果或发现页预览中，点对应站点的「去确认」即可打开验证页。
-
-需要账号时，在支持的站点选择「网页登录」，登录并返回原站后点「完成」。各站点的功能和访问要求见[站点目录](docs/SITES.md)。
+在站点提示旁点「去确认」，按原站网页提示完成验证。若网页已正常显示却没有自动返回，点「重新读取原内容」。需要登录时，在支持的站点选择「网页登录」。各站点的播放、订阅和下载能力见[站点目录](docs/SITES.md)。
 
 </details>
 
 <details>
-<summary><strong>如何保护浏览隐私？</strong></summary>
+<summary><strong>如何备份和恢复书库？</strong></summary>
 
-在「我的」中可开启无痕模式。在「我的 → 应用设置 → 隐私与安全」中可调整应用锁、安全屏幕、模糊封面和通知预览。使用图片反搜时，请先裁掉个人信息，确认后图片才会发送至所选服务。
+在「我的 → 应用设置 → 存储空间 → 备份与恢复」导出或恢复 `.parkbak` 文件。恢复时会合并收藏与进度，并覆盖你选择恢复的设置。含站点账号或 Cookie 的备份必须加密。手动备份默认使用密码加密，自动备份使用本机密钥。
+
+书库备份不含下载文件、AI 服务的 API 密钥或在线游戏存档。游戏内可单独导出 `localStorage` 数据，导出文件未加密，也不包含 `IndexedDB` 数据。
+
+迁移后，已过期或绑定原设备的登录状态可能需要重新验证。请妥善保管未加密的备份，其中可能含有角色和聊天记录。升级应用不会加密旧文件。
 
 </details>
 
-## 开源与致谢
+<details>
+<summary><strong>哪些数据会发送给第三方？</strong></summary>
 
-Eroko 由 [RickyUKI](https://github.com/RickyUKI) 独立维护，基于 [twobirdsfly 的原项目](README.upstream.md)重构，沿用原有站点协议与书库兼容层。感谢上游作者和贡献者。Apple 客户端使用 SwiftUI 和 UIKit，Rust 核心负责站点运行、网络与存储。
+图片反搜会将图片发送至你选择的服务。本地反搜记录未加密。手动登录时，密码和 Cookie 可能显示在屏幕上，请留意屏幕共享。
 
-本项目按 [GNU AGPL-3.0-only](LICENSE) 发布，在适用法律允许的范围内不提供担保。修改记录与源码提供方式见 [NOTICE.md](NOTICE.md)。第三方代码和素材遵循各自的许可。
+在线搜索联想默认关闭。开启后，站点可能在你提交搜索前收到输入内容。无痕模式会关闭在线联想，暂停自动检查订阅、书库和版本更新。
 
-[下载源码](https://github.com/RickyUKI/Eroko/archive/refs/heads/main.zip) · [构建与测试](docs/BUILD_APPLE.md) · [版本记录](docs/EROKO.md) · [第三方许可](docs/licenses/README.md) · [素材署名](docs/media/CREDITS.md)
+酒馆生成回复时，会将消息、聊天记录、角色设定、用户人格和匹配的世界书条目发送至你选择的 AI 服务，可能产生费用。无痕模式下仍会发送这些数据，但不会自动保存对话。
 
-简体中文 · [繁體中文](docs/i18n/zh-Hant/README.md) · [日本語](docs/i18n/ja/README.md) · [한국어](docs/i18n/ko/README.md) · [English](docs/i18n/en/README.md) · [Español](docs/i18n/es/README.md) · [Русский](docs/i18n/ru/README.md) · [العربية](docs/i18n/ar/README.md)
+</details>
+
+## 文档与开源
+
+[版本记录](https://github.com/RickyUKI/Eroko/releases) · [构建指南](docs/BUILD_APPLE.md) · [插件接口](docs/SOURCE_API.md) · [日志](docs/DIAGNOSTICS.md) · [下载源码](https://github.com/RickyUKI/Eroko/archive/refs/heads/main.zip)
+
+Eroko 基于 [twobirdsfly 的原项目](README.upstream.md)重构，由 [RickyUKI](https://github.com/RickyUKI) 独立维护。感谢原作者和所有贡献者。
+
+[AGPL-3.0-only](LICENSE) · [修改声明](NOTICE.md) · [第三方许可](docs/licenses/README.md) · [素材署名](docs/media/CREDITS.md)
