@@ -444,6 +444,20 @@
       "minAppVersion": "0.10.5"
     },
     {
+      "key": "konachan",
+      "name": "Konachan.com",
+      "version": "0.0.5",
+      "description": "动漫壁纸图库，支持标签搜索、评分排序与原图",
+      "category": "illustration",
+      "rankingOnly": false,
+      "reverseSearchOnly": false,
+      "metadataOnly": false,
+      "url": "https://raw.githubusercontent.com/RickyUKI/Eroko/b7adec2434cb116b427406ce05bc0f772ea7f557/assets/sources/konachan.js",
+      "sha256": "31a819a4ec9d5920fa9634d9bbf856ee623e6f7cd1efa70d8afdb05b0a3fee9e",
+      "apiVersion": 2,
+      "minAppVersion": "0.10.5"
+    },
+    {
       "key": "gelbooru",
       "name": "Gelbooru",
       "version": "0.0.13",
@@ -1494,75 +1508,29 @@
     },
     {
       "key": "reddit",
-      "name": "红迪",
-      "version": "0.0.19",
+      "name": "Reddit",
+      "version": "0.0.20",
       "description": "创作社区推荐、r/社区浏览与已加入社区",
-      "i18n": {
-        "zh-Hant": {
-          "红迪": "Reddit"
-        },
-        "ja": {
-          "红迪": "Reddit"
-        },
-        "ko": {
-          "红迪": "레딧"
-        },
-        "en": {
-          "红迪": "Reddit"
-        },
-        "es": {
-          "红迪": "Reddit"
-        },
-        "ru": {
-          "红迪": "Reddit"
-        },
-        "ar": {
-          "红迪": "ريديت"
-        }
-      },
       "category": "other",
       "rankingOnly": false,
       "reverseSearchOnly": false,
       "metadataOnly": false,
-      "url": "https://raw.githubusercontent.com/RickyUKI/Eroko/ad304bde0f5fb71fa938895136a3441ce4a36d8a/assets/sources/reddit.js",
-      "sha256": "2b0b2256d13916774b63bc7557b29425b4f2952ddbd73ecb3d491e8ff6c03af3",
+      "url": "https://raw.githubusercontent.com/RickyUKI/Eroko/b7adec2434cb116b427406ce05bc0f772ea7f557/assets/sources/reddit.js",
+      "sha256": "1b64a1e47044fc257964b77e7d0d962a2e2e8ee67d823d1cb98437a58181cf42",
       "apiVersion": 2,
       "minAppVersion": "0.13.6"
     },
     {
       "key": "x",
-      "name": "推特（X）",
-      "version": "0.0.31",
+      "name": "X",
+      "version": "0.0.32",
       "description": "登录后浏览推荐、关注博主与查看已关注列表",
-      "i18n": {
-        "zh-Hant": {
-          "推特（X）": "推特（X）"
-        },
-        "ja": {
-          "推特（X）": "X / Twitter"
-        },
-        "ko": {
-          "推特（X）": "X / 트위터"
-        },
-        "en": {
-          "推特（X）": "X / Twitter"
-        },
-        "es": {
-          "推特（X）": "X / Twitter"
-        },
-        "ru": {
-          "推特（X）": "X / Твиттер"
-        },
-        "ar": {
-          "推特（X）": "إكس / تويتر"
-        }
-      },
       "category": "other",
       "rankingOnly": false,
       "reverseSearchOnly": false,
       "metadataOnly": false,
-      "url": "https://raw.githubusercontent.com/RickyUKI/Eroko/ad304bde0f5fb71fa938895136a3441ce4a36d8a/assets/sources/x.js",
-      "sha256": "cd277c791fb364cb203ca31407ab2ebdb8728136d902c01d7fe2e3ff1d4d4dab",
+      "url": "https://raw.githubusercontent.com/RickyUKI/Eroko/b7adec2434cb116b427406ce05bc0f772ea7f557/assets/sources/x.js",
+      "sha256": "15d40c0e72b39743c03cdc2b481466285640aa85c8df6fe49e7f8bf6e0da0951",
       "apiVersion": 2,
       "minAppVersion": "0.13.6"
     },
