@@ -27,6 +27,15 @@
       },
       "versions": [
         {
+          "version": "0.11.0",
+          "date": "2026-12-29T10:08:19Z",
+          "localizedDescription": "中文\n\n改进\n- 在「我的」中统一从「应用设置」进入设置。「录制分卷」移至「下载」，订阅检查和通知选项移至「应用设置 → 隐私与安全」。\n- 批量选择收藏、下载或浏览历史时，滚动列表也能看到已选数量和操作按钮。站点批量选择改用勾选标记，方便区分选中和启用状态。\n- 调整搜索栏、筛选菜单和设置弹窗的布局，让窄屏和大字号下的文字与按钮更易辨认。\n- 软件和站点检查确认已是最新版本时，显示绿色对勾。\n\n修复\n- 排行榜支持点按整行切换站点，修复菜单收起后出现空白圆形背景或图标被裁切的问题。\n- 「下载并发设置」补全三个选项的名称，分别显示同时下载的站点数、每站作品数和每个任务的并发页数。\n- 修复书库更新没有新章节时重复显示提示的问题。\n\n注意事项\n- 升级前请备份书库。手动下载的 IPA 需要自行签名安装，覆盖安装时请保持应用标识和签名身份一致。\n\nEnglish\n\nImprovements\n- Open App settings from the More tab. Recording parts is now under Download. Subscription checks and notifications are under App settings → Privacy & security.\n- Selection counts and bulk actions stay visible as you scroll through favorites, downloads, or browsing history. In Manage sites, checkmarks distinguish selected sites from enabled sites.\n- Search bars, filters, and settings sheets are easier to read and use on narrow screens and at larger text sizes.\n- A green checkmark confirms when the app or your sites are up to date.\n\nFixes\n- Tap anywhere on the site row in Rankings to switch sites. Closing the menu no longer leaves an empty circle or clips the site icon.\n- Download concurrency settings now label all three limits for simultaneous downloads — sites, items per site, and pages per task.\n- Library updates now shows a single message when there are no new chapters.\n\nNotes\n- Back up your library before updating. If you download the IPA manually, sign and install it using the same bundle identifier and signing identity as your current installation.",
+          "downloadURL": "https://github.com/RickyUKI/Eroko/releases/download/v0.11.0/Eroko-0.11.0.ipa",
+          "size": 20913787,
+          "sha256": "77ec7ae7df01f8ac610ffffe13b480fc8de7ac9ce5008e7c3640fc7666a49a34",
+          "minOSVersion": "17.0"
+        },
+        {
           "version": "0.10.13",
           "date": "2026-12-29T07:26:28Z",
           "localizedDescription": "中文\n\n新功能\n- 在「我的 → 应用设置 → 关于」轻点「检查软件更新」，即可查看 Eroko 是否有新版本。发现新版后，可以展开更新说明，在符合系统要求的 iPhone 和 iPad 上下载 IPA。\n- 可开启「启动时检查软件更新」。发现新版时，「应用设置」和「关于」入口会标出新版本号。此选项默认关闭，无痕模式下会跳过自动检查。\n- Eroko 官方软件源随稳定版发布自动更新，可在项目首页复制订阅地址。站点插件仍可在「站点管理」中单独更新。\n\n注意事项\n- 升级前请备份书库。手动下载的 IPA 需要自行签名安装，覆盖安装时请保持应用标识和签名身份一致。\n\nEnglish\n\nNew\n- Go to More → App settings → About and select Check app updates to see whether a new version of Eroko is available. You can read the release notes and download the IPA on compatible iPhones and iPads.\n- Turn on Check app updates at startup to see the latest version number next to App settings and About when an update is available. This option is off by default. Automatic checks are skipped in incognito mode.\n- The official Eroko app source updates automatically with each stable release. Copy the subscription URL from the project home page. Site plugins can still be updated separately in Manage sites.\n\nNotes\n- Back up your library before updating. If you download the IPA manually, sign and install it using the same bundle identifier and signing identity as your current installation.",
@@ -45,11 +54,11 @@
           "minOSVersion": "17.0"
         }
       ],
-      "version": "0.10.13",
-      "versionDate": "2026-12-29T07:26:28Z",
-      "versionDescription": "中文\n\n新功能\n- 在「我的 → 应用设置 → 关于」轻点「检查软件更新」，即可查看 Eroko 是否有新版本。发现新版后，可以展开更新说明，在符合系统要求的 iPhone 和 iPad 上下载 IPA。\n- 可开启「启动时检查软件更新」。发现新版时，「应用设置」和「关于」入口会标出新版本号。此选项默认关闭，无痕模式下会跳过自动检查。\n- Eroko 官方软件源随稳定版发布自动更新，可在项目首页复制订阅地址。站点插件仍可在「站点管理」中单独更新。\n\n注意事项\n- 升级前请备份书库。手动下载的 IPA 需要自行签名安装，覆盖安装时请保持应用标识和签名身份一致。\n\nEnglish\n\nNew\n- Go to More → App settings → About and select Check app updates to see whether a new version of Eroko is available. You can read the release notes and download the IPA on compatible iPhones and iPads.\n- Turn on Check app updates at startup to see the latest version number next to App settings and About when an update is available. This option is off by default. Automatic checks are skipped in incognito mode.\n- The official Eroko app source updates automatically with each stable release. Copy the subscription URL from the project home page. Site plugins can still be updated separately in Manage sites.\n\nNotes\n- Back up your library before updating. If you download the IPA manually, sign and install it using the same bundle identifier and signing identity as your current installation.",
-      "downloadURL": "https://github.com/RickyUKI/Eroko/releases/download/v0.10.13/Eroko-0.10.13.ipa",
-      "size": 20708119
+      "version": "0.11.0",
+      "versionDate": "2026-12-29T10:08:19Z",
+      "versionDescription": "中文\n\n改进\n- 在「我的」中统一从「应用设置」进入设置。「录制分卷」移至「下载」，订阅检查和通知选项移至「应用设置 → 隐私与安全」。\n- 批量选择收藏、下载或浏览历史时，滚动列表也能看到已选数量和操作按钮。站点批量选择改用勾选标记，方便区分选中和启用状态。\n- 调整搜索栏、筛选菜单和设置弹窗的布局，让窄屏和大字号下的文字与按钮更易辨认。\n- 软件和站点检查确认已是最新版本时，显示绿色对勾。\n\n修复\n- 排行榜支持点按整行切换站点，修复菜单收起后出现空白圆形背景或图标被裁切的问题。\n- 「下载并发设置」补全三个选项的名称，分别显示同时下载的站点数、每站作品数和每个任务的并发页数。\n- 修复书库更新没有新章节时重复显示提示的问题。\n\n注意事项\n- 升级前请备份书库。手动下载的 IPA 需要自行签名安装，覆盖安装时请保持应用标识和签名身份一致。\n\nEnglish\n\nImprovements\n- Open App settings from the More tab. Recording parts is now under Download. Subscription checks and notifications are under App settings → Privacy & security.\n- Selection counts and bulk actions stay visible as you scroll through favorites, downloads, or browsing history. In Manage sites, checkmarks distinguish selected sites from enabled sites.\n- Search bars, filters, and settings sheets are easier to read and use on narrow screens and at larger text sizes.\n- A green checkmark confirms when the app or your sites are up to date.\n\nFixes\n- Tap anywhere on the site row in Rankings to switch sites. Closing the menu no longer leaves an empty circle or clips the site icon.\n- Download concurrency settings now label all three limits for simultaneous downloads — sites, items per site, and pages per task.\n- Library updates now shows a single message when there are no new chapters.\n\nNotes\n- Back up your library before updating. If you download the IPA manually, sign and install it using the same bundle identifier and signing identity as your current installation.",
+      "downloadURL": "https://github.com/RickyUKI/Eroko/releases/download/v0.11.0/Eroko-0.11.0.ipa",
+      "size": 20913787
     }
   ],
   "news": []
