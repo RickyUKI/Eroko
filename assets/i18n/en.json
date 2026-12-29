@@ -2275,6 +2275,8 @@
   "前进 10 秒": "Skip forward 10 seconds",
   "代理连接失败，请检查代理设置": "Proxy connection failed. Check proxy settings.",
   "优先最新": "Latest first",
+  "优先热门": "Popular first",
+  "站点默认": "Site default",
   "优先通过此服务解析站点和媒体域名，失败时不回退。留空恢复默认。": "Resolve site and media domains with this service, without fallback. Leave blank to restore defaults.",
   "分类目录": "Category directory",
   "按站点语言自动翻译搜索词": "Auto-translate searches into each site’s language",

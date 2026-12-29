@@ -49,6 +49,81 @@ final class DiscoveryTests: XCTestCase {
     try SiteBrowseOptions(manifest: manifest, locale: "en").discoverySelection(defaultKey: key)
   }
 
+  func testDiscoveryOrderRespectsPreviousLatestSwitch() throws {
+    let name = UUID().uuidString
+    let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+    defer { defaults.removePersistentDomain(forName: name) }
+    XCTAssertEqual(DiscoveryOrder.legacyDefault(in: defaults), .latest)
+    defaults.set(false, forKey: "eroko.discovery.preferLatest")
+    XCTAssertEqual(DiscoveryOrder.legacyDefault(in: defaults), .siteDefault)
+    defaults.set(true, forKey: "eroko.discovery.preferLatest")
+    XCTAssertEqual(DiscoveryOrder.legacyDefault(in: defaults), .latest)
+  }
+
+  func testPopularPrefersNativeChartAndKeepsItsOwnDefaults() throws {
+    let catalog = try SiteBrowseOptions(manifest: """
+      {"feeds":[
+        {"key":"latest","options":[{"key":"sort","default":"latest","values":[{"value":"score","label":"评分"}]}]},
+        {"key":"popular","directory":{"mode":"page","option":"category"}},
+        {"key":"ranking","directory":{"mode":"shortcut","option":"period"},"options":[
+          {"key":"period","default":"week"},{"key":"all","default":false}
+        ]}
+      ]}
+      """, locale: "en")
+    let feed = try XCTUnwrap(catalog.discoverySelection(defaultKey: "latest", order: .popular))
+    XCTAssertEqual(feed.key, "ranking")
+    XCTAssertEqual(feed.values, ["period": .text("week"), "all": .flag(false)])
+    XCTAssertNil(catalog.tabSelection(key: "latest", order: .popular))
+    XCTAssertNil(catalog.discoverySelection(defaultKey: "latest", order: .siteDefault))
+    XCTAssertNil(catalog.discoverySelection(defaultKey: "ranking", order: .popular))
+  }
+
+  func testPopularDistinguishesDailyChartFromDailyUploads() throws {
+    for label in ["日榜", "今日上传"] {
+      let catalog = try SiteBrowseOptions(manifest: """
+        {"feeds":[{"key":"latest"},{"key":"daily","label":"\(label)"},{"key":"weekly"},{"key":"monthly"}]}
+        """, locale: "ja")
+      let feed = catalog.discoverySelection(defaultKey: "latest", order: .popular)
+      XCTAssertEqual(feed?.key, label == "日榜" ? "daily" : nil)
+    }
+  }
+
+  func testPopularUsesExplicitPopularityBeforeViewsAndKeepsImplicitChartOrder() throws {
+    let catalog = try SiteBrowseOptions(manifest: """
+      {"feeds":[
+        {"key":"popular","options":[{"key":"sort","default":"","values":[
+          {"value":"","label":"默认"},{"value":"score","label":"评分"}]}]},
+        {"key":"html5","options":[{"key":"sort","default":"","values":[
+          {"value":"top-rated","label":"评分"},{"value":"new-and-popular","label":"近期热门"}]}]},
+        {"key":"videos","options":[{"key":"sort","default":"views","values":[
+          {"value":"views","label":"观看次数"},{"value":"popularity","label":"热门"}]}]}
+      ]}
+      """, locale: "en")
+    XCTAssertNil(catalog.discoverySelection(defaultKey: "popular", order: .popular))
+    let tab = try XCTUnwrap(catalog.tabSelection(key: "videos", order: .popular))
+    XCTAssertEqual(tab.key, "videos")
+    XCTAssertEqual(tab.values["sort"], .text("popularity"))
+    XCTAssertEqual(catalog.tabSelection(key: "html5", order: .popular)?.values["sort"], .text("new-and-popular"))
+  }
+
+  func testPopularDoesNotBorrowSearchOrOverrideRestrictedFeeds() throws {
+    for property in [#""metadataOnly":true"#, #""rankingOnly":true"#, #""anonymousDefaultFeed":"home""#,
+                     #""anonymousDefaultFeed":"hot""#] {
+      let catalog = try SiteBrowseOptions(manifest: """
+        {\(property),"feeds":[{"key":"home"},{"key":"hot"}]}
+        """, locale: "en")
+      XCTAssertNil(catalog.discoverySelection(defaultKey: "home", order: .popular), property)
+    }
+    for property in [#""dynamic":true"#, #""secret":true"#, #""keywordDependent":true"#,
+                     #""type":"multi""#, #""dependsOn":["category"]"#, #""default":"popular""#] {
+      let catalog = try SiteBrowseOptions(manifest: """
+        {"feeds":[{"key":"home","options":[{"key":"sort",\(property),"values":[{"value":"popular","label":"热门"}]}]}],
+         "searchFilters":[{"key":"sort","values":[{"value":"hot","label":"热门"}]}]}
+        """, locale: "en")
+      XCTAssertNil(catalog.discoverySelection(defaultKey: "home", order: .popular), property)
+    }
+  }
+
   func testUploadsTakePriorityOverReleaseDate() throws {
     let manifest = """
       {"key":"hanime1","feeds":[
@@ -128,14 +203,18 @@ final class DiscoveryTests: XCTestCase {
     XCTAssertNil(preferred, "The site's own defaults already specify latest and all ratings")
     let defaults = SiteBrowseOptions.defaults(options, feed: "popular", preferred: preferred)
     XCTAssertEqual(defaults, ["rating": .text(""), "sort": .text("latest")])
+    let popular = try XCTUnwrap(catalog.discoverySelection(defaultKey: "popular", order: .popular))
+    XCTAssertEqual(popular.values, ["rating": .text(""), "sort": .text("score")])
     for sort in ["date", "score"] {
       let preset = SiteFilterPreset(filters: ["rating": .text("safe"), "sort": .text(sort)], common: [:], dates: nil)
-      let restored = try await preset.restored(source: "yandere", feed: "popular", keyword: "",
-                                               definitions: options, preferred: preferred) { _ in
-        XCTFail("Static choices do not need a network request")
-        return []
+      for selection in [preferred, popular] {
+        let restored = try await preset.restored(source: "yandere", feed: "popular", keyword: "",
+                                                 definitions: options, preferred: selection) { _ in
+          XCTFail("Static choices do not need a network request")
+          return []
+        }
+        XCTAssertEqual(restored, preset.filters)
       }
-      XCTAssertEqual(restored, preset.filters)
     }
     XCTAssertEqual(SiteBrowseOptions.defaults(options, feed: "popular", preferred: preferred), defaults)
   }
@@ -764,9 +843,9 @@ extension DiscoveryTests {
         {"key":"recent","options":[{"key":"sort","default":"score","values":[{"value":"latest","label":"New"}]}]}
       ]}
       """, locale: "en")
-    XCTAssertNil(catalog.discoverySelection(defaultKey: "ranking", preferLatest: false))
-    XCTAssertNil(catalog.tabSelection(key: "recent", preferLatest: false))
-    XCTAssertEqual(catalog.discoverySelection(defaultKey: "ranking", preferLatest: true)?.key, "recent")
+    XCTAssertNil(catalog.discoverySelection(defaultKey: "ranking", order: .siteDefault))
+    XCTAssertNil(catalog.tabSelection(key: "recent", order: .siteDefault))
+    XCTAssertEqual(catalog.discoverySelection(defaultKey: "ranking", order: .latest)?.key, "recent")
     XCTAssertEqual(catalog.tabSelection(key: "recent")?.values["sort"], .text("latest"))
     let myfans = try SiteBrowseOptions(manifest: """
       {"key":"myfans","feeds":[

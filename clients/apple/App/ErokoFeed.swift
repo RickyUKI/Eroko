@@ -132,7 +132,7 @@ import ParkCore
   var categorySelection: SiteCategorySelection? = nil
   var homeStart: HomeFeedStart? = nil
   var replaceSite: ((InstalledSite) -> Void)? = nil
-  @AppStorage("eroko.discovery.preferLatest") private var preferLatest = true
+  @AppStorage(DiscoveryOrder.preferenceKey) private var discoveryOrder = DiscoveryOrder.legacyDefault()
   @State private var directoryPage: SiteBrowseOptions.Feed?
   let close: () -> Void
   @State private var model = SiteFeedModel()
@@ -201,7 +201,7 @@ import ParkCore
   private var activePreference: DiscoveryFeedSelection? {
     guard !searching, referenceDomain == nil, let feed else { return nil }
     if preferredFeed?.key == feed { return preferredFeed }
-    return catalog?.tabSelection(key: feed, preferLatest: preferLatest)
+    return catalog?.tabSelection(key: feed, order: discoveryOrder)
   }
   private var initialValues: [String: PluginOptionValue] {
     SiteBrowseOptions.defaults(definitions, feed: searching ? nil : feed, preferred: activePreference)
@@ -248,9 +248,11 @@ import ParkCore
   /// Reflect the current filter (including a restored preset) in those labels.
   private func sortLabel(_ channel: SiteBrowseOptions.Feed) -> String? {
     guard let catalog, let order = channel.options?.first(where: { $0.key == "sort" }) else { return nil }
-    let selection = preferredFeed?.key == channel.key ? preferredFeed : catalog.tabSelection(key: channel.key, preferLatest: preferLatest)
+    let selection = preferredFeed?.key == channel.key ? preferredFeed : catalog.tabSelection(key: channel.key, order: discoveryOrder)
     let preferred = selection?.values["sort"]
     let value = filters["feed:" + channel.key]?["sort"] ?? preferred ?? order.defaultValue
+    // An empty sort leaves the site's own popularity ranking in effect.
+    if channel.key == "popular", value == .text("") { return nil }
     guard let choice = order.values?.first(where: { $0.value == value }) else { return nil }
     return catalog.localized(choice.label)
   }
@@ -636,7 +638,7 @@ import ParkCore
           // A tag opens search first. Clearing it should return to the same
           // feed as opening the site directly, without changing search filters.
           if categorySelection == nil, startingLink == nil, !searchOnly, referenceDomain == nil, chosenFeed == nil, let entry = site.entryFeed {
-            preferredFeed = options.discoverySelection(defaultKey: entry.key, preferLatest: preferLatest)
+            preferredFeed = options.discoverySelection(defaultKey: entry.key, order: discoveryOrder)
             chosenFeed = preferredFeed?.key
           }
           if let startingTag {
@@ -694,7 +696,7 @@ import ParkCore
            feed == (start.selection?.key ?? site.entryFeed?.key),
            requestValues == (start.selection?.values ?? initialValues), common.isEmpty, dateRanges[scope] == nil,
            let partition = try? await session.previewPartition(library, source: site.key),
-           start.identity == HomeFeedStart.source(site, locale: locale, preferLatest: preferLatest) + "|" + partition {
+           start.identity == HomeFeedStart.source(site, locale: locale, order: discoveryOrder) + "|" + partition {
           if await model.adopt(start, token: attempt, session: session, source: site.key, incognito: incognito) { return }
         }
         try Task.checkCancellation()

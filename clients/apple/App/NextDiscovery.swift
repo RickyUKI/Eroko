@@ -280,7 +280,7 @@ private enum DiscoveryRow: Identifiable {
     let preview: (InstalledSite, SiteWork) -> Void
     @ViewBuilder let shortcuts: () -> Shortcuts
 
-    @AppStorage("eroko.discovery.preferLatest") private var preferLatest = true
+    @AppStorage(DiscoveryOrder.preferenceKey) private var discoveryOrder = DiscoveryOrder.legacyDefault()
     @State private var directory = DiscoveryDirectory()
     @State private var translation = TranslationPage()
     private var selection: DiscoverySelection { directory.selection }
@@ -405,8 +405,14 @@ private enum DiscoveryRow: Identifiable {
             }
             if key == \.dimension {
                 Divider()
-                Toggle(tr("优先最新"), isOn: $preferLatest)
-                    .accessibilityIdentifier("discovery-prefer-latest")
+                Picker(tr("排序"), selection: $discoveryOrder) {
+                    Text(tr("优先最新")).tag(DiscoveryOrder.latest)
+                        .accessibilityIdentifier("discovery-prefer-latest")
+                    Text(tr("优先热门")).tag(DiscoveryOrder.popular)
+                        .accessibilityIdentifier("discovery-prefer-popular")
+                    Text(tr("站点默认")).tag(DiscoveryOrder.siteDefault)
+                        .accessibilityIdentifier("discovery-prefer-default")
+                }
             }
         } label: {
             HStack(spacing: 5) {
@@ -518,7 +524,7 @@ private enum DiscoveryRow: Identifiable {
         return VStack(alignment: .leading, spacing: 8) {
             if hasPreview {
                 HomeFeedPreview(session: session, library: library, site: site, locale: locale,
-                                incognito: incognito, preferLatest: preferLatest, tr: tr, translation: translation,
+                                incognito: incognito, discoveryOrder: discoveryOrder, tr: tr, translation: translation,
                                 revision: directory.previews, visibility: visibility, viewport: width,
                                 open: { open(site, nil) }, preview: { preview(site, $0) }) { start in
                     shelfHeader(site, hasPreview: true, start: start)
@@ -653,12 +659,13 @@ private actor PreviewReads {
         return try? await session.previewPartition(library, source: site.key)
     }
 
-    func preference(_ session: ProgressSession, library: SourceLibrary, site: InstalledSite) async throws -> DiscoveryFeedSelection? {
-        guard let entry = site.entryFeed else { return nil }
+    func preference(_ session: ProgressSession, library: SourceLibrary, site: InstalledSite,
+                    order: DiscoveryOrder) async throws -> DiscoveryFeedSelection? {
+        guard order != .siteDefault, let entry = site.entryFeed else { return nil }
         try await enter()
         defer { leave() }
         try Task.checkCancellation()
-        return try await session.discoverySelection(library, site: site.key, defaultKey: entry.key)
+        return try await session.discoverySelection(library, site: site.key, defaultKey: entry.key, order: order)
     }
 
     func read(_ session: ProgressSession, library: SourceLibrary, site: InstalledSite,
@@ -681,8 +688,8 @@ struct HomeFeedStart {
     let loadedAt: ContinuousClock.Instant?
     let needsConfirmation: Bool
 
-    static func source(_ site: InstalledSite, locale: String, preferLatest: Bool) -> String {
-        [preferLatest ? "latest-v3" : "default-v3", site.key, site.entryFeed?.previewIdentity ?? "", locale].joined(separator: "|")
+    static func source(_ site: InstalledSite, locale: String, order: DiscoveryOrder) -> String {
+        [order.rawValue + "-v3", site.key, site.entryFeed?.previewIdentity ?? "", locale].joined(separator: "|")
     }
 }
 
@@ -692,7 +699,7 @@ struct HomeFeedStart {
     let site: InstalledSite
     let locale: String
     let incognito: Bool
-    let preferLatest: Bool
+    let discoveryOrder: DiscoveryOrder
     let tr: (String) -> String
     let translation: TranslationPage
     let revision: Int
@@ -733,7 +740,7 @@ struct HomeFeedStart {
     }
 
     private var key: Request {
-        Request(source: HomeFeedStart.source(site, locale: locale, preferLatest: preferLatest),
+        Request(source: HomeFeedStart.source(site, locale: locale, order: discoveryOrder),
                 revision: revision, visibility: visibility, request: request, incognito: incognito)
     }
 
@@ -898,7 +905,14 @@ struct HomeFeedStart {
         let token = UUID()
         activeRead = token
         problem = nil
-        if first { window = DiscoveryWindow(); source = current.source; cachedIdentity = nil }
+        if first {
+            window = DiscoveryWindow()
+            source = current.source
+            cachedIdentity = nil
+            selection = nil
+            loadedAt = nil
+            delivered = nil
+        }
         defer {
             if activeRead == token {
                 activeRead = nil
@@ -935,7 +949,7 @@ struct HomeFeedStart {
             let cursor = append ? window.cursor : nil
             // Pin the same feed and filters for all subsequent pages and verification retries.
             if !append && original == nil {
-                let preferred = preferLatest ? try await PreviewReads.shared.preference(session, library: library, site: site) : nil
+                let preferred = try await PreviewReads.shared.preference(session, library: library, site: site, order: discoveryOrder)
                 try Task.checkCancellation()
                 guard key == current else { return }
                 selection = preferred

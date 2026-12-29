@@ -2275,6 +2275,8 @@
   "前进 10 秒": "Avanzar 10 segundos",
   "代理连接失败，请检查代理设置": "Error de conexión al proxy. Revisa su configuración.",
   "优先最新": "Lo más reciente",
+  "优先热门": "Lo más popular",
+  "站点默认": "Orden del sitio",
   "优先通过此服务解析站点和媒体域名，失败时不回退。留空恢复默认。": "Resuelve los dominios de sitios y medios con este servicio, sin alternativa. Deja en blanco para restaurar los valores predeterminados.",
   "分类目录": "Directorio de categorías",
   "按站点语言自动翻译搜索词": "Traducir búsquedas al idioma de cada sitio",

@@ -173,6 +173,18 @@ extension ProgressSession {
   }
 }
 
+public enum DiscoveryOrder: String, Sendable {
+  case latest, popular
+  case siteDefault = "default"
+
+  public static let preferenceKey = "eroko.discovery.order"
+
+  /// AppStorage uses this fallback only until the user chooses an order.
+  public static func legacyDefault(in defaults: UserDefaults = .standard) -> Self {
+    (defaults.object(forKey: "eroko.discovery.preferLatest") as? Bool) == false ? .siteDefault : .latest
+  }
+}
+
 /// A complete feed request, including the selected feed's typed default filters.
 public struct DiscoveryFeedSelection: Sendable {
   public let key: String
@@ -187,16 +199,30 @@ private struct DiscoveryCatalog: Decodable, Sendable {
   let metadataOnly, rankingOnly: Bool?
   let feeds: [SiteBrowseOptions.Feed]?
 
-  func selection(defaultKey: String, preferLatest: Bool = true) -> DiscoveryFeedSelection? {
-    guard preferLatest else { return nil }
-    guard metadataOnly != true, rankingOnly != true, !defaultKey.isEmpty,
+  private static let recentFeeds = ["uploads", "recent", "latest", "new"]
+  private static let popularFeeds = ["popular", "hot", "today-hot", "trending", "ranking", "rank", "toplist"]
+  private static let recentSorts = ["latest", "recent", "date", "dateDescending", "newest", "new", "最新上傳"]
+
+  func selection(defaultKey: String, order: DiscoveryOrder) -> DiscoveryFeedSelection? {
+    guard order != .siteDefault, metadataOnly != true, rankingOnly != true, !defaultKey.isEmpty,
           defaultKey != anonymousDefaultFeed, let feeds,
           let entry = feeds.first(where: { $0.key == defaultKey }) else { return nil }
+
+    if order == .popular {
+      // Prefer the site's own chart to an approximation such as all-time score.
+      // A "daily" feed alone could just be a list of today's uploads.
+      let available = feeds.filter { $0.directory?.mode != "page" && $0.key != anonymousDefaultFeed }
+      let chart = Self.popularFeeds.lazy.compactMap { name in available.first { $0.key == name } }.first
+        ?? available.first { $0.key == "daily" && $0.label == "日榜" }
+      let selected = chart ?? entry
+      guard selected.directory?.mode != "page" else { return nil }
+      return selection(for: selected, changedFeed: selected.key != entry.key, order: order, isChart: chart != nil)
+    }
 
     // Uploads and updates take precedence over release dates. Hanime1 uses
     // "latest" for releases and AV123 uses "new" for the same thing.
     var selected = entry
-    for name in ["uploads", "recent", "latest", "new"] {
+    for name in Self.recentFeeds {
       guard let feed = feeds.first(where: { $0.key == name }),
             feed.directory?.mode != "page", feed.label != "最新上市" else { continue }
       selected = feed
@@ -214,33 +240,41 @@ private struct DiscoveryCatalog: Decodable, Sendable {
 
     // The latest feed can still default to resource updates. Resolve its own
     // sort after switching feeds, without borrowing search or category options.
-    return latestSelection(for: selected, changedFeed: selected.key != entry.key)
+    return selection(for: selected, changedFeed: selected.key != entry.key, order: order)
   }
 
-  func tabSelection(key: String) -> DiscoveryFeedSelection? {
-    // An explicit Popular or Ranking tab expresses a sort preference. Other
-    // tabs (e.g. characters and lorebooks) represent separate content types.
-    guard metadataOnly != true, rankingOnly != true, !key.isEmpty, key != anonymousDefaultFeed,
-          !["popular", "trending", "ranking", "rank", "recommended", "recommend"].contains(key),
+  func tabSelection(key: String, order: DiscoveryOrder) -> DiscoveryFeedSelection? {
+    // A user-selected tab never navigates to another feed or changes an explicit order.
+    guard order != .siteDefault, metadataOnly != true, rankingOnly != true, !key.isEmpty, key != anonymousDefaultFeed,
+          !Self.popularFeeds.contains(key), !["recommended", "recommend"].contains(key),
           let selected = feeds?.first(where: { $0.key == key }) else { return nil }
-    return latestSelection(for: selected, changedFeed: false)
+    if order == .popular && (Self.recentFeeds.contains(key) || selected.directory?.mode == "page") { return nil }
+    return selection(for: selected, changedFeed: false, order: order)
   }
 
-  private func latestSelection(for selected: SiteBrowseOptions.Feed,
-                               changedFeed: Bool) -> DiscoveryFeedSelection? {
+  private func selection(for selected: SiteBrowseOptions.Feed, changedFeed: Bool,
+                         order: DiscoveryOrder, isChart: Bool = false) -> DiscoveryFeedSelection? {
     let options = selected.options ?? []
     var sort: PluginOptionValue?
-    if let order = options.first(where: { $0.key == "sort" }),
-       order.dynamic != true, order.secret != true, order.keywordDependent != true,
-       order.dependsOn?.isEmpty != false, (order.type ?? "select") == "select",
-       let choice = order.values?.first(where: {
-         switch $0.value {
-         case .text("latest"), .text("recent"), .text("date"), .text("dateDescending"), .text("newest"),
-              .text("new"), .text("最新上傳"): return true
-         default: return false
-         }
-       }), order.defaultValue != choice.value {
-      sort = choice.value
+    if let field = options.first(where: { $0.key == "sort" }),
+       field.dynamic != true, field.secret != true, field.keywordDependent != true,
+       field.dependsOn?.isEmpty != false, (field.type ?? "select") == "select",
+       let choices = field.values {
+      let choice: PluginOptionValue?
+      if order == .popular {
+        var priority = ["popular", "popularity", "hot", "most-popular", "trending", "new-and-popular"]
+        // A native popular feed may use an empty sort for its own ranking.
+        // Only substitute views or score if it actually defaults to recent posts.
+        let chronological = Self.recentSorts.contains { field.defaultValue == .text($0) }
+        if !isChart || chronological {
+          priority += ["views", "viewsDescending", "most-viewed", "video_viewed", "most-read",
+                       "likes", "likesDescending", "score", "top-rated"]
+        }
+        choice = priority.first(where: { value in choices.contains { $0.value == .text(value) } }).map(PluginOptionValue.text)
+      } else {
+        choice = choices.first { item in Self.recentSorts.contains { item.value == .text($0) } }?.value
+      }
+      if choice != field.defaultValue { sort = choice }
     }
     guard changedFeed || sort != nil else { return nil }
     var values = SiteBrowseOptions.defaults(options)
@@ -316,14 +350,13 @@ public struct SiteBrowseOptions: Sendable {
 
   public func localized(_ key: String) -> String { copy.text(key: key, params: [:]) }
 
-  /// nil preserves the existing entry, including a site already sorted by date.
-  public func discoverySelection(defaultKey: String, preferLatest: Bool = true) -> DiscoveryFeedSelection? {
-    discovery.selection(defaultKey: defaultKey, preferLatest: preferLatest)
+  /// nil preserves the site's own entry and filters.
+  public func discoverySelection(defaultKey: String, order: DiscoveryOrder = .latest) -> DiscoveryFeedSelection? {
+    discovery.selection(defaultKey: defaultKey, order: order)
   }
 
-  /// Select a tab's own latest sort without navigating to a different tab.
-  public func tabSelection(key: String, preferLatest: Bool = true) -> DiscoveryFeedSelection? {
-    preferLatest ? discovery.tabSelection(key: key) : nil
+  public func tabSelection(key: String, order: DiscoveryOrder = .latest) -> DiscoveryFeedSelection? {
+    discovery.tabSelection(key: key, order: order)
   }
 
   public static func defaults(_ options: [PluginOption], feed: String? = nil,
@@ -463,13 +496,13 @@ extension ProgressSession {
   }
 
   public func discoverySelection(_ library: SourceLibrary, site: String,
-                                 defaultKey: String) async throws -> DiscoveryFeedSelection? {
+                                 defaultKey: String, order: DiscoveryOrder = .latest) async throws -> DiscoveryFeedSelection? {
     let root = directory
     return try await run { _, request in
       let service = try library.service(directory: root, request: request)
       let manifest = try service.sourceManifest(source: site, request: request)
       let catalog = try JSONDecoder().decode(DiscoveryCatalog.self, from: Data(manifest.utf8))
-      return catalog.selection(defaultKey: defaultKey)
+      return catalog.selection(defaultKey: defaultKey, order: order)
     }
   }
 
