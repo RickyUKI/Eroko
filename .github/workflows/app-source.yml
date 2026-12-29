@@ -1,0 +1,40 @@
+name: Sync Eroko app source
+
+on:
+  release:
+    types: [published, released, edited]
+  workflow_dispatch:
+  # Recover from delayed uploads or releases published by another workflow.
+  schedule:
+    - cron: '23 4 * * *'
+
+concurrency:
+  group: eroko-app-source
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    if: >-
+      github.repository == 'RickyUKI/Eroko' &&
+      ((github.event_name == 'release' && !github.event.release.draft && !github.event.release.prerelease) ||
+       (github.event_name != 'release' && github.ref == 'refs/heads/main'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: main
+          persist-credentials: false
+          sparse-checkout: |
+            tools/update_app_source.py
+            tests/test_app_source.py
+          sparse-checkout-cone-mode: false
+      - name: Test the source generator
+        run: python3 -B -m unittest discover -s tests -p test_app_source.py
+      - name: Verify latest stable IPA and publish source.json
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B tools/update_app_source.py --publish
