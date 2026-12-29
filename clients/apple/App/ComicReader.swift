@@ -309,6 +309,13 @@ private extension EnvironmentValues {
     @State private var renderedPages = Set<Int32>()
     @State private var settingsLoaded = false
     private var vertical: Bool { readingSettings?.effective == .vertical }
+    // Even in continuous mode a single image uses the fitted, zoomable canvas.
+    private var usesStrip: Bool { vertical && count > 1 }
+    private var hasPageActions: Bool {
+        count > 1 || (count == 1 && (canAdvance(-1) || canAdvance(1)))
+    }
+    @State private var headerHeight: CGFloat = 50
+    @State private var footerHeight: CGFloat = 54
     @State private var prefetch:Task<Void,Never>?
     @State private var appearance: ComicAppearance?
     @State private var showAppearance = false
@@ -343,8 +350,10 @@ private extension EnvironmentValues {
     }
 
     private var spreads: [ComicSpread] {
+        // A single image is always one complete canvas, even with wide-page splitting enabled.
         pagingPlan.pages(aspects: pageAspects, dual: useSpreads, coverSingle: appearance?.coverSingle != false,
-                         splitWide: appearance?.splitWide == true, rtl: readingSettings?.effective == .rightToLeft)
+                         splitWide: count > 1 && appearance?.splitWide == true,
+                         rtl: readingSettings?.effective == .rightToLeft)
     }
 
     private func ordinal(in pages: [ComicSpread]) -> Int? {
@@ -431,7 +440,7 @@ private extension EnvironmentValues {
                     Text(tr("加载失败")).font(.headline)
                     ComicImageRetry(session: session, index: failedIndex, tr: tr) { retry += 1 }.parkPrimary()
                 }.frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if readingSettings?.effective == .vertical, let images, count > 0 {
+            } else if usesStrip, let images {
                 ComicPageStrip(session: session, images: images, appearance: appearance, count: count, aspects: pageAspects,
                                initial: current, jump: scrollTarget, tr: tr,
                                original: { originalSelection = OriginalSelection(id: $0) },
@@ -454,9 +463,14 @@ private extension EnvironmentValues {
                 .background(readerBackground)
             } else if let image {
                 GeometryReader { area in
-                    let spread = currentSpread
+                    let spread = vertical ? nil : currentSpread
                     let pane = spread?.second == nil ? viewport.singlePane : nil
-                    let size = pane?.size ?? area.size
+                    let bounds = pane?.size ?? area.size
+                    // Match the zoom viewport to the visible artwork area. Symmetric
+                    // clearance keeps the centre fixed when the controls disappear.
+                    let bar = max(headerHeight, hasPageActions ? footerHeight : 0)
+                    let inset = count == 1 && controlsVisible ? min(bar + 8, bounds.height / 2) : 0
+                    let size = CGSize(width: bounds.width, height: max(0, bounds.height - 2 * inset))
                     HStack(spacing: viewport.gutter) {
                         if let spread, let other = spread.second, let images {
                             let pair = readingSettings?.effective == .rightToLeft ? [other, spread.first] : [spread.first, other]
@@ -494,7 +508,7 @@ private extension EnvironmentValues {
                     }.environment(\.layoutDirection, .leftToRight)
                     .accessibilityElement(children: .contain)
                     .accessibilityIdentifier("reading-canvas")
-                    .modifier(ReaderCanvasGestures(zoomed: $zoomed, vertical: false, tap: tapped,
+                    .modifier(ReaderCanvasGestures(zoomed: $zoomed, vertical: vertical, tap: tapped,
                         swipe: { delta in
                             guard !busy else { return }
                             let next = (delta < 0) != (readingSettings?.effective == .rightToLeft)
@@ -502,8 +516,9 @@ private extension EnvironmentValues {
                         }, aspect: spread?.second == nil
                             ? CGFloat(image.width) / CGFloat(image.height) * (spread?.half == nil ? 1 : 0.5)
                             : nil))
+                    .padding(.vertical, inset)
                     .padding(excludedEdge, pane == nil ? 0 : viewport.excludedWidth)
-                    .padding(.bottom, max(0, area.size.height - size.height))
+                    .padding(.bottom, max(0, area.size.height - bounds.height))
                     .background(readerBackground)
                 }
                 .accessibilityElement(children: .contain)
@@ -530,10 +545,11 @@ private extension EnvironmentValues {
                         }.padding(.horizontal, 14).frame(minHeight: 46).parkGlass()
                     }.padding(.horizontal, 12).padding(.top, 4)
                 }.padding(excludedEdge, viewport.excludedWidth)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { headerHeight = $0 }
             }
         }
         .overlay(alignment: .bottom) {
-            if controlsVisible && !failed {
+            if controlsVisible && !failed && hasPageActions {
                 VStack(spacing: 0) {
                 if count > 1 {
                     ParkScrubber(value: Double(current), limit: Double(count - 1), preview: $sliderPage,
@@ -570,7 +586,8 @@ private extension EnvironmentValues {
                 }
                 .padding(.top, 6).parkGlass().padding(.horizontal, 12).padding(.bottom, 4)
                 .padding(excludedEdge, viewport.excludedWidth)
-            } else if !failed && appearance?.showPageNumber != false && count > 0 {
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { footerHeight = $0 }
+            } else if !controlsVisible && !failed && appearance?.showPageNumber != false && count > 1 {
                 pageLabel.font(.caption).monospacedDigit().padding(8).parkGlass().allowsHitTesting(false)
                     .padding(excludedEdge, viewport.excludedWidth)
             }
@@ -661,13 +678,13 @@ private extension EnvironmentValues {
     }
 
     private func saveVisiblePage() async {
-        guard let ticket=visibleRead, (vertical ? renderedPages.contains(current) : image != nil),
+        guard let ticket=visibleRead, (usesStrip ? renderedPages.contains(current) : image != nil),
               !failed,!busy,!incognito,!obscured,phase == .active,
               Int64(current)==ticket.turn.pageIndex,ticket.turn.key==key else{return}
         do{
-            if vertical { try await Task.sleep(nanoseconds: 160_000_000) }
+            if usesStrip { try await Task.sleep(nanoseconds: 160_000_000) }
             try Task.checkCancellation()
-            guard visibleRead?.token == ticket.token, !vertical || renderedPages.contains(current) else { return }
+            guard visibleRead?.token == ticket.token, !usesStrip || renderedPages.contains(current) else { return }
             _ = try await session.turnReaderPage(ticket.turn)
             if visibleRead?.token==ticket.token {visibleRead=nil}
         }catch{if !Task.isCancelled && visibleRead?.token==ticket.token {requested=current;failed=true}}
@@ -719,6 +736,10 @@ private extension EnvironmentValues {
 
     private func tapped(_ point: UnitPoint) {
         guard !zoomed else { return }
+        if count == 1 && !hasPageActions {
+            controlsVisible.toggle()
+            return
+        }
         switch appearance?.tap(x: Double(point.x), y: Double(point.y), mode: readingSettings?.effective ?? .leftToRight) {
         case .next: if !busy { advance(1) }
         case .previous: if !busy { advance(-1) }
@@ -759,7 +780,7 @@ private extension EnvironmentValues {
         scrollTarget = scroll ? index : nil
         // The strip already owns its image. Scrolling must never start a second
         // full-resolution read or replace the entire strip on a single failed page.
-        if vertical, let images {
+        if usesStrip, let images {
             current = index
             requested = nil
             if !incognito { enqueueRead(index, total: count) }
@@ -807,7 +828,7 @@ private extension EnvironmentValues {
             }
             try Task.checkCancellation()
             let pixels: CGImage?
-            if vertical { pixels = nil }
+            if vertical && total > 1 { pixels = nil }
             else {
                 failedIndex = index
                 let asset = try await session.pageImage(chapter, index: index, crop: appearance?.crop == true)
