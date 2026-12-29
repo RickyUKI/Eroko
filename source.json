@@ -27,6 +27,15 @@
       },
       "versions": [
         {
+          "version": "0.10.13",
+          "date": "2026-12-29T07:26:28Z",
+          "localizedDescription": "中文\n\n新功能\n- 在「我的 → 应用设置 → 关于」轻点「检查软件更新」，即可查看 Eroko 是否有新版本。发现新版后，可以展开更新说明，在符合系统要求的 iPhone 和 iPad 上下载 IPA。\n- 可开启「启动时检查软件更新」。发现新版时，「应用设置」和「关于」入口会标出新版本号。此选项默认关闭，无痕模式下会跳过自动检查。\n- Eroko 官方软件源随稳定版发布自动更新，可在项目首页复制订阅地址。站点插件仍可在「站点管理」中单独更新。\n\n注意事项\n- 升级前请备份书库。手动下载的 IPA 需要自行签名安装，覆盖安装时请保持应用标识和签名身份一致。\n\nEnglish\n\nNew\n- Go to More → App settings → About and select Check app updates to see whether a new version of Eroko is available. You can read the release notes and download the IPA on compatible iPhones and iPads.\n- Turn on Check app updates at startup to see the latest version number next to App settings and About when an update is available. This option is off by default. Automatic checks are skipped in incognito mode.\n- The official Eroko app source updates automatically with each stable release. Copy the subscription URL from the project home page. Site plugins can still be updated separately in Manage sites.\n\nNotes\n- Back up your library before updating. If you download the IPA manually, sign and install it using the same bundle identifier and signing identity as your current installation.",
+          "downloadURL": "https://github.com/RickyUKI/Eroko/releases/download/v0.10.13/Eroko-0.10.13.ipa",
+          "size": 20708119,
+          "sha256": "2726f13b02584f0f2647152e2d369a766f9e2f6a80010f9017eb2d104e4177a5",
+          "minOSVersion": "17.0"
+        },
+        {
           "version": "0.10.12",
           "date": "2026-12-29T05:31:04Z",
           "localizedDescription": "中文\n\n改进\n- 在各站点打开只有一张图片的章节时，图片会按原比例完整居中显示。轻点画面可收起或唤出工具栏，双击或双指捏合可缩放。\n- 单图没有相邻章节时，底部不再显示无法使用的翻页按钮。有相邻章节时仍可直接切换，收起工具栏后也会隐藏单图页码。\n\n修复\n- 修复了从「开始阅读」「继续阅读」或「原图」打开单图时，图片顶部被导航栏遮挡的问题。\n- 修复了开启「拆分宽页」后单张横图被切成两半的问题。多图章节仍可按原设置拆分宽页或连续滚动。\n\nEnglish\n\nImprovements\n- Single-image chapters now open with the entire image centered at its original aspect ratio across all sites. Tap to show or hide the controls, and double-tap or pinch to zoom.\n- Single images no longer show disabled page buttons when there are no adjacent chapters. Chapter navigation stays available when needed, and hiding the controls also hides the single-image page count.\n\nFixes\n- Fixed an issue where the navigation bar covered the top of an image opened from Start Reading, Continue Reading, or Original Image.\n- Fixed an issue where splitting wide pages cut a standalone landscape image in half. Chapters with multiple images still follow your page splitting and continuous scrolling settings.",
@@ -36,11 +45,11 @@
           "minOSVersion": "17.0"
         }
       ],
-      "version": "0.10.12",
-      "versionDate": "2026-12-29T05:31:04Z",
-      "versionDescription": "中文\n\n改进\n- 在各站点打开只有一张图片的章节时，图片会按原比例完整居中显示。轻点画面可收起或唤出工具栏，双击或双指捏合可缩放。\n- 单图没有相邻章节时，底部不再显示无法使用的翻页按钮。有相邻章节时仍可直接切换，收起工具栏后也会隐藏单图页码。\n\n修复\n- 修复了从「开始阅读」「继续阅读」或「原图」打开单图时，图片顶部被导航栏遮挡的问题。\n- 修复了开启「拆分宽页」后单张横图被切成两半的问题。多图章节仍可按原设置拆分宽页或连续滚动。\n\nEnglish\n\nImprovements\n- Single-image chapters now open with the entire image centered at its original aspect ratio across all sites. Tap to show or hide the controls, and double-tap or pinch to zoom.\n- Single images no longer show disabled page buttons when there are no adjacent chapters. Chapter navigation stays available when needed, and hiding the controls also hides the single-image page count.\n\nFixes\n- Fixed an issue where the navigation bar covered the top of an image opened from Start Reading, Continue Reading, or Original Image.\n- Fixed an issue where splitting wide pages cut a standalone landscape image in half. Chapters with multiple images still follow your page splitting and continuous scrolling settings.",
-      "downloadURL": "https://github.com/RickyUKI/Eroko/releases/download/v0.10.12/Eroko-0.10.12.ipa",
-      "size": 20674150
+      "version": "0.10.13",
+      "versionDate": "2026-12-29T07:26:28Z",
+      "versionDescription": "中文\n\n新功能\n- 在「我的 → 应用设置 → 关于」轻点「检查软件更新」，即可查看 Eroko 是否有新版本。发现新版后，可以展开更新说明，在符合系统要求的 iPhone 和 iPad 上下载 IPA。\n- 可开启「启动时检查软件更新」。发现新版时，「应用设置」和「关于」入口会标出新版本号。此选项默认关闭，无痕模式下会跳过自动检查。\n- Eroko 官方软件源随稳定版发布自动更新，可在项目首页复制订阅地址。站点插件仍可在「站点管理」中单独更新。\n\n注意事项\n- 升级前请备份书库。手动下载的 IPA 需要自行签名安装，覆盖安装时请保持应用标识和签名身份一致。\n\nEnglish\n\nNew\n- Go to More → App settings → About and select Check app updates to see whether a new version of Eroko is available. You can read the release notes and download the IPA on compatible iPhones and iPads.\n- Turn on Check app updates at startup to see the latest version number next to App settings and About when an update is available. This option is off by default. Automatic checks are skipped in incognito mode.\n- The official Eroko app source updates automatically with each stable release. Copy the subscription URL from the project home page. Site plugins can still be updated separately in Manage sites.\n\nNotes\n- Back up your library before updating. If you download the IPA manually, sign and install it using the same bundle identifier and signing identity as your current installation.",
+      "downloadURL": "https://github.com/RickyUKI/Eroko/releases/download/v0.10.13/Eroko-0.10.13.ipa",
+      "size": 20708119
     }
   ],
   "news": []
