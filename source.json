@@ -27,6 +27,15 @@
       },
       "versions": [
         {
+          "version": "0.11.3",
+          "date": "2026-12-29T19:05:56Z",
+          "localizedDescription": "中文\n\n改进\n- 直播播放失败时，点「重试」可尝试同一清晰度的备用线路。支持原站播放的站点在媒体访问被拒绝时可手动打开原站。\n- 下载 IPA 后，可使用同名的 .sha256 文件核对安装包。\n\n修复\n- 修复直播弹幕被视频盖住或只显示在黑边上的问题。切换横竖屏、全屏或填充时，弹幕区域会跟随实际画面调整。\n- 修复直播清晰度菜单重复列出相同分辨率的问题。\n\n插件更新\n- Stripchat 亚洲直播 0.0.10 改进直播线路加载和弹幕连接。\n- CamwhoresBay 亚洲录播 0.0.10 改进原生播放，默认选择最高可用清晰度。重试时会保留手动选择的清晰度。\n\nEnglish\n\nImprovements\n- If a live stream fails, Retry can switch to another stream at the same quality. If a site denies media access and supports web playback, you can open the original page manually.\n- You can verify the downloaded IPA using the matching .sha256 file.\n\nFixes\n- Fixed live chat appearing behind the video or only in the black bars. Messages now stay within the picture when you rotate the device, enter full screen or zoom to fill.\n- Fixed duplicate resolutions in the live stream quality menu.\n\nPlugin updates\n- Stripchat Asia 0.0.10 improves live stream loading and chat connections.\n- CamwhoresBay Asia 0.0.10 improves native playback and starts at the highest available quality. Retrying keeps your manual quality selection.",
+          "downloadURL": "https://github.com/RickyUKI/Eroko/releases/download/v0.11.3/Eroko-0.11.3.ipa",
+          "size": 21025687,
+          "sha256": "f14001b3731201d4a097fe13fce15351996adb611065f47b3322747729184139",
+          "minOSVersion": "17.0"
+        },
+        {
           "version": "0.11.2",
           "date": "2026-12-29T11:44:23Z",
           "localizedDescription": "中文\n\n新功能\n- 在「发现 → 内容范围」选择「优先热门」，即可先看各站点的热门内容。Konachan.com 会打开日榜，yande.re 会按最高评分排序。\n- 「优先最新」「优先热门」和「站点默认」三选一。排序和内容范围分开保存，重启后仍保留你的选择。\n\n改进\n- 发现页预览和「查看全部」使用同一套排序规则。切换排序后会刷新预览，手动选择的栏目和已保存的站点筛选仍然有效。\n- 选择「优先热门」时，优先使用站点的热门栏目或榜单，也可按浏览量、点赞数或评分排序。没有对应选项的站点沿用默认排序。\n- 升级前已关闭「优先最新」的用户会自动选中「站点默认」。新安装仍默认使用「优先最新」。\n\nEnglish\n\nNew\n- Choose Popular first in Discover → Content scope to see popular posts from each site. Konachan.com opens its daily chart, and yande.re shows the highest-rated posts first.\n- Choose between Latest first, Popular first and Site default. Eroko remembers your sorting preference and content scope separately across restarts.\n\nImprovements\n- Discover previews and View all now use the same sorting rules. Changing the order refreshes previews while preserving manually selected tabs and saved site filters.\n- Popular first uses each site's popular feed or chart where available. It can also sort by views, likes or scores. Sites without a suitable option keep their default order.\n- If you turned off Latest first before upgrading, Eroko selects Site default for you. New installations still start with Latest first.",
@@ -72,11 +81,11 @@
           "minOSVersion": "17.0"
         }
       ],
-      "version": "0.11.2",
-      "versionDate": "2026-12-29T11:44:23Z",
-      "versionDescription": "中文\n\n新功能\n- 在「发现 → 内容范围」选择「优先热门」，即可先看各站点的热门内容。Konachan.com 会打开日榜，yande.re 会按最高评分排序。\n- 「优先最新」「优先热门」和「站点默认」三选一。排序和内容范围分开保存，重启后仍保留你的选择。\n\n改进\n- 发现页预览和「查看全部」使用同一套排序规则。切换排序后会刷新预览，手动选择的栏目和已保存的站点筛选仍然有效。\n- 选择「优先热门」时，优先使用站点的热门栏目或榜单，也可按浏览量、点赞数或评分排序。没有对应选项的站点沿用默认排序。\n- 升级前已关闭「优先最新」的用户会自动选中「站点默认」。新安装仍默认使用「优先最新」。\n\nEnglish\n\nNew\n- Choose Popular first in Discover → Content scope to see popular posts from each site. Konachan.com opens its daily chart, and yande.re shows the highest-rated posts first.\n- Choose between Latest first, Popular first and Site default. Eroko remembers your sorting preference and content scope separately across restarts.\n\nImprovements\n- Discover previews and View all now use the same sorting rules. Changing the order refreshes previews while preserving manually selected tabs and saved site filters.\n- Popular first uses each site's popular feed or chart where available. It can also sort by views, likes or scores. Sites without a suitable option keep their default order.\n- If you turned off Latest first before upgrading, Eroko selects Site default for you. New installations still start with Latest first.",
-      "downloadURL": "https://github.com/RickyUKI/Eroko/releases/download/v0.11.2/Eroko-0.11.2.ipa",
-      "size": 20992667
+      "version": "0.11.3",
+      "versionDate": "2026-12-29T19:05:56Z",
+      "versionDescription": "中文\n\n改进\n- 直播播放失败时，点「重试」可尝试同一清晰度的备用线路。支持原站播放的站点在媒体访问被拒绝时可手动打开原站。\n- 下载 IPA 后，可使用同名的 .sha256 文件核对安装包。\n\n修复\n- 修复直播弹幕被视频盖住或只显示在黑边上的问题。切换横竖屏、全屏或填充时，弹幕区域会跟随实际画面调整。\n- 修复直播清晰度菜单重复列出相同分辨率的问题。\n\n插件更新\n- Stripchat 亚洲直播 0.0.10 改进直播线路加载和弹幕连接。\n- CamwhoresBay 亚洲录播 0.0.10 改进原生播放，默认选择最高可用清晰度。重试时会保留手动选择的清晰度。\n\nEnglish\n\nImprovements\n- If a live stream fails, Retry can switch to another stream at the same quality. If a site denies media access and supports web playback, you can open the original page manually.\n- You can verify the downloaded IPA using the matching .sha256 file.\n\nFixes\n- Fixed live chat appearing behind the video or only in the black bars. Messages now stay within the picture when you rotate the device, enter full screen or zoom to fill.\n- Fixed duplicate resolutions in the live stream quality menu.\n\nPlugin updates\n- Stripchat Asia 0.0.10 improves live stream loading and chat connections.\n- CamwhoresBay Asia 0.0.10 improves native playback and starts at the highest available quality. Retrying keeps your manual quality selection.",
+      "downloadURL": "https://github.com/RickyUKI/Eroko/releases/download/v0.11.3/Eroko-0.11.3.ipa",
+      "size": 21025687
     }
   ],
   "news": []
