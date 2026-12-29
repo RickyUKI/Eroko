@@ -1365,7 +1365,7 @@
     {
       "key": "camwhoresbay_recording",
       "name": "CamwhoresBay 亚洲录播",
-      "version": "0.0.7",
+      "version": "0.0.10",
       "description": "韩国、日本与中国主播录播，支持搜索和 MP4 播放",
       "i18n": {
         "zh-Hant": {
@@ -1394,15 +1394,15 @@
       "rankingOnly": false,
       "reverseSearchOnly": false,
       "metadataOnly": false,
-      "url": "https://raw.githubusercontent.com/RickyUKI/Eroko/ad304bde0f5fb71fa938895136a3441ce4a36d8a/assets/sources/camwhoresbay_recording.js",
-      "sha256": "3d985f3ecf1cdb309da8bdf1dff4c1528286f9003a90f09f7a056c920b1c3282",
+      "url": "https://raw.githubusercontent.com/RickyUKI/Eroko/ce02e3a1260d40d09a0a7424048e1122a99343b4/assets/sources/camwhoresbay_recording.js",
+      "sha256": "413b97a3a3e0185c71b598d2d01152842cf843c92060855328d7a6bd2ebb5099",
       "apiVersion": 2,
       "minAppVersion": "0.13.6"
     },
     {
       "key": "stripchat_asia",
       "name": "Stripchat 亚洲直播",
-      "version": "0.0.8",
+      "version": "0.0.10",
       "description": "中国与亚洲公开直播间",
       "i18n": {
         "zh-Hant": {
@@ -1431,8 +1431,8 @@
       "rankingOnly": false,
       "reverseSearchOnly": false,
       "metadataOnly": false,
-      "url": "https://raw.githubusercontent.com/RickyUKI/Eroko/8c876d020c6f17c2b28ba80aceec193c863ba2dd/assets/sources/stripchat_asia.js",
-      "sha256": "d68f6cdd6b2429ec34bfd3eb1558fa76110ca7ba839be2338887034950a486ae",
+      "url": "https://raw.githubusercontent.com/RickyUKI/Eroko/ce02e3a1260d40d09a0a7424048e1122a99343b4/assets/sources/stripchat_asia.js",
+      "sha256": "bbb76b35e8a7ba31c7d11fec44e73a62931c54f3d693e4b4f3f4953700b8c92e",
       "apiVersion": 2,
       "minAppVersion": "0.13.6"
     },
