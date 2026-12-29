@@ -32,6 +32,8 @@ Eroko es una app de código abierto para iPhone, iPad y Mac. Busca vídeos, gale
 **iPhone / iPad** · iOS 17+ / iPadOS 17+<br>
 Descarga el IPA sin firmar desde la sección **Assets** de la [última versión](https://github.com/RickyUKI/Eroko/releases/latest). Fírmalo antes de instalarlo.
 
+Para consultar e instalar las actualizaciones, copia el enlace de la [fuente oficial de Eroko](https://raw.githubusercontent.com/RickyUKI/Eroko/app-source/source.json) y añádelo a Polaris, AltStore Classic o SideStore.
+
 **Mac** · macOS 14+<br>
 Sigue la [guía de compilación](../../BUILD_APPLE.md#首次构建) para compilar la app desde el código fuente en Xcode. Elige el esquema Eroko y un Mac como destino.
 

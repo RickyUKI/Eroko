@@ -32,6 +32,8 @@ Eroko 是一款适用于 iPhone、iPad 和 Mac 的开源成人内容聚合应用
 **iPhone / iPad** · iOS 17+ / iPadOS 17+<br>
 在[最新发布页](https://github.com/RickyUKI/Eroko/releases/latest)的 **Assets** 中下载未签名的 IPA，自行签名后安装。
 
+也可将 [Eroko 官方软件源](https://raw.githubusercontent.com/RickyUKI/Eroko/app-source/source.json) 的链接复制到 Polaris、AltStore Classic 或 SideStore，在应用内查看和安装更新。
+
 **Mac** · macOS 14+<br>
 按[构建指南](docs/BUILD_APPLE.md#首次构建)在 Xcode 中选择 Eroko 方案，以 Mac 为目标从源码构建。
 

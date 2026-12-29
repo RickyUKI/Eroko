@@ -32,6 +32,8 @@ Eroko は iPhone・iPad・Mac 向けのオープンソースアプリです。�
 **iPhone / iPad** · iOS 17+ / iPadOS 17+<br>
 [最新リリース](https://github.com/RickyUKI/Eroko/releases/latest) の「**Assets**」から未署名の IPA をダウンロードし、ご自身で署名してからインストールしてください。
 
+[Eroko 公式ソース](https://raw.githubusercontent.com/RickyUKI/Eroko/app-source/source.json) のリンクをコピーして Polaris、AltStore Classic、SideStore のいずれかに追加すると、アップデートの確認とインストールができます。
+
 **Mac** · macOS 14+<br>
 [ビルドガイド](../../BUILD_APPLE.md#首次构建)に沿って、Xcode でスキームに Eroko、実行先に Mac を選び、ソースからビルドします。
 

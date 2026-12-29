@@ -34,6 +34,8 @@ Eroko تطبيق مفتوح المصدر لأجهزة iPhone وiPad وMac. اب�
 <span dir="ltr">**iPhone / iPad** · iOS 17+ / iPadOS 17+</span><br>
 نزّل ملف IPA غير الموقّع من قسم **Assets** في [صفحة أحدث إصدار](https://github.com/RickyUKI/Eroko/releases/latest)، ثم وقّعه قبل التثبيت.
 
+لمتابعة التحديثات وتثبيتها، انسخ [رابط مصدر Eroko الرسمي](https://raw.githubusercontent.com/RickyUKI/Eroko/app-source/source.json) وأضفه إلى Polaris أو AltStore Classic أو SideStore.
+
 <span dir="ltr">**Mac** · macOS 14+</span><br>
 اتّبع [دليل البناء](../../BUILD_APPLE.md#首次构建) لبناء التطبيق من المصدر في Xcode. اختر مخطط Eroko وحدّد جهاز Mac هدفًا للبناء.
 

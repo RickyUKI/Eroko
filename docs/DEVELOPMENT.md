@@ -122,6 +122,16 @@ Apple 客户端通过共享核心按调用创建和关闭 QuickJS 实例，所�
 - 官方插件更新最多三个站点并发下载、校验和安装。安装、卸载与恢复内置版本只等待对应站点的操作；其他站点可继续发起请求。同站点的新请求等待自身更新结束。每个站点使用独立的 `source_install_<key>.json` 恢复日志，失败只恢复自身脚本、配置与 Cookie；启动时先恢复未完成事务。全量备份、导入仍使用全局一致性屏障。
 - 启用状态表达用户选择，与加载失败分开保存。停用插件更新仍校验脚本、声明和应用兼容性，但不启动其运行时；启用插件安装等待初始化成功再提交。已安装声明在缓存命中和运行时启动时同样校验应用兼容性。失败回滚恢复原脚本、版本、设置和会话，不改变开关；自动更新候选按站点标识、来源与版本判断是否仍有效，不能因事务恢复重建记录对象而拒绝重试。
 
+### iOS 软件源
+
+[官方软件源](https://raw.githubusercontent.com/RickyUKI/Eroko/app-source/source.json)供 Polaris、AltStore Classic 和 SideStore 订阅。固定地址指向独立分支 `app-source` 的 `source.json`，与站点插件的三个发布分支相互独立。
+
+1. 创建 `vX.Y.Z` 草稿，上传 `Eroko-X.Y.Z.ipa` 和 `SHA256.txt`。也支持打包脚本原样输出的 `Eroko-X.Y.Z-N-ios-arm64-unsigned.ipa` 和同名 `.ipa.sha256`。每次发布只附一份 IPA，校验文件中须包含准确的附件文件名。
+2. 将草稿发布为最新稳定版。GitHub Actions 在正式发布或编辑发布说明后读取最新稳定版，每天另核对一次。草稿和预发布版不会进入软件源。可在 [Actions](https://github.com/RickyUKI/Eroko/actions/workflows/app-source.yml) 中选择 `main` 手动重跑。
+3. 同步前校验 GitHub 附件、SHA-256、包内标识和版本，提取最低系统及隐私权限。新版本列在首位，已收录版本保留。校验失败时保留原源文件，修正附件后重跑。引入扩展或签名权限时须同步复核 `appPermissions`。
+
+本地需使用已登录的 GitHub CLI 与 Python 3。运行 `python3 tools/update_app_source.py` 可预览最新稳定版的单版本 JSON。运行 `python3 tools/update_app_source.py --publish` 会合并已有版本并更新官方软件源。内容一致时不会创建提交。
+
 ### 发布说明
 
 GitHub Release 正文按以下中英文格式编写。用 `node tools/platform_build.mjs notes <说明文件>` 检查章节和条目格式。
