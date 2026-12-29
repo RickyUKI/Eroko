@@ -827,41 +827,37 @@ enum ParkAspect {
 
 // MARK: - Wrapping Flow Layout (iOS 16+ Layout with iOS 15 / macOS 12 fallback)
 
-/// A short group of full-width actions. Reserve room for longer translations
-/// before splitting the remaining space equally. Stack if any label would clip.
+/// Peer actions share a column width. Measure every label before choosing columns
+/// so a longer translation never borrows space from a neighbouring button.
 struct ParkAdaptiveActions: Layout {
     var spacing: CGFloat = 10
+    var maxColumns: Int = .max
 
     private func frames(_ views: Subviews, width: CGFloat?) -> [CGRect] {
-        let ideal = views.map { $0.sizeThatFits(.unspecified).width }
-        let gaps = spacing * CGFloat(max(0, views.count - 1))
-        let required = ideal.reduce(gaps, +)
-        let available = width.flatMap { $0.isFinite ? $0 : nil } ?? required
-        var offset: CGFloat = 0
-        if required > available {
-            return views.map { view in
-                let height = view.sizeThatFits(.init(width: available, height: nil)).height
-                defer { offset += height + spacing }
-                return CGRect(x: 0, y: offset, width: available, height: height)
+        guard !views.isEmpty else { return [] }
+        let limit = min(views.count, max(1, maxColumns))
+        let widest = views.reduce(CGFloat(44)) { max($0, $1.sizeThatFits(.unspecified).width) }
+        let required = (widest + spacing) * CGFloat(limit) - spacing
+        let available = width.flatMap { $0.isFinite ? max(0, $0) : nil } ?? required
+        let columns = required <= available ? limit : 1
+        let cell = (available - CGFloat(columns - 1) * spacing) / CGFloat(columns)
+        let proposal = ProposedViewSize(width: cell, height: nil)
+        var result: [CGRect] = []
+        var y: CGFloat = 0
+        for start in stride(from: 0, to: views.count, by: columns) {
+            let row = views[start..<min(start + columns, views.count)]
+            let height = row.reduce(CGFloat(44)) { max($0, $1.sizeThatFits(proposal).height) }
+            for column in 0..<row.count {
+                result.append(CGRect(x: CGFloat(column) * (cell + spacing), y: y, width: cell, height: height))
             }
+            y += height + spacing
         }
-
-        var remaining = available - gaps
-        var widths = ideal
-        for (index, key) in ideal.indices.sorted(by: { ideal[$0] > ideal[$1] }).enumerated() {
-            widths[key] = max(ideal[key], remaining / CGFloat(views.count - index))
-            remaining -= widths[key]
-        }
-        let height = zip(views, widths).map { $0.sizeThatFits(.init(width: $1, height: nil)).height }.max() ?? 0
-        return widths.map { width in
-            defer { offset += width + spacing }
-            return CGRect(x: offset, y: 0, width: width, height: height)
-        }
+        return result
     }
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        let last = frames(subviews, width: proposal.width).last ?? .zero
-        return CGSize(width: last.maxX, height: last.maxY)
+        let cells = frames(subviews, width: proposal.width)
+        return CGSize(width: cells.map(\.maxX).max() ?? 0, height: cells.last?.maxY ?? 0)
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {

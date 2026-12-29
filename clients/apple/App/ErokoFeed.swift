@@ -231,13 +231,13 @@ import ParkCore
   private func toolLabel(_ title: String, symbol: String, menu: Bool = false, count: Int = 0) -> some View {
     HStack(spacing: 7) {
       Image(systemName: symbol).foregroundStyle(accent)
-      Text(title).lineLimit(1)
+      Text(title).fixedSize(horizontal: false, vertical: true).multilineTextAlignment(.center)
       if count > 0 {
         Text(String(count)).font(.caption.bold().monospacedDigit()).foregroundStyle(accent)
       }
       if menu { Image(systemName: "chevron.down").font(.caption2.bold()).foregroundStyle(.secondary) }
     }.font(.subheadline.weight(.semibold)).foregroundStyle(.primary)
-      .padding(.horizontal, 14).frame(minHeight: 44).contentShape(Capsule())
+      .padding(.horizontal, 14).frame(maxWidth: .infinity, minHeight: 44).contentShape(Capsule())
   }
 
   private func tool(_ title: String, symbol: String, count: Int = 0) -> some View {
@@ -311,7 +311,7 @@ import ParkCore
   private var voiceFilters: some View {
     let forms = [("audioOnly", "纯音频"), ("videoOnly", "带视频"), ("mixed", "音画混合"), ("unknown", "未标注")]
     let languages = [("chineseSpoken", "中文配音"), ("chineseSubtitled", "中文字幕"), ("foreignOriginal", "外语原版"), ("unknown", "未标注")]
-    return ParkFlowLayout(spacing: 8) {
+    return ParkAdaptiveActions(spacing: 8) {
       Menu {
         Picker(tr("媒体类型"), selection: $voiceForm) {
           Text(tr("全部")).tag("all")
@@ -366,7 +366,7 @@ import ParkCore
   }
 
   @ViewBuilder private var controlsBar: some View {
-    HStack(spacing: 8) {
+    ParkAdaptiveActions(spacing: 8) {
       if site.category == "shortvideo", site.nativeVideo, catalog != nil, !awaitingSearch {
         Button { shortStart = nil; showShorts = true } label: { tool(tr("短视频模式"), symbol: "play.rectangle.fill") }
           .accessibilityIdentifier("short-range")
@@ -998,8 +998,10 @@ struct SiteCategorySelection {
 
   @ViewBuilder private var apply: some View {
     if option.type == "multi" && completed == attempt && problem == nil {
-      HStack {
-        Button(tr("清空")) { values[option.key] = .list([]) }.parkSecondary()
+      ParkAdaptiveActions {
+        Button { values[option.key] = .list([]) } label: {
+          Text(tr("清空")).frame(maxWidth: .infinity)
+        }.parkSecondary().controlSize(.large)
         Button {
           let names = (choices[option.key] ?? []).filter { selected.contains($0.value) }.map { label(option, $0) }
           showResults(names.isEmpty ? tr("全部") : names.joined(separator: " · "))

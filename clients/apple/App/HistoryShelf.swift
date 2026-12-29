@@ -121,25 +121,25 @@ import SwiftUI
     @State private var reload = 0
     @State private var folderPrompt = SitePrompt()
     var body: some View {
-        VStack(spacing: 0) {
-            ParkTitleBar(backTitle: tr("完成"), title: tr("原站互动"), back: { dismiss() })
-                .keyboardShortcut(.cancelAction)
-            List {
+        ErokoSheet(title: tr("原站互动"), closeTitle: tr("关闭"), close: { if !busy { dismiss() } }) {
+            if busy { ProgressView() }
+        } content: {
+            Form {
                 HStack(spacing: 12) {
                     ParkGlyph(name: "bubble.left.and.bubble.right.fill", tint: ParkTone.iris, size: 42)
-                    Text(work.title).font(.headline)
-                }.padding(.vertical, 8)
+                    Text(work.title).font(.headline).fixedSize(horizontal: false, vertical: true)
+                }.parkListRow(.large)
                 if let interactions {
                     ForEach(interactions) { item in
                         if item.type == "rating" {
                             Stepper(value:$rating,in:0.5...5,step:0.5) { Text(tr("原站评分") + " · " + String(rating)) }
                             Button { update(.rating(stars: rating)) } label: {
-                                Label(tr("原站评分"), systemImage: "star.fill").frame(maxWidth: .infinity)
-                            }.parkSecondary().controlSize(.large)
+                                Label(tr("原站评分"), systemImage: "star.fill")
+                            }
                         } else if item.type == "favorite", let target {
                             Button { choosing = true } label: {
                                 Label(tr("原站收藏"), systemImage: item.value == .flag(true) ? "heart.fill" : "heart")
-                            }.parkSecondary().controlSize(.large)
+                            }
                                 .confirmationDialog(tr("选择原站收藏夹"), isPresented: $choosing, titleVisibility: .visible) {
                                     ForEach(folders) { folder in
                                         Button(folder.name) { update(.favoriteIn(folder: folder.id)) }
@@ -172,13 +172,12 @@ import SwiftUI
                         }
                     }
                 }
-                if busy { ProgressView().frame(maxWidth: .infinity) }
                 if let error {
                     Text(tr(error))
                     if error != "本站未提供原站互动" { Button(tr("重试")) { reload += 1 } }
                 }
-            }.parkInsetList()
-        }.parkCanvas(ParkTone.iris).disabled(busy).interactiveDismissDisabled(busy)
+            }.formStyle(.grouped).parkListSpacing().scrollContentBackground(.hidden)
+        }.disabled(busy).interactiveDismissDisabled(busy)
         .siteConfirmation(folderPrompt, tr: tr)
         .task(id: reload) { await perform(nil) }
         .onReceive(NotificationCenter.default.publisher(for: .parkSiteAccountChanged)) { event in
@@ -306,8 +305,8 @@ import SwiftUI
                 ParkBack(tr("返回"), action: chooseSite)
                 Text(site.name ?? site.key).font(.headline)
                 Spacer()
-                Button { request() } label: { Label(tr("刷新"), systemImage: "arrow.clockwise") }
-                    .disabled(loading)
+                Button { request() } label: { ParkControlIcon(symbol: "arrow.clockwise") }
+                    .parkRoundButton().accessibilityLabel(tr("刷新")).disabled(loading)
             }.parkHeader()
             List {
                 Picker(tr("站点收藏"), selection: $folder) {
@@ -657,7 +656,7 @@ private struct HistoryDay: Identifiable {
         VStack(spacing: 6) {
             ParkSearchField(title: tr("搜索历史"), text: $query, clearTitle: tr("清空"), submit: {})
                 .onChange(of: query) { changedFilter() }
-            ParkFlowLayout(spacing: 18, lineSpacing: 4) {
+            ParkAdaptiveActions(spacing: 8) {
                 Menu {
                     Picker(tr("内容范围"), selection: Binding(get: { scope }, set: {
                         scope = $0
@@ -688,7 +687,8 @@ private struct HistoryDay: Identifiable {
                 if source != nil || scope != .all || !query.isEmpty {
                     Button(action: reset) {
                         Label(tr("重置"), systemImage: "arrow.counterclockwise")
-                            .font(.subheadline.weight(.medium)).frame(minHeight: 44)
+                            .font(.subheadline.weight(.semibold))
+                            .frame(maxWidth: .infinity, minHeight: 44).contentShape(Rectangle())
                     }.foregroundStyle(NextTheme.tint(scheme))
                 }
             }.buttonStyle(.plain).menuIndicator(.hidden)

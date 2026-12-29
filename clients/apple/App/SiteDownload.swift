@@ -65,11 +65,10 @@ import SwiftUI
                 pickingLine = true
               } else { save(index: nil) }
             } label: {
-              if saving { ProgressView() }
-              else {
-                Label(tr(work.media == "video" ? "选择下载线路" : "开始下载"), systemImage: "arrow.down.circle.fill")
-                  .frame(maxWidth: .infinity)
-              }
+              Label(tr(work.media == "video" ? "选择下载线路" : "开始下载"), systemImage: "arrow.down.circle.fill")
+                .frame(maxWidth: .infinity)
+                .opacity(saving ? 0 : 1)
+                .overlay { if saving { ProgressView() } }
             }.parkPrimary().disabled(selectedCount == 0)
           }.padding(ParkGap.page)
         }
@@ -84,13 +83,7 @@ import SwiftUI
       }
       if let message { Text(tr(message)).foregroundStyle(.secondary) }
       ForEach(Array(options.enumerated()), id: \.offset) { index, line in
-        Button { save(index: UInt32(index)) } label: {
-          HStack(spacing: 12) {
-            Text(line.label).font(.body.weight(.medium))
-            Spacer()
-            Image(systemName: "arrow.down.circle.fill").foregroundStyle(.tint).font(.title2)
-          }.frame(minHeight: 48).contentShape(Rectangle())
-        }.buttonStyle(.plain).parkListRow(.regular)
+        DownloadLineButton(title: line.label) { save(index: UInt32(index)) }
       }
       if options.isEmpty && message != nil {
         Button { retry += 1 } label: { Label(tr("重试"), systemImage: "arrow.clockwise") }
@@ -129,6 +122,21 @@ import SwiftUI
   }
 }
 
+struct DownloadLineButton: View {
+  let title: String
+  let select: () -> Void
+
+  var body: some View {
+    Button(action: select) {
+      HStack(spacing: 12) {
+        Text(title).font(.body).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+        Spacer(minLength: 0)
+        Image(systemName: "arrow.down.circle.fill").foregroundStyle(.tint).font(.title2).accessibilityHidden(true)
+      }.frame(minHeight: 44).contentShape(Rectangle())
+    }.buttonStyle(.plain).parkListRow()
+  }
+}
+
 struct ChapterSelectionRow: View {
   let row: OfflineChapter
   @Binding var selected: Set<String>
@@ -149,7 +157,6 @@ struct ChapterSelectionRow: View {
 
 @MainActor struct SiteChapterDirectory: View {
   @Environment(\.colorScheme) private var scheme
-  @Environment(\.dynamicTypeSize) private var typeSize
   let session: ProgressSession
   let library: SourceLibrary
   let detail: SiteWork
@@ -192,15 +199,9 @@ struct ChapterSelectionRow: View {
               Button { descending.toggle() } label: {
                 ParkControlIcon(symbol: descending ? "arrow.up" : "arrow.down")
               }.parkRoundButton().accessibilityLabel(tr(descending ? "正序" : "倒序"))
-              ViewThatFits(in: .horizontal) {
-                if !typeSize.isAccessibilitySize {
-                  Button { choose([]) } label: {
-                    Label(tr("管理章节"), systemImage: "checklist")
-                  }.parkSecondary().controlSize(.large).fixedSize()
-                }
-                Button { choose([]) } label: { ParkControlIcon(symbol: "checklist") }
-                  .parkRoundButton().accessibilityLabel(tr("管理章节"))
-              }.accessibilityIdentifier("detail-manage")
+              Button { choose([]) } label: { ParkControlIcon(symbol: "checklist") }
+                .parkRoundButton().accessibilityLabel(tr("管理章节")).help(tr("管理章节"))
+                .accessibilityIdentifier("detail-manage")
             }
             if loadFailed { Button { revision += 1 } label: { Label(tr("重试"), systemImage: "arrow.clockwise") }.parkSecondary() }
             ForEach(rows, id: \.id) { row in
@@ -209,7 +210,7 @@ struct ChapterSelectionRow: View {
                 HStack(spacing: 12) {
                   Image(systemName: work.media == "video" ? "play.circle.fill" : "book.fill")
                     .foregroundStyle(current ? Color.accentColor : NextTheme.accent).font(.title3).frame(width: 25)
-                  Text(row.title).font(.body.weight(current ? .bold : .medium)).multilineTextAlignment(.leading)
+                  Text(row.title).font(.body.weight(current ? .bold : .regular)).multilineTextAlignment(.leading)
                   Spacer(minLength: 0)
                   if readIDs.contains(row.id) { Image(systemName: "checkmark.circle.fill").foregroundStyle(ParkTone.mint).accessibilityLabel(tr("已读")) }
                   Image(systemName: "chevron.forward").font(.caption.bold()).foregroundStyle(.secondary)
@@ -246,9 +247,7 @@ struct ChapterSelectionRow: View {
             ChapterSelectionRow(row: row, selected: $selected)
           }.parkInsetList()
           if saveFailed { Text(tr("保存失败，请重试")) }
-          let actions = typeSize.isAccessibilitySize
-            ? AnyLayout(VStackLayout(spacing: 10)) : AnyLayout(HStackLayout(spacing: 10))
-          actions {
+          ParkAdaptiveActions {
             if work.media != "video" {
               Menu {
                 Button(tr("标为已读")) { mark(work.chapters.filter { selected.contains($0.id) }, read: true) }
@@ -259,7 +258,7 @@ struct ChapterSelectionRow: View {
                 }
               } label: {
                 Label(tr("管理"), systemImage: "checklist").frame(maxWidth: .infinity)
-              }.parkSecondary().controlSize(.large).disabled(selected.isEmpty)
+              }.menuIndicator(.hidden).parkSecondary().controlSize(.large).disabled(selected.isEmpty)
             }
             if canDownload {
               Button { downloading = true } label: { Label(tr("下载"), systemImage: "arrow.down.circle").frame(maxWidth: .infinity) }.parkPrimary().disabled(selected.isEmpty)
@@ -414,7 +413,7 @@ struct ChapterSelectionRow: View {
           .parkRoundButton().accessibilityLabel(tr(reverse ? "正序" : "倒序"))
           .accessibilityIdentifier("episode-sort")
         Button { manage([]) } label: { ParkControlIcon(symbol: "checklist") }
-          .parkRoundButton().accessibilityLabel(tr("管理章节"))
+          .parkRoundButton().accessibilityLabel(tr("管理章节")).help(tr("管理章节"))
           .accessibilityIdentifier("episode-manage")
       }
       if let resumeIndex {

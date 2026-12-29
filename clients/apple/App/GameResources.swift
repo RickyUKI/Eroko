@@ -130,7 +130,7 @@ import UIKit
                     Image(systemName: channel.requiresReply ? "bubble.left" : "link")
                       .foregroundStyle(NextTheme.tint(scheme)).frame(width: 30)
                     Text(channel.label.isEmpty ? channel.id : channel.label)
-                      .font(.body.weight(.medium)).multilineTextAlignment(.leading)
+                      .font(.body).multilineTextAlignment(.leading)
                     Spacer()
                     if current == choice && busy { ProgressView() }
                     else { Image(systemName: current == choice && resolved != nil ? "chevron.down" : "chevron.forward")
@@ -184,26 +184,33 @@ import UIKit
       if let original=data.original, let url=URL(string:original) { Link(tr("去确认"), destination:url) }
     } else {
       ForEach(Array((data.urls ?? []).enumerated()), id: \.offset) { index, value in
-        VStack(alignment:.leading) {
-          if data.direct != true, let url=URL(string:value) {
-            Button { openURL(url) { accepted in openFailed = !accepted } } label: { Label(tr("打开链接"), systemImage: "safari") }.parkSecondary()
-              .accessibilityHint(Text(tr("链接 {number}").replacingOccurrences(of:"{number}", with:String(index + 1))))
-              .accessibilityIdentifier("game-link-" + String(index + 1))
-          }
+        VStack(alignment: .leading, spacing: 10) {
           Text(value).font(.footnote).foregroundStyle(.secondary).textSelection(.enabled)
             .privacySensitive().padding(.vertical, 6)
-          copyButton("复制",value)
+          ParkAdaptiveActions {
+            if data.direct != true, let url = URL(string: value) {
+              Button { openURL(url) { accepted in openFailed = !accepted } } label: {
+                Label(tr("打开链接"), systemImage: "safari")
+              }
+              .accessibilityHint(Text(tr("链接 {number}").replacingOccurrences(of:"{number}", with:String(index + 1))))
+              .accessibilityIdentifier("game-link-" + String(index + 1))
+            }
+            copyButton("复制",value)
+          }.buttonStyle(FilePanelButtonStyle())
           let codes=data.extractionCodes ?? []
           let code=codes.indices.contains(index) && !codes[index].isEmpty ? codes[index] : data.extractionCode ?? ""
-          if !code.isEmpty { Text(tr("提取码")+" · "+code).privacySensitive();copyButton("复制提取码",code) }
+          if !code.isEmpty {
+            Text(tr("提取码")+" · "+code).privacySensitive()
+            copyButton("复制提取码",code).buttonStyle(FilePanelButtonStyle())
+          }
         }
       }
       if let password=data.archivePassword, !password.isEmpty {
         Text(tr("解压密码")+" · "+password).privacySensitive()
-        copyButton("复制解压密码",password)
+        copyButton("复制解压密码",password).buttonStyle(FilePanelButtonStyle())
       }
       if openFailed { Text(tr("无法打开链接，请复制后手动打开")) }
-      copyButton("复制全部", combinedFields(data, title:work.title))
+      copyButton("复制全部", combinedFields(data, title:work.title)).buttonStyle(FilePanelButtonStyle())
       if data.direct == true {
         Button {
           busy=true
@@ -236,9 +243,11 @@ import UIKit
   }
   private func copyButton(_ key:String,_ value:String) -> some View {
     Button { copyGameField(value); copied = value } label: {
-      SiteActionLabel(title: tr(copied == value ? "已复制" : key), symbol: copied == value ? "checkmark" : "doc.on.doc",
-        tint: copied == value ? ParkTone.mint : ParkTone.ocean)
-    }.buttonStyle(.plain)
+      Label { Text(tr(copied == value ? "已复制" : key)) } icon: {
+        Image(systemName: copied == value ? "checkmark" : "doc.on.doc")
+          .foregroundStyle(copied == value ? ParkTone.mint : ParkTone.ocean)
+      }
+    }
   }
 }
 
@@ -331,24 +340,26 @@ import UIKit
         Text(tr("解压密码") + " · " + password).textSelection(.enabled).privacySensitive()
       }
       Divider()
-      ParkFlowLayout(spacing: 12, lineSpacing: 6) {
+      ParkAdaptiveActions(maxColumns: 2) {
         if row.active {
-          Button { change("pause") } label: { ErokoCommand(title: tr("取消下载"), icon: "pause.circle") }
+          Button { change("pause") } label: { Label(tr("取消下载"), systemImage: "pause.circle") }
         } else {
           if row.status == "done", !row.missing, let file = row.file {
             Button { copyGameField(file); copied = true } label: {
-              ErokoCommand(title: tr(copied ? "已复制" : "复制文件路径"), icon: copied ? "checkmark" : "doc.on.doc")
+              Label(tr(copied ? "已复制" : "复制文件路径"), systemImage: copied ? "checkmark" : "doc.on.doc")
             }
-            SavedFileExportButton(url: URL(fileURLWithPath: file), filename: row.filename, label: tr("导出游戏文件"), tr: tr)
+            VStack {
+              SavedFileExportButton(url: URL(fileURLWithPath: file), filename: row.filename, label: tr("导出游戏文件"), tr: tr)
+            }
             FileShareButton(url: URL(fileURLWithPath: file), label: tr("分享"))
           } else {
-            Button { change("resume") } label: { ErokoCommand(title: tr("重新下载"), icon: "arrow.clockwise") }
+            Button { change("resume") } label: { Label(tr("重新下载"), systemImage: "arrow.clockwise") }
           }
           Button { change("remove") } label: {
-            ErokoCommand(title: tr("移除任务（保留文件）"), icon: "minus.circle", destructive: true)
+            Label(tr("移除任务（保留文件）"), systemImage: "minus.circle").foregroundStyle(.red)
           }
         }
-      }
+      }.buttonStyle(FilePanelButtonStyle())
       if failed { Text(tr("操作失败，请重试")).foregroundStyle(.red) }
     }.erokoPanel().buttonStyle(.borderless).disabled(busy)
   }
@@ -366,9 +377,11 @@ import UIKit
 /// Only standalone action stacks should expand the button across the panel.
 struct FilePanelButtonStyle: ButtonStyle {
   func makeBody(configuration: Configuration) -> some View {
-    configuration.label.font(.subheadline.weight(.semibold))
+    configuration.label.font(.body.weight(.semibold)).multilineTextAlignment(.center)
+      .fixedSize(horizontal: false, vertical: true)
       .padding(.horizontal, 16).padding(.vertical, 3)
       .frame(maxWidth: .infinity, minHeight: 50)
+      .contentShape(Capsule())
       .parkFilterPill(active: configuration.isPressed)
   }
 }

@@ -269,18 +269,18 @@ private struct MissingRestoredSite:Identifiable {
     private func fileRow(_ url: URL) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             Label {
-                Text(verbatim: url.lastPathComponent).font(.subheadline.weight(.semibold))
+                Text(verbatim: url.lastPathComponent)
                     .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
             } icon: { Image(systemName: "doc") }
-            ParkFlowLayout(spacing: 16, lineSpacing: 4) {
+            ParkAdaptiveActions(spacing: 8) {
                 Button { selectedBackup = url } label: {
-                    ErokoCommand(title: tr("从此备份恢复"), icon: "arrow.counterclockwise")
-                }.accessibilityIdentifier("backup-restore-" + url.lastPathComponent)
-                FileShareButton(url: url, label: tr("分享")).frame(minHeight: 44)
+                    Label(tr("恢复"), systemImage: "arrow.counterclockwise")
+                }.accessibilityLabel(tr("从此备份恢复")).accessibilityIdentifier("backup-restore-" + url.lastPathComponent)
+                FileShareButton(url: url, label: tr("分享"))
                 Button(role: .destructive) { removing = url } label: {
-                    ErokoCommand(title: tr("删除"), icon: "trash", destructive: true)
+                    Label(tr("删除"), systemImage: "trash").foregroundStyle(.red)
                 }.accessibilityIdentifier("backup-delete-" + url.lastPathComponent)
-            }.buttonStyle(.borderless)
+            }.labelStyle(.titleOnly).buttonStyle(FilePanelButtonStyle())
         }.padding(.vertical, 5)
     }
 
@@ -337,7 +337,7 @@ private struct MissingRestoredSite:Identifiable {
             Button {
                 restored = false; failed = false; message = nil; retryBackup = nil
                 missingSites = []; reviewingSite = nil; inventory.query = ""; siteFilter = ""; open = true
-            } label: { ErokoCommand(title: tr("备份与恢复"), icon: "externaldrive") }.parkListRow()
+            } label: { Label(tr("备份与恢复"), systemImage: "externaldrive") }
         }
         .sheet(isPresented: $open) { backupSheet }
     }
@@ -352,11 +352,11 @@ private struct MissingRestoredSite:Identifiable {
                         library = true; settings = true; sources = true; credentials = false
                         encrypt = true; password = ""; confirmation = ""
                         creating = true
-                    } label: { ErokoCommand(title: tr("创建备份"), icon: "plus.circle") }.parkListRow()
+                    } label: { Label(tr("创建备份"), systemImage: "plus.circle") }
                         .accessibilityIdentifier("backup-create")
                     Button { picking = true } label: {
-                        ErokoCommand(title: tr("从文件恢复"), icon: "folder")
-                    }.parkListRow().accessibilityIdentifier("backup-import")
+                        Label(tr("从文件恢复"), systemImage: "folder")
+                    }.accessibilityIdentifier("backup-import")
                 }
                 if failed { Text(tr("操作失败，请重试")).foregroundStyle(.red) }
                 if let message { Text(tr(message)).foregroundStyle(.red) }
@@ -585,13 +585,13 @@ extension Notification.Name {
                     Button { chosen = site.id } label: {
                         HStack(spacing: 12) {
                             VStack(alignment: .leading, spacing: 3) {
-                                Text(verbatim: site.name).font(.headline)
+                                Text(verbatim: site.name)
                                 Text(verbatim: site.id).font(.footnote).foregroundStyle(.secondary)
                             }
                             Spacer()
                             Image(systemName: chosen == site.id ? "checkmark.circle.fill" : "circle")
                         }.frame(minHeight: 44).contentShape(Rectangle())
-                    }.buttonStyle(.plain).parkListRow(.regular).accessibilityAddTraits(chosen == site.id ? [.isSelected] : [])
+                    }.buttonStyle(.plain).parkListRow(.large).accessibilityAddTraits(chosen == site.id ? [.isSelected] : [])
                 }
             }.parkInsetList().scrollDismissesKeyboard(.interactively)
             Button(role: .destructive) {
@@ -620,12 +620,12 @@ extension Notification.Name {
                         return tr("缓存已清除")
                     }
                 } label: {
-                    ErokoCommand(title: tr(home ? "主页数据缓存" : "媒体缓存"), icon: home ? "house" : "photo")
-                }.parkListRow()
+                    Label(tr(home ? "主页数据缓存" : "媒体缓存"), systemImage: home ? "house" : "photo")
+                }
             }
-            Button { confirming = true } label: {
-                ErokoCommand(title: tr("删除已读章节的下载"), icon: "trash", destructive: true)
-            }.parkListRow()
+            Button(role: .destructive) { confirming = true } label: {
+                Label(tr("删除已读章节的下载"), systemImage: "trash")
+            }
                 .alert(tr("删除已读章节的下载"), isPresented: $confirming) {
                     Button(tr("取消"), role: .cancel) {}
                     Button(tr("删除"), role: .destructive) {
@@ -645,8 +645,8 @@ extension Notification.Name {
                     return ""
                 }
             } label: {
-                ErokoCommand(title: tr("清除某个站点的 Cookie"), icon: "globe")
-            }.parkListRow()
+                Label(tr("清除某个站点的 Cookie"), systemImage: "globe")
+            }
             .sheet(isPresented: $choosingSite) {
                 sitePicker
             }
@@ -762,7 +762,7 @@ private struct AppleSettingsForm<Content: View>: View {
                 }
             }
             .accessibilityIdentifier("app-update-check")
-            .disabled(updates.status == .checking)
+            .disabled(updates.status == .checking || updates.download.isDownloading)
             .task(id: requested) {
                 guard requested else { return }
                 await updates.check(automatic: false, proxy: access.privacy?.proxy)
@@ -778,13 +778,13 @@ private struct AppleSettingsForm<Content: View>: View {
                     Text(access.tr("软件已是最新版本")).foregroundStyle(.primary)
                 } icon: {
                     Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
-                }.font(.subheadline.weight(.medium))
+                }
             } else if failed {
                 Label {
                     Text(access.tr(updates.status == .invalid ? "软件版本信息无效" : "无法检查软件更新，请检查网络后重试"))
                 } icon: {
                     Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
-                }.font(.subheadline)
+                }
             }
             if updates.available == nil {
                 releaseLink(AppRelease.latestPage)
@@ -802,19 +802,17 @@ private struct AppleSettingsForm<Content: View>: View {
                 }
                 #if os(iOS)
                 if release.supportsIOS(ProcessInfo.processInfo.operatingSystemVersion) {
-                    Link(destination: release.downloadURL) {
-                        Label(access.tr("下载 IPA") + " · " + ByteCountFormatter.string(fromByteCount: release.size,
-                                                                                      countStyle: .file),
-                              systemImage: "arrow.down.to.line")
-                    }
-                    .accessibilityIdentifier("app-update-download")
+                    AppUpdateActions(access: access, release: release)
+                        .id(release.downloadURL)
                 }
                 #endif
                 releaseLink(release.releasePage)
             } footer: {
                 #if os(iOS)
                 if release.supportsIOS(ProcessInfo.processInfo.operatingSystemVersion) {
-                    Text(access.tr("升级前请备份书库。下载后需自行签名安装。"))
+                    if AppUpdateHost.liveContainerURL == nil {
+                        Text(access.tr("升级前请备份书库。下载后需自行签名安装。"))
+                    }
                 } else {
                     Text(access.tr("需要 iOS 或 iPadOS {version} 或更高版本")
                         .replacingOccurrences(of: "{version}", with: release.minimumOS))
@@ -831,6 +829,101 @@ private struct AppleSettingsForm<Content: View>: View {
     }
 }
 
+#if os(iOS)
+@MainActor private struct AppUpdateActions: View {
+    @ObservedObject var access: LibraryAccess
+    let release: AppRelease
+    @Environment(\.openURL) private var openURL
+    @State private var confirmHandoff = false
+    @State private var openedHost: Bool?
+    private var download: AppUpdateDownload { access.appUpdates.download }
+
+    var body: some View {
+        if let host = AppUpdateHost.liveContainerURL, openedHost != false, case .idle = download.state {
+            Button {
+                confirmHandoff = true
+            } label: {
+                Label(access.tr("通过 LiveContainer 更新"), systemImage: "shippingbox")
+            }
+            .accessibilityIdentifier("app-update-livecontainer")
+            .disabled(access.appUpdates.status == .checking)
+            .alert(access.tr("通过 LiveContainer 更新"), isPresented: $confirmHandoff) {
+                Button(access.tr("复制链接并打开 LiveContainer")) {
+                    UIPasteboard.general.setItems([[UTType.utf8PlainText.identifier: release.downloadURL.absoluteString]],
+                                                  options: [.localOnly: true])
+                    openURL(host) { accepted in openedHost = accepted }
+                }
+                .accessibilityIdentifier("app-update-livecontainer-open")
+                Button(access.tr("取消"), role: .cancel) {}
+            } message: {
+                Text(access.tr("在 LiveContainer 中点「+」，选择从网址安装，粘贴链接后选择替换原来的 Eroko。升级前请先备份书库。"))
+            }
+            if openedHost == true {
+                Label(access.tr("已复制 IPA 链接"), systemImage: "doc.on.clipboard")
+                    .font(.subheadline).foregroundStyle(.secondary)
+            }
+        } else {
+            if openedHost == false {
+                Label(access.tr("已复制 IPA 链接，请手动打开 LiveContainer。"), systemImage: "doc.on.clipboard")
+                    .font(.subheadline).foregroundStyle(.secondary)
+            }
+            downloadActions
+        }
+    }
+
+    @ViewBuilder private var downloadActions: some View {
+        switch download.state {
+        case .downloading(let received):
+            VStack(alignment: .leading, spacing: 8) {
+                Text(access.tr("正在下载并校验安装包…"))
+                ProgressView(value: Double(received), total: Double(release.size))
+                Text(verbatim: formatSize(received) + " / " + formatSize(release.size))
+                    .font(.footnote.monospacedDigit()).foregroundStyle(.secondary)
+            }
+            .accessibilityElement(children: .combine)
+            Button { download.cancel() } label: {
+                Label(access.tr("取消下载"), systemImage: "xmark.circle")
+            }
+            .accessibilityIdentifier("app-update-cancel")
+        case .ready(let file):
+            Label {
+                Text(access.tr("已下载并校验"))
+            } icon: {
+                Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+            }
+            FileShareButton(url: file.url, label: access.tr("保存或分享 IPA"))
+                .parkListRow()
+                .accessibilityIdentifier("app-update-share")
+        case .idle:
+            downloadButton(access.tr("下载 IPA") + " · " + formatSize(release.size))
+        case .invalid, .failed:
+            Label {
+                if case .invalid = download.state {
+                    Text(access.tr("安装包校验失败，请重新下载"))
+                } else {
+                    Text(access.tr("下载失败，请检查网络或存储空间后重试"))
+                }
+            } icon: {
+                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+            }
+            downloadButton(access.tr("重新下载"))
+        }
+    }
+
+    private func downloadButton(_ label: String) -> some View {
+        Button { download.start(release, proxy: access.privacy?.proxy) } label: {
+            Label(label, systemImage: "arrow.down.to.line")
+        }
+        .accessibilityIdentifier("app-update-download")
+        .disabled(access.appUpdates.status == .checking)
+    }
+
+    private func formatSize(_ size: Int64) -> String {
+        ByteCountFormatter.string(fromByteCount: size, countStyle: .file)
+    }
+}
+#endif
+
 @MainActor private struct SubscriptionPreferences: View {
     @ObservedObject var access: LibraryAccess
     let session: ProgressSession?
@@ -843,8 +936,7 @@ private struct AppleSettingsForm<Content: View>: View {
     #endif
 
     var body: some View {
-        Section(header: Label(access.tr("订阅与通知"), systemImage: "bell.fill")
-            .font(.subheadline.weight(.semibold)).foregroundStyle(ParkTone.tangerine).textCase(nil)) {
+        Section(access.tr("订阅与通知")) {
             Picker(access.tr("自动检查订阅"), selection: Binding(get: { hours }, set: { value in
                 Task {
                     await access.updatePreference("subscriptionUpdateHours", json: String(value))
@@ -954,7 +1046,8 @@ private struct AppleSettingsForm<Content: View>: View {
         case .storage: ["备份与恢复", "创建备份", "自动备份", "媒体缓存", "主页数据缓存", "清除某个站点的 Cookie", "删除已读章节的下载"]
         case .interests: appleCategoryOptions.map(\.label)
         case .about: ["运行日志", "版本", "获取源代码", "开源许可证", "软件更新", "检查更新", "检查软件更新",
-                      "启动时检查软件更新", "官方发布页", "下载 IPA"]
+                      "启动时检查软件更新", "官方发布页",
+                      AppUpdateHost.liveContainerURL == nil ? "下载 IPA" : "通过 LiveContainer 更新"]
         }
         return [topic.rawValue] + labels
     }
@@ -995,7 +1088,7 @@ private struct AppleSettingsForm<Content: View>: View {
                                 .background(item.icon.1.opacity(0.11), in: RoundedRectangle(cornerRadius: 12))
                                 .accessibilityHidden(true)
                             VStack(alignment: .leading, spacing: 4) {
-                                Text(access.tr(item.rawValue)).font(.headline).foregroundStyle(.primary)
+                                Text(access.tr(item.rawValue)).foregroundStyle(.primary)
                                 if let note = subtitle(item) {
                                     Text(note).font(.footnote).foregroundStyle(.secondary)
                                 }
@@ -1054,7 +1147,7 @@ private struct AppleSettingsForm<Content: View>: View {
                     AppleReaderImageSettings(session: session, tr: access.tr)
                     if InstalledSources.library != nil {
                         Section(header: Text(access.tr("短视频"))) {
-                            Button { shortVideoSettings = true } label: { ErokoCommand(title: access.tr("短视频设置"), icon: "play.rectangle") }.parkListRow()
+                            Button { shortVideoSettings = true } label: { Label(access.tr("短视频设置"), systemImage: "play.rectangle") }
                         }
                     }
                 }
@@ -1257,15 +1350,18 @@ private struct AppleSettingsForm<Content: View>: View {
             }.pickerStyle(.menu).accessibilityIdentifier("settings-language")
         }
         if session != nil, InstalledSources.library != nil {
-            Section(header: Text(access.tr("内容翻译"))) {
-                Button { searchTranslationSettings = true } label: { ErokoCommand(title: access.tr("目标语言"), icon: "globe") }.parkListRow()
+            Section {
+                Button { searchTranslationSettings = true } label: { Label(access.tr("目标语言"), systemImage: "globe") }
                 Toggle(access.tr("自动翻译可见内容"), isOn: Binding(get: { access.privacy?.autoTranslateContent == true }, set: { active in
                     Task { await access.updatePreference("autoTranslateContent", json: String(active)) }
                 }))
-                Text(access.tr("翻译时，所选标题、简介、标签、评论、正文、字幕、弹幕及搜索词会发送给 Google 翻译。已命中当前语言词包的内容不发送；账号凭据、Cookie 和阅读记录不作为翻译数据发送。")).font(.caption)
+            } header: {
+                Text(access.tr("内容翻译"))
+            } footer: {
+                Text(access.tr("翻译时，所选标题、简介、标签、评论、正文、字幕、弹幕及搜索词会发送给 Google 翻译。已命中当前语言词包的内容不发送；账号凭据、Cookie 和阅读记录不作为翻译数据发送。"))
             }
             Section(header: Text(access.tr("官方标签翻译包"))) {
-                Button { dictionaries = true } label: { ErokoCommand(title: access.tr("翻译包管理"), icon: "books.vertical") }.parkListRow()
+                Button { dictionaries = true } label: { Label(access.tr("翻译包管理"), systemImage: "books.vertical") }
             }
         }
     }

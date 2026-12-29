@@ -126,7 +126,11 @@ Apple 客户端通过共享核心按调用创建和关闭 QuickJS 实例，所�
 
 [官方软件源](https://raw.githubusercontent.com/RickyUKI/Eroko/app-source/source.json)供 Eroko 检查应用更新，也供 Polaris、AltStore Classic 和 SideStore 订阅。固定地址指向独立分支 `app-source` 的 `source.json`，与站点插件的三个发布分支相互独立。
 
-客户端读取 `app.eroko.reader` 的首条稳定版记录，与本机 `CFBundleShortVersionString` 逐段比较。重新签名可能改变本机应用标识，软件源中的标识保持不变。iOS 和 iPadOS 仅在满足最低系统要求时提供对应版本的官方 IPA 链接。启动检查由 `autoAppUpdates` 单独控制，默认关闭，无痕模式下跳过。
+客户端读取 `app.eroko.reader` 的首条稳定版记录，与本机 `CFBundleShortVersionString` 逐段比较。重新签名可能改变本机应用标识，软件源中的标识保持不变。启动检查由 `autoAppUpdates` 单独控制，默认关闭，无痕模式下跳过。
+
+iOS 和 iPadOS 仅在满足最低系统要求时提供更新操作，始终保留官方发布页链接。用户可以在应用内下载官方 IPA。文件大小和 SHA-256 与软件源记录一致后才能保存或分享，安装前需自行签名。
+
+仅在当前进程和应用包都具备 LiveContainer 来宾标记时显示「通过 LiveContainer 更新」。设备上安装了 LiveContainer 并不足以判定运行环境。用户确认后，Eroko 复制官方 IPA 直链并尝试打开容器主界面。用户在容器中粘贴链接并确认替换已有应用。打开容器不代表安装成功。
 
 1. 创建 `vX.Y.Z` 草稿，上传 `Eroko-X.Y.Z.ipa` 和 `SHA256.txt`。也支持打包脚本原样输出的 `Eroko-X.Y.Z-N-ios-arm64-unsigned.ipa` 和同名 `.ipa.sha256`。每次发布只附一份 IPA，校验文件中须包含准确的附件文件名。
 2. 将草稿发布为最新稳定版。GitHub Actions 在正式发布或编辑发布说明后读取最新稳定版，每天另核对一次。草稿和预发布版不会进入软件源。可在 [Actions](https://github.com/RickyUKI/Eroko/actions/workflows/app-source.yml) 中选择 `main` 手动重跑。

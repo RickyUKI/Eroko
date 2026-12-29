@@ -18,7 +18,10 @@ Compila Eroko desde el código fuente en Xcode. Elige el esquema Eroko y un Mac 
 
 ## Actualizaciones de la aplicación
 
-Ve a **Más → Ajustes de la app → Acerca de → Buscar actualizaciones de la aplicación** para consultar la última versión estable en la fuente oficial de Eroko. Si hay una actualización, puedes leer las notas de la versión. En iPhone y iPad, descarga el IPA y fírmalo antes de instalarlo.
+Ve a **Más → Ajustes de la app → Acerca de → Buscar actualizaciones de la aplicación** para consultar la última versión estable en la fuente oficial de Eroko. Si hay una actualización, puedes leer las notas de la versión o abrir la página oficial de la versión. Antes de actualizar, haz una copia de seguridad de tu biblioteca.
+
+- En el iPhone o el iPad, toca **Descargar IPA** para descargar el archivo en Eroko. Una vez verificado, puedes guardarlo o compartirlo. Firma el IPA antes de instalarlo.
+- **Actualizar con LiveContainer** solo aparece cuando Eroko detecta que se está ejecutando en LiveContainer. Cuando confirmes, Eroko copiará el enlace oficial del IPA e intentará abrir LiveContainer. En LiveContainer, toca **+**, elige instalar desde una URL, pega el enlace y confirma que quieres reemplazar la copia actual de Eroko.
 
 La opción **Buscar actualizaciones de la aplicación al iniciar** está desactivada de forma predeterminada. Aunque la actives, Eroko omite las comprobaciones automáticas en modo incógnito.
 

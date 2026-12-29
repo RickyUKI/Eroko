@@ -60,44 +60,49 @@ import Photos
   }
 }
 
-@MainActor struct LiveCapturePanel: View {
+@MainActor struct LiveCapturePanel<Actions: View>: View {
   let active: Bool
   let stopping: Bool
   let failed: Bool
   let tr: (String) -> String
+  let play: () -> Void
   let toggle: () -> Void
   let manage: () -> Void
+  @ViewBuilder let actions: () -> Actions
 
   private var command: String {
     tr(stopping ? "正在结束录制" : active ? "停止录制" : "开始录制")
   }
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 8) {
-      ViewThatFits(in: .horizontal) {
-        HStack(spacing: 12) { controls }
-        VStack(alignment: .leading, spacing: 8) { controls }
+    VStack(alignment: .leading, spacing: 10) {
+      ParkAdaptiveActions(maxColumns: 2) {
+        Button(action: play) {
+          Label(tr("播放直播"), systemImage: "play.fill").frame(maxWidth: .infinity)
+        }.parkPrimary().accessibilityIdentifier("live-play")
+
+        Button(action: toggle) {
+          Label {
+            Text(command)
+          } icon: {
+            if stopping { ProgressView().controlSize(.small) }
+            else { Image(systemName: active ? "stop.fill" : "record.circle") }
+          }.frame(maxWidth: .infinity)
+        }.parkSecondary().controlSize(.large).foregroundStyle(active ? Color.red : Color.primary)
+          .disabled(stopping)
+          .accessibilityValue(active && !stopping ? tr("正在录制") : command)
+          .accessibilityIdentifier("live-record-toggle")
+
+        Button(action: manage) {
+          Label(tr("录制分卷"), systemImage: "rectangle.stack").frame(maxWidth: .infinity)
+        }.parkSecondary().controlSize(.large).accessibilityIdentifier("live-recordings")
+        actions()
       }
       if failed {
         Label(tr("录制失败，已保存已有内容"), systemImage: "exclamationmark.triangle")
           .font(.footnote).foregroundStyle(.secondary)
       }
-    }.frame(maxWidth: .infinity)
-  }
-
-  @ViewBuilder private var controls: some View {
-    Button(action: toggle) {
-      HStack(spacing: 8) {
-        if stopping { ProgressView() }
-        else { Image(systemName: active ? "stop.fill" : "record.circle") }
-        Text(command).fixedSize(horizontal: false, vertical: true)
-      }.frame(maxWidth: .infinity, minHeight: 30)
-    }.parkPrimary().tint(active ? Color.red : NextTheme.accent).disabled(stopping)
-      .accessibilityValue(active && !stopping ? tr("正在录制") : command)
-      .accessibilityIdentifier("live-record-toggle")
-    Button(action: manage) {
-      ErokoCommand(title: tr("录制分卷"), icon: "rectangle.stack")
-    }.buttonStyle(.plain).accessibilityIdentifier("live-recordings")
+    }
   }
 }
 

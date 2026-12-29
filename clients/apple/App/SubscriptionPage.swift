@@ -185,7 +185,8 @@ import Observation
               HStack {
                 ProgressView()
                 Spacer()
-                Button { inbox.cancel() } label: { Label(tr("取消"), systemImage: "stop.fill") }.parkSecondary()
+                Button { inbox.cancel() } label: { Label(tr("取消"), systemImage: "stop.fill") }
+                  .parkSecondary().controlSize(.large)
               }.parkListRow()
             } else {
               Button {
@@ -296,7 +297,7 @@ import Observation
         HStack(spacing: 12) {
           ParkSiteAvatar(key: target.source, name: target.source, brandColor: nil, size: 32)
           VStack(alignment: .leading, spacing: 5) {
-            Text(target.label).font(.body.weight(.medium)).multilineTextAlignment(.leading)
+            Text(target.label).multilineTextAlignment(.leading)
             Label(target.error.isEmpty ? tr(target.enabled ? "检查已开启" : "检查已暂停")
                 : tr("检查失败：{code}").replacingOccurrences(of: "{code}", with: target.error),
                   systemImage: !target.error.isEmpty ? "exclamationmark.circle" : (target.enabled ? "checkmark.circle" : "pause.circle"))
@@ -353,11 +354,12 @@ private struct SubscriptionList<Rows: View>: View {
         if let sources {
           ForEach(sources) { source in
             Button { selected = source } label: {
-              HStack(spacing: 10) {
-                ParkSiteAvatar(key: source.id, name: source.name, brandColor: nil, size: 28)
-                Text(source.name).font(.headline)
+              HStack(spacing: 12) {
+                ParkSiteAvatar(key: source.id, name: source.name, brandColor: nil, size: 32)
+                Text(source.name).multilineTextAlignment(.leading)
                 Spacer()
-                Image(systemName: "chevron.forward").foregroundStyle(.secondary)
+                Image(systemName: "chevron.forward").font(.footnote.bold()).foregroundStyle(.secondary)
+                  .accessibilityHidden(true)
               }.frame(minHeight: 48).contentShape(Rectangle())
             }.buttonStyle(.plain).parkListRow(.regular)
           }
@@ -586,18 +588,22 @@ private struct SubscriptionList<Rows: View>: View {
 
   private var posts: some View {
     SubscriptionList(title: label, backTitle: tr("返回"), close: close) {
-      ParkFlowLayout(spacing: 12, lineSpacing: 6) {
-        Button(tr("刷新")) { replacement = true; retry += 1 }.disabled(loading)
+      ParkAdaptiveActions {
+        Button { replacement = true; retry += 1 } label: {
+          Text(tr("刷新")).frame(maxWidth: .infinity)
+        }.disabled(loading)
         if site.album {
-          Button(tr("相册")) {
+          Button {
             opening = nil
             album = try? JSONEncoder().encode(["target": value])
-          }
+          } label: { Text(tr("相册")).frame(maxWidth: .infinity) }
         }
         if offersShorts == true {
-          Button(tr("短视频模式")) { opening = nil; clipIndex = 0; shorts = true }
+          Button { opening = nil; clipIndex = 0; shorts = true } label: {
+            Text(tr("短视频模式")).frame(maxWidth: .infinity)
+          }
         }
-      }.parkSecondary().controlSize(.large)
+      }.parkSecondary().controlSize(.large).parkListRow()
       Picker(tr("筛选"), selection: $filter) {
         ForEach(modes.indices, id: \.self) { i in Text(tr(modes[i].1)).tag(modes[i].0) }
       }.pickerStyle(.menu)

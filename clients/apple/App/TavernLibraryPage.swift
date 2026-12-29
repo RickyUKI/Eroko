@@ -23,11 +23,11 @@ struct TavernPickerLabel: View {
 
     var body: some View {
         HStack {
-            ErokoCommand(title: title, icon: icon)
+            Label(title, systemImage: icon).font(.body).multilineTextAlignment(.leading)
             Spacer(minLength: 4)
             Image(systemName: "chevron.up.chevron.down").font(.caption.bold())
                 .foregroundStyle(.secondary).accessibilityHidden(true)
-        }.contentShape(Rectangle())
+        }.frame(minHeight: 44).contentShape(Rectangle())
     }
 }
 
@@ -361,7 +361,7 @@ struct TavernRow: View {
             Form {
                 if let error = draft.failure { Text(tr(error)).foregroundColor(.red) }
                 Button { proposal = FieldTarget(path: [], value: "", baseline: draft.content) } label: {
-                    ErokoCommand(title: tr("AI 创作酒馆资源"), icon: "sparkles")
+                    Label(tr("AI 创作酒馆资源"), systemImage: "sparkles")
                 }
                 if draft.recovered && draft.previewBase == nil {
                     Section {
@@ -371,15 +371,15 @@ struct TavernRow: View {
                 }
                 Section(tr("名称")) {
                     TextField(tr("名称"), text: bound(fields["name"] as? String ?? "", ["name"]))
-                        .font(.headline).accessibilityIdentifier("tavern-name")
+                        .accessibilityIdentifier("tavern-name")
                 }
                 if card {
                     Section(tr("描述")) {
                         TextField(tr("描述"), text: bound(fields["description"] as? String ?? "", ["description"]), axis: .vertical)
                             .lineLimit(3...14).accessibilityIdentifier("tavern-description")
                         Button { rewrite(["description"], fields["description"] as? String ?? "") } label: {
-                            ErokoCommand(title: tr("AI 创作"), icon: "sparkles")
-                        }.parkListRow()
+                            Label(tr("AI 创作"), systemImage: "sparkles")
+                        }
                     }
                     Section(tr("开场白")) {
                         TextField(tr("开场白"), text: bound(fields["first_mes"] as? String ?? "", ["first_mes"]), axis: .vertical)

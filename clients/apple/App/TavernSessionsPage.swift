@@ -65,7 +65,7 @@ private struct TurnTarget:Identifiable{
                         ProgressView()
                         Button(tr("停止生成")) { job?.cancel() }.parkSecondary()
                     } else if let pending, let live = turn {
-                        Button(tr("重试")) { job = Task { await finish(live,pending); job = nil } }
+                        Button(tr("重试")) { job = Task { await finish(live,pending); job = nil } }.parkSecondary()
                     }
                 }.parkHeader()
             }
@@ -304,13 +304,16 @@ private struct SessionFile: FileDocument {
                         TavernRow(entry: row, icon: branch.depth > 0 ? "arrow.turn.down.right" : "bubble.left") { open(row, new: false) }
                             .accessibilityIdentifier("tavern-resume-" + row.id)
                             .padding(.leading, CGFloat(min(branch.depth, 6)) * 12)
+                            .parkListRow(row.updatedMs > 0 ? .large : .regular)
                     }
                 }
             }
             if !cards.isEmpty {
                 Section(header: ErokoHeading(title: tr("新建会话"), icon: "plus.bubble", count: cards.count)) {
                     ForEach(cards, id: \.id) { row in
-                        TavernRow(entry: row, icon: "person") { open(row, new: true) }.accessibilityIdentifier("tavern-start-" + row.id)
+                        TavernRow(entry: row, icon: "person") { open(row, new: true) }
+                            .parkListRow(row.updatedMs > 0 ? .large : .regular)
+                            .accessibilityIdentifier("tavern-start-" + row.id)
                     }
                 }
             }
@@ -432,7 +435,7 @@ private struct SessionFile: FileDocument {
                                 }
                             } label: {
                                 TavernPickerLabel(title: tr("选择发言角色"), icon: "person.crop.circle")
-                            }.buttonStyle(.plain)
+                            }.buttonStyle(.plain).menuIndicator(.hidden).parkListRow()
                         }
                         TavernTextInput(title: tr("名称"), text: $title)
                         TavernTextInput(title: tr("标签"), text: $tags)

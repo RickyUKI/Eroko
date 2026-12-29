@@ -68,23 +68,6 @@ struct SiteActionLabel: View {
   }
 }
 
-private struct DetailCommand: View {
-  let title: String
-  let symbol: String
-  var selected = false
-  @Environment(\.colorScheme) private var scheme
-
-  var body: some View {
-    VStack(spacing: 6) {
-      Image(systemName: symbol).font(.system(size: 19, weight: .semibold))
-        .foregroundStyle(selected ? ParkTone.rose : NextTheme.tint(scheme))
-        .frame(height: 22).accessibilityHidden(true)
-      Text(title).font(.footnote.weight(.semibold)).multilineTextAlignment(.center)
-        .fixedSize(horizontal: false, vertical: true)
-    }.padding(.vertical, 6).frame(maxWidth: .infinity, minHeight: 56).contentShape(Rectangle())
-  }
-}
-
 private struct DetailDisclosure: View {
   let title: String
   let symbol: String
@@ -550,38 +533,48 @@ private enum DetailDestination: Hashable, Identifiable {
     }
   }
 
+  @ViewBuilder private func quickButtons(_ work: LibraryWork) -> some View {
+    Button { changeFavorite(to: !work.favorite, checkSimilar: true) } label: {
+      Label(tr(work.favorite ? "取消应用内收藏" : "应用内收藏"), systemImage: work.favorite ? "heart.fill" : "heart")
+        .frame(maxWidth: .infinity)
+    }.parkSecondary().controlSize(.large).foregroundStyle(work.favorite ? ParkTone.rose : Color.primary)
+      .disabled(saving || favoriteReadFailed).accessibilityIdentifier("detail-favorite")
+    if !work.chapters.isEmpty && (work.media == "comic" || work.media == "novel" || (work.media == "video" && site.nativeVideo)) {
+      Button { downloadSheet = true } label: {
+        Label(tr("下载"), systemImage: "arrow.down.circle").frame(maxWidth: .infinity)
+      }.parkSecondary().controlSize(.large).accessibilityIdentifier("detail-download")
+    }
+    if site.interaction {
+      Button { showInteractions = true } label: {
+        Label(tr("原站互动"), systemImage: "bubble.left.and.bubble.right").frame(maxWidth: .infinity)
+      }.parkSecondary().controlSize(.large)
+    }
+  }
+
   private func quickActions(_ work: LibraryWork, _ detail: SiteWork) -> some View {
-    let canDownload = !work.chapters.isEmpty && (
-      work.media == "comic" || work.media == "novel" || (work.media == "video" && site.nativeVideo))
-    let options = 1 + (canDownload ? 1 : 0) + (site.interaction ? 1 : 0)
-    let columns = textSize.isAccessibilityCategory ? 1 : options
-    return VStack(alignment: .leading, spacing: 10) {
-      LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6, alignment: .top), count: columns), spacing: 6) {
-        Button { changeFavorite(to: !work.favorite, checkSimilar: true) } label: {
-          DetailCommand(title: tr(work.favorite ? "取消应用内收藏" : "应用内收藏"),
-                        symbol: work.favorite ? "heart.fill" : "heart", selected: work.favorite)
-        }.disabled(saving || favoriteReadFailed).accessibilityIdentifier("detail-favorite")
-        if canDownload {
-          Button { downloadSheet = true } label: {
-            DetailCommand(title: tr("下载"), symbol: "arrow.down.circle")
-          }.accessibilityIdentifier("detail-download")
-        }
-        if site.interaction {
-          Button { showInteractions = true } label: {
-            DetailCommand(title: tr("原站互动"), symbol: "bubble.left.and.bubble.right")
+    VStack(alignment: .leading, spacing: 10) {
+      if let liveKey {
+        LiveCapturePanel(active: recorder.contains(work.libraryID), stopping: recorder.isStopping(work.libraryID),
+          failed: recorder.failures.contains(work.libraryID), tr: tr, play: { chapter = liveKey }, toggle: {
+            if recorder.contains(work.libraryID) { recorder.stop(work.libraryID) }
+            else { recorder.start(library, work: work) }
+          }, manage: { showRecordings = true }) {
+            quickButtons(work)
           }
-        }
-      }.buttonStyle(.plain).padding(8).parkGlass(radius: 22)
-        .sheet(isPresented: $downloadSheet) {
-          SiteDownload(session: session, library: library, detail: detail, work: work, tr: tr)
-        }
-        .sheet(isPresented: $showInteractions) {
-          HistorySiteInteractions(work: work, session: session, library: library, tr: tr)
-        }
+          .sheet(isPresented: $showRecordings) {
+            BroadcastRecordings(session: session, tr: tr, back: { showRecordings = false }).parkModalRoot()
+          }
+      } else {
+        ParkAdaptiveActions { quickButtons(work) }
+      }
       if favoriteReadFailed {
         Button { favoriteRevision += 1 } label: { Label(tr("重试"), systemImage: "arrow.clockwise") }.parkSecondary()
       }
       if saveFailed { Label(tr("保存失败，请重试"), systemImage: "exclamationmark.circle").foregroundStyle(.secondary) }
+    }.sheet(isPresented: $downloadSheet) {
+      SiteDownload(session: session, library: library, detail: detail, work: work, tr: tr)
+    }.sheet(isPresented: $showInteractions) {
+      HistorySiteInteractions(work: work, session: session, library: library, tr: tr)
     }.task(id: favoriteRevision) {
       guard favoriteRevision > 0 else { return }
       do {
@@ -646,11 +639,7 @@ private enum DetailDestination: Hashable, Identifiable {
   }
 
   @ViewBuilder private func launchActions(_ work: LibraryWork, detail: SiteWork) -> some View {
-    if let liveKey {
-      Button { chapter = liveKey } label: {
-        Label(tr("播放直播"), systemImage: "play.fill").frame(maxWidth: .infinity)
-      }.parkPrimary().accessibilityIdentifier("live-play")
-    } else if ["video", "comic", "novel"].contains(work.media), let first = work.chapters.first {
+    if liveKey == nil, ["video", "comic", "novel"].contains(work.media), let first = work.chapters.first {
       let resume = work.chapters.first { $0.id == resumedChapter }
       let video = work.media == "video"
       let label = video ? (resume == nil ? "播放" : "继续播放") : (resume == nil ? "开始阅读" : "继续阅读")
@@ -675,16 +664,6 @@ private enum DetailDestination: Hashable, Identifiable {
         Button { progressAttempt += 1 } label: { Label(tr("重试"), systemImage: "arrow.clockwise") }.parkSecondary()
       }
     }
-    if work.contentDomain == "live", work.media == "video", site.nativeVideo {
-      LiveCapturePanel(active: recorder.contains(work.libraryID), stopping: recorder.isStopping(work.libraryID),
-        failed: recorder.failures.contains(work.libraryID), tr: tr, toggle: {
-          if recorder.contains(work.libraryID) { recorder.stop(work.libraryID) }
-          else { recorder.start(library, work: work) }
-        }, manage: { showRecordings = true })
-        .sheet(isPresented: $showRecordings) {
-          BroadcastRecordings(session: session, tr: tr, back: { showRecordings = false }).parkModalRoot()
-        }
-    }
     specialActions(work, detail)
     quickActions(work, detail)
   }
@@ -696,7 +675,10 @@ private enum DetailDestination: Hashable, Identifiable {
         ScrollView {
           VStack(alignment: .leading, spacing: 20) {
             detailHeader(detail)
-            if let work { launchActions(work, detail: detail) }
+            if let work {
+              VStack(alignment: .leading, spacing: 10) { launchActions(work, detail: detail) }
+                .multilineTextAlignment(.center)
+            }
             descriptionPanel(detail)
             if detail.postLocked || detail.hasPostPreviews {
               Label(tr(detail.postLocked ? "受限内容，仅展示原站公开预览" : "公开预览，完整内容请到原站查看"),
@@ -765,20 +747,20 @@ private enum DetailDestination: Hashable, Identifiable {
               ForEach(detail.variants) { variant in
                 Button { relatedWork = variant } label: {
                   Label(variant.editions?.isEmpty == false ? variant.editions!.joined(separator: " · ") : variant.title,
-                        systemImage: "square.on.square").multilineTextAlignment(.leading)
-                }.parkSecondary()
+                        systemImage: "square.on.square").frame(maxWidth: .infinity)
+                }.parkSecondary().controlSize(.large)
               }
               if let code = detail.workCode, !code.isEmpty {
-                ParkFlowLayout {
+                ParkAdaptiveActions {
                   if site.search == true {
                     Button { searchDetail(DetailSearchTag(name: code)) } label: {
-                      SiteActionLabel(title: tr("站内查找版本"), symbol: "magnifyingglass", tint: ParkTone.ocean)
-                    }.buttonStyle(.plain)
+                      Label(tr("站内查找版本"), systemImage: "magnifyingglass").frame(maxWidth: .infinity)
+                    }.parkSecondary().controlSize(.large)
                   }
                   if site.category != nil {
                     Button { destination = .editions(code) } label: {
-                      SiteActionLabel(title: tr("跨站查找版本"), symbol: "globe", tint: ParkTone.iris)
-                    }.buttonStyle(.plain)
+                      Label(tr("跨站查找版本"), systemImage: "globe").frame(maxWidth: .infinity)
+                    }.parkSecondary().controlSize(.large)
                   }
                 }
               }
@@ -1296,12 +1278,20 @@ private struct AuthorPlayRequest: Identifiable {
         } else if readFailed {
           Button(tr("重试")) { attempt += 1 }
         } else if loaded {
-          HStack {
+          ParkAdaptiveActions {
             if let previous {
-              Button(tr("继续播放")) { resume(previous) }
-              Button(tr("更新列表")) { collect(playWhenReady: false) }.disabled(incognito)
-            } else { Button(tr("播放全部")) { collect(playWhenReady: true) } }
-          }
+              Button { resume(previous) } label: {
+                Label(tr("继续播放"), systemImage: "play.fill").frame(maxWidth: .infinity)
+              }.parkPrimary()
+              Button { collect(playWhenReady: false) } label: {
+                Label(tr("更新列表"), systemImage: "arrow.clockwise").frame(maxWidth: .infinity)
+              }.parkSecondary().controlSize(.large).disabled(incognito)
+            } else {
+              Button { collect(playWhenReady: true) } label: {
+                Label(tr("播放全部"), systemImage: "play.fill").frame(maxWidth: .infinity)
+              }.parkPrimary()
+            }
+          }.padding(.horizontal, ParkGap.page)
         }
         if let failure {
           Text(tr(failure))
@@ -1567,12 +1557,16 @@ private struct AuthorPlayRequest: Identifiable {
               Label(tr(kind == .comments ? "暂无评论" : "暂无内容"), systemImage: "tray")
                 .foregroundStyle(.secondary).frame(maxWidth: .infinity, minHeight: 52)
             }
-            ParkFlowLayout {
+            ParkAdaptiveActions {
               if nextPage != nil {
-                Button { attempt += 1 } label: { Label(tr("加载更多"), systemImage: "plus.circle") }.parkSecondary()
+                Button { attempt += 1 } label: {
+                  Label(tr("加载更多"), systemImage: "plus.circle").frame(maxWidth: .infinity)
+                }.parkSecondary().controlSize(.large)
               }
               if kind == .comments && (parent == nil || parent?.repliesAvailable == true) {
-                Button { refreshing = true; attempt += 1 } label: { Label(tr("刷新"), systemImage: "arrow.clockwise") }.parkSecondary()
+                Button { refreshing = true; attempt += 1 } label: {
+                  Label(tr("刷新"), systemImage: "arrow.clockwise").frame(maxWidth: .infinity)
+                }.parkSecondary().controlSize(.large)
               }
             }
           }

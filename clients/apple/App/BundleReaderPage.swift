@@ -251,7 +251,7 @@ private struct ArchiveIndex {
   var body: some View {
     Group {
       if let text { ScrollView { Text(verbatim: text).lineSpacing(6).textSelection(.enabled).frame(maxWidth: 720, alignment: .leading).frame(maxWidth: .infinity) } }
-      else if failed { Button(tr("重试")) { attempt += 1 } }
+      else if failed { Button(tr("重试")) { attempt += 1 }.parkSecondary() }
       else { ProgressView() }
     }.task(id: attempt) {
       do {

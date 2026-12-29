@@ -91,7 +91,7 @@ private struct AppleRuleConfirmation:Identifiable {
             : AnyLayout(HStackLayout(spacing: 12))
         let summary = VStack(alignment: .leading, spacing: 4) {
             Text(verbatim: title)
-            Text(verbatim: detail).font(.caption).foregroundStyle(.secondary)
+            Text(verbatim: detail).font(.footnote).foregroundStyle(.secondary)
         }
         .multilineTextAlignment(.leading)
         .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle())
@@ -101,7 +101,7 @@ private struct AppleRuleConfirmation:Identifiable {
             Button(action: unblock) {
                 Text(tr("取消屏蔽")).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
             }
-        }.buttonStyle(.borderless).parkListRow()
+        }.buttonStyle(.borderless).parkListRow(.large)
     }
     private func flag(_ g:AppleRuleGroup,_ name:AppleRuleFlag,_ label:String,_ value:Bool)->some View {
         Toggle(tr(label),isOn:Binding(get:{value},set:{commit(.flag(g.id,name,$0))}))

@@ -34,6 +34,39 @@ private struct ParkGlass<S: Shape>: ViewModifier {
     }
 }
 
+#if os(iOS) && compiler(>=6.2)
+/// Keep the symbol's natural bounding box from changing the height of a peer
+/// action. The slot follows Dynamic Type and the title can still wrap.
+private struct ParkActionLabelStyle: LabelStyle {
+    @ScaledMetric(relativeTo: .body) private var side: CGFloat = 21
+
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(spacing: 8) {
+            configuration.icon.frame(width: side, height: side)
+            configuration.title.multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
+private struct ParkSecondaryButton: ViewModifier {
+    @Environment(\.controlSize) private var size
+
+    func body(content: Content) -> some View {
+        let large = size == .large || size == .extraLarge
+        let button = Group {
+            if large { content.font(.body.weight(.semibold)).labelStyle(ParkActionLabelStyle()) }
+            else { content.font(.subheadline.weight(.medium)) }
+        }
+        if #available(iOS 26, *) {
+            button.buttonStyle(.glass)
+        } else {
+            button.buttonStyle(.bordered)
+        }
+    }
+}
+#endif
+
 extension View {
     func parkGlass<S: Shape>(in shape: S, interactive: Bool = false, tint: Color? = nil) -> some View {
         modifier(ParkGlass(shape: shape, interactive: interactive, tint: tint))
@@ -57,10 +90,11 @@ extension View {
 
     @ViewBuilder func parkPrimary() -> some View {
         #if os(iOS) && compiler(>=6.2)
+        let button = self.font(.body.weight(.semibold)).labelStyle(ParkActionLabelStyle())
         if #available(iOS 26, *) {
-            self.font(.body.weight(.semibold)).buttonStyle(.glassProminent).controlSize(.large)
+            button.buttonStyle(.glassProminent).controlSize(.large)
         } else {
-            self.buttonStyle(.borderedProminent).controlSize(.large)
+            button.buttonStyle(.borderedProminent).controlSize(.large)
         }
         #else
         self.buttonStyle(.borderedProminent)
@@ -69,11 +103,7 @@ extension View {
 
     @ViewBuilder func parkSecondary() -> some View {
         #if os(iOS) && compiler(>=6.2)
-        if #available(iOS 26, *) {
-            self.font(.subheadline.weight(.medium)).buttonStyle(.glass)
-        } else {
-            self.buttonStyle(.bordered)
-        }
+        modifier(ParkSecondaryButton())
         #else
         self.buttonStyle(.bordered)
         #endif
@@ -463,8 +493,12 @@ extension View {
     /// their touch target, so give them one inset and let multiline text grow.
     @ViewBuilder func parkListRow(_ size: ParkListRowSize = .compact) -> some View {
         #if os(iOS)
-        padding(.vertical, ParkGap.xs).frame(minHeight: size.rawValue)
-            .listRowInsets(EdgeInsets(top: 0, leading: ParkGap.page, bottom: 0, trailing: ParkGap.page))
+        let row = padding(.vertical, ParkGap.xs).frame(minHeight: size.rawValue)
+        if #available(iOS 26, *) {
+            row.listRowInsets(.vertical, 0)
+        } else {
+            row.listRowInsets(EdgeInsets(top: 0, leading: ParkGap.page, bottom: 0, trailing: ParkGap.page))
+        }
         #else
         self
         #endif

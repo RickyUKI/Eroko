@@ -136,7 +136,7 @@ enum InstalledSources {
     VStack(alignment: .leading, spacing: 0) {
       HStack(spacing: 12) {
         ParkBack(tr("返回"), action: close)
-        Text(tr(liveOnly ? "直播" : "全部站点")).font(.title2.bold()).lineLimit(2)
+        Text(tr(liveOnly ? "直播" : "全部站点")).font(.headline).lineLimit(2)
         Spacer(minLength: 0)
         Button { managing = true } label: { ParkControlIcon(symbol: "slider.horizontal.3") }
           .parkRoundButton().accessibilityLabel(Text(tr("站点管理")))
@@ -144,8 +144,9 @@ enum InstalledSources {
       ParkSearchField(title: tr("搜索"), text: $query, clearTitle: tr("清空"), submit: {})
         .padding(.horizontal, ParkGap.page).accessibilityIdentifier("site-name-filter")
       if let problem {
-        Button { retry += 1 } label: { Label(tr(problem), systemImage: "arrow.clockwise") }
-          .parkSecondary().padding(ParkGap.page)
+        Button { retry += 1 } label: {
+          Label(tr(problem), systemImage: "arrow.clockwise").frame(maxWidth: .infinity)
+        }.parkSecondary().controlSize(.large).padding(ParkGap.page)
       }
       if let sites {
         directoryContent(sites)
@@ -525,14 +526,11 @@ struct DiscoveryTab: View {
   @State private var searching = false
   @State private var copied = false
   @State private var original = false
-  @Environment(\.dynamicTypeSize) private var typeSize
 
   var body: some View {
     let code = code?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
     if !code.isEmpty || url != nil {
-      let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
-                                                : AnyLayout(HStackLayout(spacing: 14))
-      layout {
+      ParkAdaptiveActions(spacing: 8) {
         if !code.isEmpty {
           Button {
             #if os(iOS)
@@ -544,21 +542,15 @@ struct DiscoveryTab: View {
             copied = true
           } label: {
             HStack(spacing: 7) {
-              Text(verbatim: code).font(.system(.subheadline, design: .monospaced, weight: .semibold))
-                .foregroundStyle(.primary).multilineTextAlignment(.leading)
+              Text(verbatim: code).monospaced().foregroundStyle(.primary)
               Image(systemName: copied ? "checkmark" : "doc.on.doc").font(.footnote)
-            }.frame(minHeight: 44).contentShape(Rectangle())
-          }.buttonStyle(.plain).accessibilityIdentifier("reference-copy-code")
+            }.frame(maxWidth: .infinity, minHeight: 44).contentShape(Rectangle())
+          }.accessibilityIdentifier("reference-copy-code")
             .accessibilityLabel(tr(copied ? "已复制" : "复制编号") + " " + code)
-        }
-        if !typeSize.isAccessibilitySize { Spacer(minLength: 0) }
-        if !code.isEmpty {
           Button { searching = true } label: {
-            ViewThatFits(in: .horizontal) {
-              Label(tr("搜索"), systemImage: "magnifyingglass").fixedSize()
-              Image(systemName: "magnifyingglass")
-            }.font(.subheadline.weight(.semibold)).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
-          }.buttonStyle(.plain).accessibilityLabel(tr("跨站查找版本")).accessibilityIdentifier("reference-find-code")
+            Label(tr("搜索"), systemImage: "magnifyingglass")
+              .frame(maxWidth: .infinity, minHeight: 44).contentShape(Rectangle())
+          }.accessibilityLabel(tr("跨站查找版本")).accessibilityIdentifier("reference-find-code")
             .sheet(isPresented: $searching) {
               AggregateSearchPage(session: session, locale: locale, incognito: incognito, tr: tr,
                                   back: { searching = false }, initialKeyword: code, category: domain, metadataOnly: false).parkModalRoot()
@@ -566,17 +558,15 @@ struct DiscoveryTab: View {
         }
         if let url {
           Button { original = true } label: {
-            ViewThatFits(in: .horizontal) {
-              Label(tr("打开原站"), systemImage: "arrow.up.forward.square").fixedSize()
-              Image(systemName: "arrow.up.forward.square")
-            }.font(.subheadline.weight(.semibold)).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
-          }.buttonStyle(.plain).accessibilityLabel(tr("打开原站") + " " + (url.host ?? site.key))
+            Label(tr("打开原站"), systemImage: "arrow.up.forward.square")
+              .frame(maxWidth: .infinity, minHeight: 44).contentShape(Rectangle())
+          }.accessibilityLabel(tr("打开原站") + " " + (url.host ?? site.key))
             .accessibilityIdentifier("reference-open-original")
             .sheet(isPresented: $original) {
               RankedOriginalPage(url: url, site: site, incognito: incognito, tr: tr) { original = false }
             }
         }
-      }.foregroundStyle(Color.accentColor)
+      }.buttonStyle(.plain).font(.subheadline.weight(.semibold)).foregroundStyle(Color.accentColor)
     }
   }
 }
@@ -610,17 +600,20 @@ struct DiscoveryTab: View {
                 Text(row.name).font(.headline)
                 if !row.info.isEmpty { Text(row.info) }
                 if !row.tags.isEmpty { Text(row.tags.joined(separator:" · ")).foregroundStyle(.secondary) }
-                HStack {
-                  Button(tr(copied==row.id ? "已复制":"复制磁链")){
+                ParkAdaptiveActions {
+                  Button {
                     #if os(macOS)
                     NSPasteboard.general.clearContents();NSPasteboard.general.setString(row.url.absoluteString,forType:.string)
                     #else
                     UIPasteboard.general.string=row.url.absoluteString
                     #endif
                     notice=nil;copied=row.id
-                  }
-                  Button(tr("打开磁链")){notice=nil;openURL(row.url){ok in if !ok {notice="无法打开磁链，请安装支持磁链的应用或复制链接"}}}
-                }.parkSecondary()
+                  } label: { Text(tr(copied == row.id ? "已复制" : "复制磁链")).frame(maxWidth: .infinity) }
+                  Button {
+                    notice = nil
+                    openURL(row.url) { ok in if !ok { notice = "无法打开磁链，请安装支持磁链的应用或复制链接" } }
+                  } label: { Text(tr("打开磁链")).frame(maxWidth: .infinity) }
+                }.parkSecondary().controlSize(.large)
               }.padding(.vertical, 10).frame(maxWidth: .infinity, alignment: .leading)
               Divider()
             }
@@ -749,7 +742,8 @@ struct DiscoveryTab: View {
       } else if failed {
         VStack(spacing: 12) {
           Text(tr("图片加载失败")).foregroundStyle(.secondary)
-          Button { attempt += 1 } label: { Label(tr("重试"), systemImage: "arrow.clockwise") }.parkSecondary()
+          Button { attempt += 1 } label: { Label(tr("重试"), systemImage: "arrow.clockwise") }
+            .parkSecondary().controlSize(.large)
         }
       } else {
         ProgressView()
@@ -913,13 +907,12 @@ private struct SiteActionLayout: Layout {
     return HStack(spacing: 12) {
       ParkSiteAvatar(key: row.id, name: row.name, brandColor: nil, size: 32)
       VStack(alignment: .leading, spacing: 3) {
-        Text(row.name).font(.body.weight(.medium))
+        Text(row.name)
         if !status.isEmpty {
           Text(status).font(.footnote.monospacedDigit()).foregroundStyle(.secondary)
         }
       }.multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
-      Spacer(minLength: 0)
-    }
+    }.frame(maxWidth: .infinity, alignment: .leading)
   }
 
   private func selectionRow(_ row: ProgressSession.ManagedSite) -> some View {
@@ -940,12 +933,12 @@ private struct SiteActionLayout: Layout {
   private func managedRow(_ row: ProgressSession.ManagedSite, index: Int) -> some View {
     let layout = typeSize.isAccessibilitySize
       ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
-      : AnyLayout(HStackLayout(spacing: 8))
+      : AnyLayout(HStackLayout(spacing: 6))
     return layout {
       siteLabel(row)
-      HStack(spacing: 10) {
+      HStack(spacing: 4) {
         if typeSize.isAccessibilitySize {
-          Text(tr("启用")).font(.subheadline)
+          Text(tr("启用"))
           Spacer(minLength: 0)
         }
         Toggle(tr("启用"), isOn: Binding(get: { row.enabled }, set: { enabled in
@@ -1000,7 +993,7 @@ private struct SiteActionLayout: Layout {
         case .partial: Text(tr("部分站点更新失败"))
         case .unavailable(let message): Text(tr(message))
         }
-      }.font(.subheadline.weight(.medium)).fixedSize(horizontal: false, vertical: true)
+      }.fixedSize(horizontal: false, vertical: true)
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityIdentifier("sites-update-status")
     }.accessibilityElement(children: .contain).parkListRow()
@@ -1054,7 +1047,7 @@ private struct SiteActionLayout: Layout {
         VStack(alignment: .leading) {
           Text(item.name + " · " + item.version).foregroundStyle(NextTheme.tint(scheme))
           Text(tr(item.thirdParty ? "第三方站点" : "官方站点仓库") + " · " + item.host)
-            .font(.caption).foregroundStyle(NextTheme.muted(scheme))
+            .font(.footnote).foregroundStyle(NextTheme.muted(scheme))
         }
       }
     }
@@ -1094,7 +1087,8 @@ private struct SiteActionLayout: Layout {
         if checking {
           Button { updater.cancel() } label: {
             actionLabel(tr("取消"), symbol: "xmark.circle")
-          }.buttonStyle(.plain).fixedSize().accessibilityIdentifier("sites-cancel-check")
+          }.buttonStyle(.plain).fixedSize(horizontal: false, vertical: true)
+            .parkFilterPill(active: false).accessibilityIdentifier("sites-cancel-check")
         } else {
           actions.disabled(measuring)
         }
@@ -1102,10 +1096,14 @@ private struct SiteActionLayout: Layout {
       if measuring {
         HStack(spacing: 12) {
           ProgressView()
-          Button(tr("取消探测")) { measuring = false }.parkSecondary()
+          Button(tr("取消探测")) { measuring = false }.parkSecondary().controlSize(.large)
         }.padding(.horizontal, ParkGap.page)
       }
-      if failed { Button(tr("重试")) { Task { await update {} } }.padding(.horizontal, ParkGap.page) }
+      if failed {
+        Button { Task { await update {} } } label: {
+          Label(tr("重试"), systemImage: "arrow.clockwise").frame(maxWidth: .infinity)
+        }.parkSecondary().controlSize(.large).padding(.horizontal, ParkGap.page)
+      }
       if busy && !checking && batchProgress == nil {
         ProgressView().frame(maxWidth: .infinity).padding(.vertical, 4)
       }
@@ -1344,9 +1342,17 @@ private struct SiteActionLayout: Layout {
         ParkBack(tr("返回"), action: close)
         Text(tr("分类顺序")).font(.headline)
         Spacer()
-        Button(tr("恢复默认顺序")) { confirm = true }.parkSecondary()
+        ViewThatFits(in: .horizontal) {
+          Button(tr("恢复默认顺序")) { confirm = true }.parkSecondary().controlSize(.large).fixedSize()
+          Button { confirm = true } label: { ParkControlIcon(symbol: "arrow.counterclockwise") }
+            .parkRoundButton().accessibilityLabel(tr("恢复默认顺序"))
+        }
       }.parkHeader()
-      if failed { Button(tr("重试")) { retry += 1 }.parkSecondary().padding(.horizontal, ParkGap.page) }
+      if failed {
+        Button { retry += 1 } label: {
+          Label(tr("重试"), systemImage: "arrow.clockwise").frame(maxWidth: .infinity)
+        }.parkSecondary().controlSize(.large).padding(.horizontal, ParkGap.page)
+      }
       List(Array(rows.enumerated()), id: \.element) { index, id in
         let option = appleCategoryOptions.first { $0.id == id }
         let label = tr(option?.label ?? id)

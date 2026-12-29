@@ -36,7 +36,7 @@ import SwiftUI
                     .frame(width: 38, height: 38)
                     .background(NextTheme.tint(scheme).opacity(0.12), in: Circle())
                     .accessibilityHidden(true)
-                Text(access.tr(title)).font(.body.weight(.medium)).fixedSize(horizontal: false, vertical: true)
+                Text(access.tr(title)).font(.body).fixedSize(horizontal: false, vertical: true)
             }
         }
         .toggleStyle(.switch).tint(NextTheme.accent).frame(minHeight: 58)
@@ -102,8 +102,9 @@ import SwiftUI
                 Spacer(minLength: 0)
                 if choosingInterests {
                     Button { complete([]) } label: {
-                        Text(access.tr("跳过")).padding(.horizontal, 4).frame(minHeight: 32)
-                    }.parkSecondary().accessibilityIdentifier("interest-skip")
+                        Text(access.tr("跳过")).font(.subheadline.weight(.semibold)).padding(.horizontal, 14)
+                            .frame(minWidth: 44, minHeight: 44).contentShape(Capsule())
+                    }.buttonStyle(.plain).parkFilterPill(active: false).accessibilityIdentifier("interest-skip")
                 }
             }.frame(minHeight: 44)
             HStack(spacing: 6) {

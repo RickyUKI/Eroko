@@ -202,7 +202,7 @@ import UIKit
       if search.cancelled {
         if visible.isEmpty { Text(tr("已取消")).foregroundStyle(.secondary) }
       } else if row.busy {
-        ProgressView().frame(maxWidth: .infinity, minHeight: 44)
+        ProgressView().frame(maxWidth: .infinity).parkListRow()
       } else if let error = row.error {
         if case SiteReadError.confirmation(let read) = error {
           verificationRow(source: row.id, read: read)
@@ -211,14 +211,15 @@ import UIKit
             Button { requestMore(row.id) } label: { Label(tr("重试"), systemImage: "arrow.clockwise") }
               .labelStyle(.iconOnly).parkRoundButton().accessibilityLabel(tr("重试"))
           } label: { Text(tr(siteMessage(error))).font(.callout).foregroundStyle(.secondary) }
+            .parkListRow()
         }
       } else if row.hasNext && !grouped && search.total > 1 {
         Button { queryFocused = false; group = row.id } label: {
-          Label(tr("查看全部结果"), systemImage: "arrow.right.circle").frame(minHeight: 44)
+          Label(tr("查看全部结果"), systemImage: "arrow.right.circle")
         }.accessibilityHint(row.site.name ?? row.id).accessibilityIdentifier("results:" + row.id)
       } else if row.hasNext {
         Button { requestMore(row.id) } label: {
-          Label(tr("加载更多"), systemImage: "plus.circle").frame(minHeight: 44)
+          Label(tr("加载更多"), systemImage: "plus.circle")
         }
       } else if visible.isEmpty { Text(tr("暂无内容")).foregroundStyle(.secondary) }
     } header: {
@@ -262,7 +263,7 @@ import UIKit
       Button {
         confirm(source, read: read)
       } label: {
-        Label(tr("去确认"), systemImage: "safari")
+        Label(tr("去确认"), systemImage: "safari").frame(maxWidth: .infinity)
       }.parkSecondary().controlSize(.large).disabled(confirmation != nil || batch == nil)
         .accessibilityIdentifier("aggregate-confirm-" + source)
     }.padding(.vertical, 4)
@@ -323,7 +324,7 @@ import UIKit
     HStack(spacing: 5) {
       Text(title).font(.subheadline.weight(.semibold)).fixedSize(horizontal: false, vertical: true)
       if menu { Image(systemName: "chevron.down").font(.caption2.bold()) }
-    }.padding(.horizontal, 12).padding(.vertical, 6)
+    }.padding(.horizontal, 8).padding(.vertical, 6)
       .frame(maxWidth: .infinity, minHeight: 44).contentShape(Capsule())
   }
 
@@ -334,7 +335,7 @@ import UIKit
     submit()
   }
 
-  @ViewBuilder private func queryTools() -> some View {
+  @ViewBuilder private func pasteTool() -> some View {
     #if os(iOS)
     SearchPasteControl(submit: pasteSearch).dynamicTypeSize(.large).disabled(scope == nil)
     #else
@@ -342,6 +343,9 @@ import UIKit
       if let value = values.first { pasteSearch(value) }
     }.disabled(scope == nil)
     #endif
+  }
+
+  @ViewBuilder private func categoryTool() -> some View {
     if category == nil && !availableDomains.isEmpty {
       let title = appleCategoryOptions.first { $0.id == selectedDomain }?.label ?? "全部分类"
       Menu {
@@ -389,13 +393,17 @@ import UIKit
   private func searchTools(group: String?) -> some View {
     ParkGlassGroup {
       ViewThatFits(in: .horizontal) {
+        // Paste is a square system control. Only the text actions share the remaining width.
         HStack(spacing: 10) {
-          if group == nil { queryTools().fixedSize() }
-          resultTools(group: group)
+          if group == nil { pasteTool().fixedSize() }
+          ParkAdaptiveActions(spacing: 8) {
+            if group == nil { categoryTool() }
+            resultTools(group: group)
+          }
         }
         VStack(spacing: 10) {
-          if group == nil { HStack(spacing: 10) { queryTools() } }
-          HStack(spacing: 10) { resultTools(group: group) }
+          if group == nil { HStack(spacing: 10) { pasteTool().fixedSize(); categoryTool() } }
+          ParkAdaptiveActions(spacing: 8) { resultTools(group: group) }
         }
       }
     }.padding(.horizontal, ParkGap.page).padding(.vertical, 4)
@@ -444,8 +452,11 @@ import UIKit
                     Button {
                       queryFocused=false;suggestions=[:];suggestedRoute=(source,suggestion.keyword)
                     } label: {
-                      VStack(alignment:.leading){Text(suggestion.label);if !suggestion.subtitle.isEmpty {Text(suggestion.subtitle).font(.caption).foregroundStyle(.secondary)}}
-                    }
+                      VStack(alignment: .leading, spacing: 4) {
+                        Text(suggestion.label)
+                        if !suggestion.subtitle.isEmpty { Text(suggestion.subtitle).font(.footnote).foregroundStyle(.secondary) }
+                      }.multilineTextAlignment(.leading)
+                    }.parkListRow(suggestion.subtitle.isEmpty ? .compact : .large)
                   }
                 }
               }

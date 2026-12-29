@@ -179,7 +179,6 @@ import WebKit
         Section(header: Text(tr("站点账号"))) {
           if let account = model.account, account.loggedIn {
             Label(account.name.isEmpty ? tr("已登录") : account.name, systemImage: "person.crop.circle.badge.checkmark")
-              .font(.headline)
             Button(role: .destructive) { confirmingSignOut = true } label: {
               Label(tr("退出登录"), systemImage: "rectangle.portrait.and.arrow.right")
             }
@@ -202,7 +201,7 @@ import WebKit
           }
         }
       }
-      if !options.isEmpty {
+      if !options.isEmpty || settings.version?.isEmpty == false {
         Section(header: Text(tr("站点设置"))) {
           ForEach(options) { option in
             let label = settings.localized(option.label ?? option.key)
@@ -214,26 +213,24 @@ import WebKit
               Button {
                 model.error = nil; draft = option.isPrivate ? "" : value?.fieldText ?? ""; editing = option
               } label: {
-                HStack(spacing: 12) {
-                  VStack(alignment: .leading, spacing: 5) {
-                    Text(label).font(.body.weight(.medium))
+                LabeledContent(label) {
+                  HStack(spacing: 8) {
                     if option.isPrivate {
-                      Text(model.options?.configured.contains(option.key) == true ? "••••••" : tr("未设置")).font(.caption)
+                      Text(model.options?.configured.contains(option.key) == true ? "••••••" : tr("未设置"))
                     } else if let choice = option.values?.first(where: { $0.value == value }) {
-                      Text(settings.localized(choice.label)).font(.caption)
-                    } else if let text = value?.fieldText, !text.isEmpty { Text(text).font(.caption) }
-                  }.multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
-                  Spacer(minLength: 6)
-                  Image(systemName: option.isPrivate ? "lock.fill" : "chevron.forward")
-                    .font(.footnote.bold()).foregroundStyle(.secondary)
-                }.frame(minHeight: 48).contentShape(Rectangle())
-              }.buttonStyle(.plain).parkListRow(.regular)
+                      Text(settings.localized(choice.label))
+                    } else if let text = value?.fieldText, !text.isEmpty { Text(text) }
+                    Image(systemName: option.isPrivate ? "lock.fill" : "chevron.forward")
+                      .font(.footnote.bold()).accessibilityHidden(true)
+                  }.foregroundStyle(.secondary).multilineTextAlignment(.trailing)
+                }.fixedSize(horizontal: false, vertical: true).frame(minHeight: 44).contentShape(Rectangle())
+              }.buttonStyle(.plain).parkListRow()
             }
           }
+          if let version = settings.version, !version.isEmpty {
+            LabeledContent(tr("版本"), value: version).parkListRow()
+          }
         }
-      }
-      if let version = settings.version, !version.isEmpty {
-        LabeledContent(tr("版本"), value: version).font(.subheadline)
       }
       if site.key == "konachan" {
         BundledSiteUpdateButton(session: session, library: library, key: site.key, tr: tr, offerSwitch: true) {

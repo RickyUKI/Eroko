@@ -119,7 +119,7 @@ import SwiftUI
             if model.busy {
               HStack(spacing: ParkGap.m) {
                 ProgressView()
-                Text(tr(model.checking ? "正在检查更新…" : "加载中…")).font(.subheadline)
+                Text(tr(model.checking ? "正在检查更新…" : "加载中…"))
                 Spacer(minLength: 0)
                 Button { model.cancel() } label: {
                   Text(tr("取消")).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())

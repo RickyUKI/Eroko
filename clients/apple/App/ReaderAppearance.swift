@@ -423,7 +423,7 @@ private struct ReadingSample: View {
             Toggle(tr("灰度"), isOn: $editor.value.gray)
             Toggle(tr("反色"), isOn: $editor.value.inverted)
             Button { editor.value.resetFilters() } label: {
-                ErokoCommand(title: tr("重置滤镜"), icon: "arrow.counterclockwise")
+                Label(tr("重置滤镜"), systemImage: "arrow.counterclockwise")
             }
         } header: { ErokoHeading(title: tr("外观"), icon: "paintpalette") }
     }
@@ -510,7 +510,11 @@ private final class OriginalPageFile: @unchecked Sendable {
                     if saving || (file == nil && message == nil) { ProgressView() }
                     if let message {
                         Text(tr(message)).font(.subheadline).multilineTextAlignment(.center)
-                        if file == nil { Button(tr("重试")) { retry += 1 }.parkSecondary() }
+                        if file == nil {
+                            Button { retry += 1 } label: {
+                                Label(tr("重试"), systemImage: "arrow.clockwise").frame(maxWidth: .infinity)
+                            }.parkSecondary().controlSize(.large)
+                        }
                     }
                 }.padding(ParkGap.page).frame(maxWidth: 480).frame(maxWidth: .infinity)
             }
@@ -643,7 +647,8 @@ private struct LocalPhoto: @unchecked Sendable {
                                 Text("\(progress) / \(goal)").monospacedDigit()
                                 ProgressView(value: Double(progress), total: Double(max(1, goal)))
                             }
-                            Button(tr("取消")) { writer?.cancel() }.parkSecondary().accessibilityIdentifier("photos-stop")
+                            Button(tr("取消")) { writer?.cancel() }.parkSecondary().controlSize(.large)
+                                .accessibilityIdentifier("photos-stop")
                         }.font(.subheadline).erokoColumn().background(.bar)
                     } else if remaining > 0 && (saved == 0 || selected > 0) {
                         Button { start() } label: {

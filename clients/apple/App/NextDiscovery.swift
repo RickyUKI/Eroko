@@ -382,9 +382,7 @@ private enum DiscoveryRow: Identifiable {
         ParkGlassGroup {
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 8) {
-                    dimension.fixedSize()
-                    media.fixedSize()
-                    Spacer(minLength: 0)
+                    ParkAdaptiveActions(spacing: 8) { dimension; media }
                     translate
                     refresh
                 }

@@ -59,7 +59,7 @@ private extension View {
                                 .buttonStyle(.plain).menuIndicator(.hidden).foregroundStyle(Color.accentColor)
                                 .accessibilityLabel(tr("更多") + " · " + row.name)
                                 .accessibilityIdentifier("category-menu-\(row.id)-\(row.name)")
-                            }.parkListRow(.regular)
+                            }.parkListRow(.large)
                         }
                     }.parkInsetList()
                 }

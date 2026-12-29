@@ -56,8 +56,8 @@ struct ErokoCommand: View {
 
     var body: some View {
         HStack(spacing: 9) {
-            Image(systemName: icon).font(.system(size: 17, weight: .medium))
-                .frame(width: 25).foregroundStyle(destructive ? Color.red : NextTheme.tint(scheme))
+            Image(systemName: icon).font(.body.weight(.medium))
+                .frame(minWidth: 25).foregroundStyle(destructive ? Color.red : NextTheme.tint(scheme))
             Text(title).font(.subheadline.weight(.semibold)).multilineTextAlignment(.leading)
                 .foregroundStyle(destructive ? Color.red : Color.primary)
                 .fixedSize(horizontal: false, vertical: true)

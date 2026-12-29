@@ -84,7 +84,7 @@ private struct RuntimeText: FileDocument {
                                 HStack(spacing: 6) {
                                     Text(tr(report.active ? "已开启，仅本次运行有效" : (report.scheduled ? "将在下次启动时开启" : "已关闭")))
                                         .fixedSize(horizontal: false, vertical: true)
-                                    Image(systemName: "chevron.up.chevron.down").font(.caption.bold()).accessibilityHidden(true)
+                                    Image(systemName: "chevron.up.chevron.down").font(.footnote.bold()).accessibilityHidden(true)
                                 }.foregroundStyle(Color.accentColor)
                             }.frame(minHeight: 44).contentShape(Rectangle())
                         }.buttonStyle(.plain).menuIndicator(.hidden).parkListRow()

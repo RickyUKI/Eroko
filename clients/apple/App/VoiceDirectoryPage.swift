@@ -72,7 +72,7 @@ import ImageIO
           LazyVStack(alignment: .leading, spacing: 14) {
             VStack(alignment: .leading, spacing: 12) {
               Toggle(tr("合并曲目时间轴与字幕"), isOn: $state.joined)
-                .font(.subheadline.weight(.semibold)).toggleStyle(.switch)
+                .font(.body).toggleStyle(.switch).frame(minHeight: 44)
                 .onChange(of: state.joined) { selected = current; subtitle = "" }
               if let span {
                 TimelineView(.periodic(from: .now, by: 0.5)) { _ in
@@ -91,7 +91,8 @@ import ImageIO
                     ForEach(shown) { track in
                       Button(track.name) { selected = track.id; subtitle = "" }
                     }
-                  } label: { choice(tr("当前曲目"), name: section.name, icon: "music.note.list") }.buttonStyle(.plain)
+                  } label: { choice(tr("当前曲目"), name: section.name, icon: "music.note.list") }
+                    .buttonStyle(.plain).menuIndicator(.hidden)
                 } else {
                   Label(section.name, systemImage: "waveform").font(.headline).fixedSize(horizontal: false, vertical: true)
                 }
@@ -104,7 +105,8 @@ import ImageIO
               if let node {
                 Menu {
                   ForEach(rows) { row in Button(row.name) { subtitle = row.id } }
-                } label: { choice(tr("字幕"), name: node.name, icon: "captions.bubble") }.buttonStyle(.plain)
+                } label: { choice(tr("字幕"), name: node.name, icon: "captions.bubble") }
+                  .buttonStyle(.plain).menuIndicator(.hidden)
               }
             }.padding(16).nextTransportPanel()
             if wait || (node != nil && loaded != request && !failed) { ProgressView().frame(maxWidth: .infinity) }
@@ -136,7 +138,7 @@ import ImageIO
         Text(verbatim: name).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
       }.frame(maxWidth: .infinity, alignment: .leading)
       Image(systemName: "chevron.up.chevron.down").font(.caption.bold()).accessibilityHidden(true)
-    }.font(.subheadline.weight(.medium)).frame(minHeight: 44).contentShape(Rectangle())
+    }.font(.body).frame(minHeight: 44).contentShape(Rectangle())
       .accessibilityElement(children: .ignore).accessibilityLabel(title).accessibilityValue(name)
   }
 }
@@ -378,7 +380,7 @@ struct VoiceWorkInformation {
               .accessibilityLabel(Text(tr(tracks.count > 1 ? "播放全部" : "播放")))
               .accessibilityValue(Text(tracks.count > 1 ? String(tracks.count) : ""))
           }
-          ParkFlowLayout {
+          ParkAdaptiveActions {
             filter("媒体类型", "slider.horizontal.3", $mediaFilter,
               [("all","全部"),("audio","音频"),("video","视频"),("mixed","混合")])
             filter("语言", "globe", $languageFilter,
@@ -435,13 +437,13 @@ struct VoiceWorkInformation {
       HStack(spacing: 7) {
         Image(systemName: symbol)
         Text(tr(value.wrappedValue == "all" ? title : selected))
-          .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+          .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
         Image(systemName: "chevron.down").font(.caption2.bold())
       }.font(.subheadline.weight(.semibold))
         .foregroundStyle(value.wrappedValue == "all" ? Color.primary : NextTheme.tint(scheme))
         .padding(.horizontal, 12).padding(.vertical, 4)
-        .frame(minHeight: 44).contentShape(Capsule())
-    }.buttonStyle(.plain).parkFilterPill(active: value.wrappedValue != "all")
+        .frame(maxWidth: .infinity, minHeight: 44).contentShape(Capsule())
+    }.buttonStyle(.plain).menuIndicator(.hidden).parkFilterPill(active: value.wrappedValue != "all")
       .accessibilityLabel(Text(tr(title))).accessibilityValue(Text(tr(selected)))
   }
 

@@ -45,6 +45,7 @@ struct CollectionCommands<Content: View>: View {
             content()
         }
         .buttonStyle(.plain)
+        .menuIndicator(.hidden)
         .padding(.horizontal, 4)
         .overlay {
             if columns == 2 && count == 2 {
@@ -68,7 +69,7 @@ struct CollectionFilter: View {
             Image(systemName: "chevron.down").font(.caption2.bold()).foregroundStyle(.secondary)
         }.font(.subheadline.weight(.semibold))
             .foregroundStyle(active ? NextTheme.tint(scheme) : Color.primary)
-            .frame(minHeight: 44).contentShape(Rectangle())
+            .frame(maxWidth: .infinity, minHeight: 44).contentShape(Rectangle())
     }
 }
 

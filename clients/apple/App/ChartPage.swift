@@ -140,7 +140,7 @@ import SwiftUI
       HStack(spacing: 5) {
         Text(label(title)).font(.subheadline.weight(.medium)).fixedSize(horizontal: false, vertical: true)
         if values.count > 1 { Image(systemName: "chevron.down").font(.caption2.bold()) }
-      }.padding(.horizontal, 12).padding(.vertical, 8)
+      }.padding(.horizontal, 8).padding(.vertical, 6)
         .foregroundStyle(NextTheme.tint(scheme)).frame(maxWidth: .infinity, minHeight: 44).contentShape(Capsule())
     }.buttonStyle(.plain).menuIndicator(.hidden).disabled(values.count <= 1)
       .parkGlass(in: Capsule(), interactive: values.count > 1)
@@ -696,7 +696,7 @@ private struct RankingFeed {
               Button { active = active == option.key ? nil : option.key } label: {
                 HStack {
                   Image(systemName: "line.3.horizontal.decrease.circle").foregroundStyle(Color.accentColor)
-                  Text(label).font(.body.weight(.medium)).multilineTextAlignment(.leading)
+                  Text(label).font(.body).multilineTextAlignment(.leading)
                   Spacer()
                   Image(systemName: active == option.key ? "chevron.up" : "chevron.down").font(.caption.bold()).foregroundStyle(.secondary)
                 }.frame(minHeight: 44).contentShape(Rectangle())
@@ -770,8 +770,8 @@ private struct RankingFeed {
             } catch { failed = true }
           }
         } label: {
-          if busy { ProgressView().frame(maxWidth: .infinity) }
-          else { Label(tr("应用"), systemImage: "checkmark").frame(maxWidth: .infinity) }
+          Label(tr("应用"), systemImage: "checkmark").frame(maxWidth: .infinity)
+            .opacity(busy ? 0 : 1).overlay { if busy { ProgressView() } }
         }.parkPrimary().accessibilityIdentifier("filter-apply")
       }.padding(.horizontal, ParkGap.page).padding(.vertical, 12)
     }

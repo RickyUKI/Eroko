@@ -300,14 +300,14 @@ import UniformTypeIdentifiers
       Text(work.title.isEmpty ? work.source : work.title).font(.subheadline.weight(.medium))
       Text(tr("原始记录和本地文件已保留，可以重试或仅移除记录。")).font(.subheadline).foregroundStyle(.secondary)
       if let error { Text(tr(error)).foregroundStyle(.secondary) }
-      ParkFlowLayout(spacing: 16, lineSpacing: 4) {
+      ParkAdaptiveActions {
         Button { recover(remove: false) } label: {
-          ErokoCommand(title: tr("重试"), icon: "arrow.clockwise")
+          Label(tr("重试"), systemImage: "arrow.clockwise")
         }
         Button(role: .destructive) { confirming = true } label: {
-          ErokoCommand(title: tr("移除记录"), icon: "trash", destructive: true)
+          Label(tr("移除记录"), systemImage: "trash").foregroundStyle(.red)
         }
-      }.buttonStyle(.plain).disabled(busy)
+      }.buttonStyle(FilePanelButtonStyle()).disabled(busy)
     }
     .padding(16).background(ParkTone.tangerine.opacity(0.10), in: RoundedRectangle(cornerRadius: 18))
     .alert(tr("移除损坏的下载记录？"), isPresented: $confirming) {
@@ -587,7 +587,7 @@ import UniformTypeIdentifiers
           if chapter.title != work.title { Text(chapter.title) }
         }
         if let file {
-          FileShareButton(url: file.url, label: tr("分享"))
+          FileShareButton(url: file.url, label: tr("分享")).parkListRow()
         } else if failed {
           Text(tr("无法读取文件，请重试"))
           Button(tr("重试")) { attempt += 1 }
@@ -630,7 +630,7 @@ import UniformTypeIdentifiers
         }
         if let grant, let episode {
           ForEach(Array(grant.options().enumerated()), id: \.offset) { index, line in
-            Button(line.label) {
+            DownloadLineButton(title: line.label) {
               guard !saving else { return }
               saving = true
               Task {
@@ -1049,7 +1049,7 @@ import UniformTypeIdentifiers
             VStack(alignment: .leading) {
               SavedFileExportButton(url: file, filename: file.lastPathComponent, label: file.lastPathComponent, tr: tr)
               if (names[file.lastPathComponent]?.count ?? 0) > 1 { Text(verbatim: file.deletingLastPathComponent().path).font(.caption) }
-              ParkFlowLayout(spacing: 16, lineSpacing: 4) {
+              ParkAdaptiveActions {
                 FileShareButton(url: file, label: tr("分享"))
                   .accessibilityHint(Text(verbatim: file.lastPathComponent))
                   .accessibilityIdentifier("export-share:" + file.lastPathComponent)
@@ -1062,11 +1062,11 @@ import UniformTypeIdentifiers
                       removal = Removal(id: current, modified: modified, size: size)
                       removeFailed = false
                     } catch { removeFailed = true }
-                  } label: { ErokoCommand(title: tr("删除"), icon: "trash", destructive: true) }
+                  } label: { Label(tr("删除"), systemImage: "trash").foregroundStyle(.red) }
                   .accessibilityHint(Text(file.lastPathComponent))
                   .accessibilityIdentifier("export-delete:" + file.lastPathComponent)
                 }
-              }
+              }.buttonStyle(FilePanelButtonStyle())
             }
           }
           if removeFailed { Text(tr("操作失败，请重试")) }

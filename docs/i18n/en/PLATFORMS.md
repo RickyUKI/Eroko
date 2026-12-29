@@ -18,7 +18,10 @@ Build Eroko from source in Xcode using the Eroko scheme and a Mac destination.
 
 ## App updates
 
-Go to **More → App settings → About → Check app updates** to check the official Eroko source for the latest stable release. If an update is available, you can read the release notes. On iPhone and iPad, download the IPA and sign it yourself before installing it.
+Go to **More → App settings → About → Check app updates** to check the official Eroko source for the latest stable release. If an update is available, you can read the release notes or open the official release page. Back up your library before updating.
+
+- On iPhone or iPad, tap **Download IPA** to download the file in Eroko. Once Eroko verifies the file, you can save or share it. Sign the IPA before installing it.
+- **Update via LiveContainer** appears only when Eroko detects that it’s running inside LiveContainer. Once you confirm, Eroko copies the official IPA link and tries to open LiveContainer. In LiveContainer, tap **+**, choose **Install from URL**, paste the link, and confirm that you want to replace the existing copy of Eroko.
 
 **Check app updates at startup** is off by default. Even when enabled, Eroko skips automatic checks in Incognito mode.
 

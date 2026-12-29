@@ -28,26 +28,29 @@ import SwiftUI
         VStack(alignment: .leading, spacing: 8) {
           Text(tr("下载标签翻译词库")).font(.headline)
           Text(name + " · " + (Locale(identifier:key.locale).localizedString(forIdentifier:key.locale) ?? key.locale))
-          Text(tr("仅下载本站当前语言的标签词库；可在“搜索与翻译”的“翻译包管理”中选择站点和语言，下载或删除词包。")).font(.caption)
+          Text(tr("仅下载本站当前语言的标签词库；可在“搜索与翻译”的“翻译包管理”中选择站点和语言，下载或删除词包。"))
+            .font(.footnote).foregroundStyle(.secondary)
           Button { perform(.install) } label: {
             Label(tr("立即下载"), systemImage: "arrow.down.circle.fill")
               .frame(maxWidth: .infinity)
           }.parkPrimary()
           if let failed {
             Text(tr(failed == .install ? "翻译包安装失败，请重试" : "操作失败，请重试"))
-            Button(tr("重试")) { perform(failed) }.parkSecondary().controlSize(.large)
+            Button { perform(failed) } label: {
+              Text(tr("重试")).frame(maxWidth: .infinity)
+            }.parkSecondary().controlSize(.large)
           }
-          ParkFlowLayout(spacing: 16, lineSpacing: 4) {
+          ParkAdaptiveActions {
             Menu {
               Button(tr("本站不再提醒")) { perform(.ignoreSite) }
               Button(tr("所有站点不再提醒")) { perform(.ignoreAll) }
             } label: {
-              ErokoCommand(title: tr("不再提醒"), icon: "chevron.down")
-            }.menuIndicator(.hidden)
+              Label(tr("不再提醒"), systemImage: "chevron.down").frame(maxWidth: .infinity)
+            }.menuStyle(.button).menuIndicator(.hidden)
             Button { guides.deferred.insert(key.source); finish() } label: {
-              ErokoCommand(title: tr("下次提醒"), icon: "clock")
+              Label(tr("下次提醒"), systemImage: "clock").frame(maxWidth: .infinity)
             }
-          }.buttonStyle(.plain)
+          }.parkSecondary().controlSize(.large)
         }.padding(ParkGap.page).disabled(busy)
       }
     }.task(id: revision) {

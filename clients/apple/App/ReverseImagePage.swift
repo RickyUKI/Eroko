@@ -96,9 +96,9 @@ private struct ReverseRowAction: View {
 
   var body: some View {
     Button(action: action) {
-      ErokoCommand(title: title, icon: icon)
-        .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
-    }.buttonStyle(.plain)
+      Label(title, systemImage: icon).font(.body).multilineTextAlignment(.leading)
+        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle())
+    }.parkListRow()
   }
 }
 
@@ -509,8 +509,8 @@ private actor PictureDecoder {
                 }
                 Spacer()
                 Image(systemName: "chevron.forward").font(.footnote.bold()).foregroundStyle(.secondary)
-              }.frame(minHeight: 48).contentShape(Rectangle())
-            }.buttonStyle(.plain)
+              }.frame(minHeight: 44).contentShape(Rectangle())
+            }.buttonStyle(.plain).parkListRow(row.similarity == nil ? .compact : .large)
           }
           if model.batches[key]?.hasMore == true {
             ReverseRowAction(title: tr("查看全部结果"), icon: "plus.circle") {
@@ -569,7 +569,7 @@ private actor PictureDecoder {
             Button(role: .destructive) { erase = [entry.id] } label: {
               ParkControlIcon(symbol: "trash").foregroundStyle(.red)
             }.accessibilityLabel(tr("删除") + " · " + entry.time)
-          }.buttonStyle(.plain).parkListRow(.regular)
+          }.buttonStyle(.plain).parkListRow(.large)
         }
       }.parkInsetList()
     }.task{await readHistory()}

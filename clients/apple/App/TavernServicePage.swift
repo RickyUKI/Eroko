@@ -92,8 +92,8 @@ struct TavernTextInput: View {
                     Section {
                         TextField(tr("模型名称"), text: $form.model).autocorrectionDisabled()
                         Button(action: models) {
-                            ErokoCommand(title: tr("获取模型"), icon: "arrow.down.circle")
-                        }.parkListRow().disabled(form.endpoint.isEmpty || library == nil)
+                            Label(tr("获取模型"), systemImage: "arrow.down.circle")
+                        }.disabled(form.endpoint.isEmpty || library == nil)
                         if !choices.isEmpty {
                             Menu {
                                 ForEach(choices,id: \.self) { name in
@@ -101,7 +101,7 @@ struct TavernTextInput: View {
                                 }
                             } label: {
                                 TavernPickerLabel(title: tr("选择模型"), icon: "cpu")
-                            }.buttonStyle(.plain).parkListRow()
+                            }.buttonStyle(.plain).menuIndicator(.hidden).parkListRow()
                         }
                     } header: { Label(tr("模型名称"), systemImage: "cpu") }
                     Section(tr("系统 Prompt")) {
@@ -163,13 +163,22 @@ struct TavernTextInput: View {
                 Text(tr("酒馆需要自行配置兼容 OpenAI 的 AI 服务；对话内容会发送到所选服务。")).font(.caption)
                 DisclosureGroup(tr("内容")) { Text(verbatim: original).textSelection(.enabled) }.erokoPanel()
                 TextField(tr("描述你想创作的内容"), text: $direction, axis: .vertical).lineLimit(3...10).erokoPanel().disabled(task != nil)
-                if task != nil{HStack{ProgressView();Button(tr("停止生成")){task?.cancel()}}}
-                else {Button(tr("生成草稿")){generate()}.parkPrimary().disabled(direction.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)}
+                if task != nil {
+                    Button { task?.cancel() } label: {
+                        HStack { ProgressView(); Text(tr("停止生成")) }.frame(maxWidth: .infinity)
+                    }.parkSecondary().controlSize(.large)
+                } else {
+                    Button(action: generate) {
+                        Label(tr("生成草稿"), systemImage: "sparkles").frame(maxWidth: .infinity)
+                    }.parkPrimary().disabled(direction.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
+                }
                 if let text=preview{
                     Text(verbatim: text).lineSpacing(5).textSelection(.enabled).erokoPanel()
-                    Button(tr("应用")){
+                    Button {
                         if accept(text){dismiss()}else{failure="保存失败，请重试"}
-                    }
+                    } label: {
+                        Label(tr("应用"), systemImage: "checkmark").frame(maxWidth: .infinity)
+                    }.parkPrimary()
                 }
               }
               if let failure { Text(tr(failure)).foregroundColor(.red) }

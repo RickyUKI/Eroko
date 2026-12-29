@@ -8,6 +8,7 @@ public struct AppRelease: Equatable, Sendable {
     public let version: String
     public let downloadURL: URL
     public let size: Int64
+    let sha256: String
     public let minimumOS: String
     private let description: String
     private let minimumOSParts: [Int]
@@ -37,7 +38,7 @@ public struct AppRelease: Equatable, Sendable {
             let versions: [Version]
         }
         struct Version: Decodable {
-            let version, downloadURL, minOSVersion: String
+            let version, downloadURL, minOSVersion, sha256: String
             let localizedDescription: String?
             let size: Int64
         }
@@ -58,7 +59,8 @@ public struct AppRelease: Equatable, Sendable {
         guard let feed = try? JSONDecoder().decode(Feed.self, from: data),
               feed.identifier == "app.eroko.source", feed.apps.count == 1,
               let app = feed.apps.first, app.bundleIdentifier == "app.eroko.reader",
-              let latest = app.versions.first, latest.size > 0 else { throw Invalid.metadata }
+              let latest = app.versions.first, latest.size > 0,
+              latest.sha256.wholeMatch(of: #/[a-fA-F0-9]{64}/#) != nil else { throw Invalid.metadata }
 
         // The publisher puts the latest stable version first. Accept only its two official IPA names.
         let version = latest.version
@@ -70,12 +72,13 @@ public struct AppRelease: Equatable, Sendable {
               suffix == ".ipa" || suffix.wholeMatch(of: #/-[0-9]+-ios-arm64-unsigned\.ipa/#) != nil,
               let url = URL(string: latest.downloadURL) else { throw Invalid.metadata }
         guard try parts(installed).lexicographicallyPrecedes(remote) else { return nil }
-        return AppRelease(version: version, downloadURL: url, size: latest.size, minimumOS: latest.minOSVersion,
+        return AppRelease(version: version, downloadURL: url, size: latest.size,
+                          sha256: latest.sha256.lowercased(), minimumOS: latest.minOSVersion,
                           description: latest.localizedDescription ?? "", minimumOSParts: minimum)
     }
 }
 
-private final class AppUpdateFeed: NSObject, URLSessionTaskDelegate {
+final class AppUpdateFeed: NSObject, URLSessionTaskDelegate {
     static let address = URL(string: "https://raw.githubusercontent.com/RickyUKI/Eroko/app-source/source.json")!
 
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
@@ -83,7 +86,7 @@ private final class AppUpdateFeed: NSObject, URLSessionTaskDelegate {
         completionHandler(nil)
     }
 
-    static func fetch(proxy: String?) async throws -> Data {
+    static func configuration(proxy: String?) throws -> URLSessionConfiguration {
         let config = URLSessionConfiguration.ephemeral
         config.httpCookieStorage = nil
         config.urlCredentialStorage = nil
@@ -96,7 +99,11 @@ private final class AppUpdateFeed: NSObject, URLSessionTaskDelegate {
                   let configuration = SiteWindowCookies.proxyConfiguration(for: url) else { throw URLError(.badURL) }
             config.proxyConfigurations = [configuration]
         }
-        let session = URLSession(configuration: config, delegate: AppUpdateFeed(), delegateQueue: nil)
+        return config
+    }
+
+    static func fetch(proxy: String?) async throws -> Data {
+        let session = URLSession(configuration: try configuration(proxy: proxy), delegate: AppUpdateFeed(), delegateQueue: nil)
         defer { session.invalidateAndCancel() }
         let (bytes, response) = try await session.bytes(from: address)
         guard (response as? HTTPURLResponse)?.statusCode == 200, response.url == address else {
@@ -117,6 +124,7 @@ private final class AppUpdateFeed: NSObject, URLSessionTaskDelegate {
     public enum Status: Equatable { case idle, checking, current, available, invalid, failed }
     public private(set) var status: Status = .idle
     public private(set) var available: AppRelease?
+    public let download = AppUpdateDownload()
     public let installed: String
     @ObservationIgnored private var checkedThisLaunch = false
 
@@ -135,7 +143,9 @@ private final class AppUpdateFeed: NSObject, URLSessionTaskDelegate {
         do {
             let data = try await load()
             try Task.checkCancellation()
-            available = try AppRelease.newer(in: data, than: installed)
+            let release = try AppRelease.newer(in: data, than: installed)
+            if available != release { download.cancel() }
+            available = release
             status = available == nil ? .current : .available
         } catch {
             if Task.isCancelled || error is CancellationError {
