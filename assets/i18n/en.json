@@ -1771,6 +1771,7 @@
   "开启弹幕": "Show live chat",
   "关闭弹幕": "Hide live chat",
   "弹幕连接中": "Connecting to live chat",
+  "弹幕已连接": "Live chat connected",
   "弹幕连接失败": "Live chat connection failed",
   "重试弹幕": "Retry live chat",
   "回复 #{id}": "Reply to #{id}",

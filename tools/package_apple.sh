@@ -39,7 +39,6 @@ test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleVersion' "$mac/Contents/Info.p
 ditto -c -k --keepParent "$mac" "$out/distribution/$mac_zip"
 (
   cd "$out/distribution"
-  for package in "$ipa" "$mac_zip"; do
-    shasum -a 256 "$package" > "$package.sha256"
-  done
+  shasum -a 256 "$ipa" > "${ipa%.ipa}.sha256"
+  shasum -a 256 "$mac_zip" > "$mac_zip.sha256"
 )

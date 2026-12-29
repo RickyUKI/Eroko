@@ -567,6 +567,7 @@ pub struct VideoLines {
     live: bool,
     episode: Option<(String, String)>,
     web: Option<Arc<WebPlayback>>,
+    web_digest: Option<String>,
     owner: String,
     grant: Vec<VideoSource>,
     host: Arc<RouteHost>,
@@ -585,6 +586,12 @@ impl WebPlayback {
     pub fn allows_resource(&self, url: String) -> bool {
         self.0.allows_resource(&url)
     }
+}
+
+fn web_player(value: &serde_json::Value) -> Result<Arc<WebPlayback>> {
+    let navigation =
+        park_net::WebNavigation::from_plugin(value).map_err(|_| SourceFailure::Unsupported)?;
+    Ok(Arc::new(WebPlayback(navigation)))
 }
 #[derive(Record)]
 pub struct VideoLine {
@@ -705,14 +712,13 @@ impl SourceService {
                     .invoke_installed(&source, "webVideo", &args, budget, Some(&digest))?;
             let value =
                 self.playback_value(&source, &manifest, &digest, response, &request, None)?;
-            let navigation = park_net::WebNavigation::from_plugin(&value)
-                .map_err(|_| SourceFailure::Unsupported)?;
             return Ok(Arc::new(VideoLines {
                 live,
                 episode: None,
                 owner: source,
                 grant: Vec::new(),
-                web: Some(Arc::new(WebPlayback(navigation))),
+                web: Some(web_player(&value)?),
+                web_digest: None,
                 host: self.routes.clone(),
             }));
         }
@@ -752,9 +758,37 @@ impl SourceService {
             &lines,
             live,
             Some((work, chapter)),
+            (manifest["capabilities"]["webVideo"] == true).then(|| digest.clone()),
             &request,
             Some(&refresh),
         )
+    }
+
+    /// Only called when the user chooses the site's player. Bind the request
+    /// to the same installation, script and episode as the native choices.
+    pub fn original_video_player(
+        &self,
+        lines: Arc<VideoLines>,
+        request: Arc<Request>,
+    ) -> Result<Arc<WebPlayback>> {
+        let (Some(digest), Some((work, chapter))) = (&lines.web_digest, &lines.episode) else {
+            return Err(SourceFailure::Unsupported);
+        };
+        if !Arc::ptr_eq(&lines.host, &self.routes) {
+            return Err(SourceFailure::Unsupported);
+        }
+        let (manifest, result) = self.catalog.invoke_installed(
+            &lines.owner,
+            "webVideo",
+            &[work.as_str().into(), chapter.as_str().into()],
+            plugins::budget(&request),
+            Some(digest),
+        )?;
+        let value = downloads::checked(result)?;
+        // An explicit "open original" action may only open a declared site page.
+        manual_read::confirmation_page(&manifest, &value["url"])
+            .ok_or(SourceFailure::Unsupported)?;
+        web_player(&value)
     }
 }
 
@@ -886,6 +920,7 @@ impl RouteHost {
         response: &serde_json::Value,
         live: bool,
         episode: Option<(String, String)>,
+        web_digest: Option<String>,
         request: &Request,
         refresh: Option<&dyn Fn() -> Result<VideoSource>>,
     ) -> Result<Arc<VideoLines>> {
@@ -957,6 +992,7 @@ impl RouteHost {
             live,
             episode,
             web: None,
+            web_digest,
             owner: source,
             grant,
             host: self.clone(),
@@ -965,6 +1001,10 @@ impl RouteHost {
 }
 #[uniffi::export]
 impl VideoLines {
+    pub fn has_original_player(&self) -> bool {
+        self.web_digest.is_some()
+    }
+
     pub fn web_playback(&self) -> Option<Arc<WebPlayback>> {
         self.web.clone()
     }

@@ -97,5 +97,7 @@ pub(super) fn host_lines(
     }
     let sessions = Arc::new(Sessions::new(std::path::Path::new(&cache_directory)));
     let host = RouteHost::open(cache_directory, sessions, proxy, system_roots)?;
-    host.lines(source, &manifest, &entries, live, episode, request, None)
+    host.lines(
+        source, &manifest, &entries, live, episode, None, request, None,
+    )
 }

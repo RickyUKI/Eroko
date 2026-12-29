@@ -1771,6 +1771,7 @@
   "开启弹幕": "Mostrar chat en directo",
   "关闭弹幕": "Ocultar chat en directo",
   "弹幕连接中": "Conectando al chat",
+  "弹幕已连接": "Chat conectado",
   "弹幕连接失败": "Error al conectar al chat",
   "重试弹幕": "Reintentar chat",
   "回复 #{id}": "Respuesta a #{id}",

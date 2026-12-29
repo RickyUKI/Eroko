@@ -24,7 +24,7 @@ Park.register({
     ru: {"分类范围": "Диапазон тегов", "视频数量": "Число видео", 'CamwhoresBay 亚洲录播': 'Азиатские записи CamwhoresBay', '韩国': 'Корея', '日本': 'Япония', '中国': 'Китай', '录播请求失败': 'Ошибка запроса записи', '录播数据无效': 'Некорректные данные записи', '录播不存在': 'Запись не найдена', '录播暂不可用': 'Запись сейчас недоступна'},
     ar: {"分类范围": "نطاق الوسوم", "视频数量": "عدد الفيديوهات", 'CamwhoresBay 亚洲录播': 'تسجيلات CamwhoresBay الآسيوية', '韩国': 'كوريا', '日本': 'اليابان', '中国': 'الصين', '录播请求失败': 'فشل طلب التسجيل', '录播数据无效': 'بيانات التسجيل غير صالحة', '录播不存在': 'التسجيل غير موجود', '录播暂不可用': 'التسجيل غير متاح حالياً'},
   },
-  key: 'camwhoresbay_recording', name: 'CamwhoresBay 亚洲录播', version: '0.0.7', minAppVersion: '0.13.6', type: 'video', category: 'recording',
+  key: 'camwhoresbay_recording', name: 'CamwhoresBay 亚洲录播', version: '0.0.10', minAppVersion: '0.13.6', type: 'video', category: 'recording',
   color: '#c93443', description: '韩国、日本与中国主播录播，支持搜索和 MP4 播放', language: 'en',
   homepage: 'https://www.camwhoresbay.com/', domains: ['camwhoresbay.com'],
   network: {mode: 'native', origin: 'https://www.camwhoresbay.com', vpnHint: true},
@@ -50,8 +50,10 @@ Park.register({
   ],
   searchFilters: [sort],
   BASE: 'https://www.camwhoresbay.com',
-  async text(path) {
-    const r = await this.http.get(this.BASE + path, {timeout: path === '/tags/' ? 30000 : 15000, headers: {'User-Agent': 'Mozilla/5.0', Referer: this.BASE + '/'}});
+  async text(path, playback = false) {
+    const headers = {'User-Agent': 'Mozilla/5.0', Referer: this.BASE + '/'};
+    if (playback) headers['Cache-Control'] = 'no-cache';
+    const r = await this.http.get(this.BASE + path, {timeout: path === '/tags/' ? 30000 : 15000, headers});
     if (!r.ok) throw Park.error('HTTP', '录播请求失败', {status: r.status});
     return r.body;
   },
@@ -191,16 +193,83 @@ Park.register({
     if (!title) throw Park.error('NOT_FOUND', '录播不存在');
     return {id: value, title, cover: cover?.href || '', coverAspect: 16/9, url: this.BASE + path, mediaKind: 'video', chapters: null};
   },
+  async webVideo(value) {
+    // Open the original work, never a temporary MP4 address or a recommendation.
+    return {url: this.BASE + this.path(value)};
+  },
+  async playbackFile(url, page, started) {
+    if (url.origin !== this.BASE || !url.pathname.startsWith('/get_file/')) return url;
+    // Resolve the site's public file handoff once per quality, before native byte ranges.
+    if (!url.search) url.search = '?rnd=' + started;
+    const response = await this.http.request({
+      url: url.href, method: 'HEAD', mode: 'native', followRedirects: false, timeout: 5000,
+      headers: {Referer: page, 'Cache-Control': 'no-cache'},
+    });
+    if (response.status === 401 || response.status === 403) throw Park.error('BLOCKED', '访问受限');
+    if (response.ok || response.status === 405 || response.status === 501) return url;
+    if (![301, 302, 303, 307, 308].includes(response.status)) {
+      throw Park.error('HTTP', '录播请求失败', {status: response.status});
+    }
+    const location = response.headers.location || response.headers.Location;
+    const policy = response.headers['referrer-policy'] || response.headers['Referrer-Policy'];
+    if (policy && policy.toLowerCase().split(',').some(p => ['no-referrer', 'same-origin'].includes(p.trim()))) return url;
+    const target = Park.url.parse(location, url.href, ['cdntrex.com']);
+    if (!target) throw Park.error('PARSE', '录播数据无效');
+    return target;
+  },
   async videos(value) {
     const path = this.path(value);
-    const html = await this.text(path);
-    const match = html.match(/video_url:\s*'([^']+)'/);
-    if (!match) throw Park.error('UNSUPPORTED', '录播暂不可用');
-    const url = this.publicUrl(match[1]);
-    if (!url || !/\.mp4\/?$/i.test(url.pathname)) {
-      throw Park.error('UNSUPPORTED', '录播暂不可用');
+    const html = await this.text(path, true);
+    // Private items can still have a poster and unrelated public recommendations.
+    if (html.includes('no-player')) {
+      const notice = this.document(html).querySelector('.player-holder .no-player, .player .no-player');
+      if (notice && /\b(?:private|premium|members only|log in|login)\b/i.test(Park.html.text(notice)))
+        throw Park.error('BLOCKED', '访问受限');
     }
-    return [{url: url.href, format: 'mp4', label: '原画', preferred: true, headers: {Referer: this.BASE + '/'}}];
+    // The player declares its default MP4 and each additional quality separately.
+    const config = html.match(/\bflashvars\s*=\s*\{([\s\S]*?)\}\s*;/)?.[1];
+    if (!config) throw Park.error('UNSUPPORTED', '录播暂不可用');
+    const fields = new Map();
+    for (const [, key, , text] of config.matchAll(/\b((?:video_url|video_alt_url\d{0,2})(?:_text)?)\s*:\s*(['"])(.*?)\2/g)) {
+      fields.set(key, text);
+    }
+    const lines = [];
+    const seen = new Set();
+    const started = Date.now();
+    let failure;
+    const alternatives = [...fields.keys()].filter(key => /^video_alt_url\d*$/.test(key));
+    for (const key of ['video_url', ...alternatives]) {
+      // Leave time for the initial page read within the host's 45 s budget.
+      if (Date.now() - started >= 20000) break;
+      const raw = fields.get(key);
+      if (!raw || !/^(?:https:)?\//.test(raw)) continue;
+      const url = this.publicUrl(raw);
+      if (!url || !/\.mp4\/?$/i.test(url.pathname)) continue;
+      const quality = Number(fields.get(key + '_text')?.trim().match(/^([1-9]\d{1,3})p$/i)?.[1]) || 0;
+      if (!quality && key !== 'video_url') continue;
+      if (seen.has(url.href) || lines.some(line => line.quality === quality)) continue;
+      seen.add(url.href);
+      try {
+        const file = await this.playbackFile(url, this.BASE + path, started);
+        if (lines.some(line => line.url === file.href)) continue;
+        lines.push({url: file.href, format: 'mp4', quality, label: quality ? quality + 'P' : '原画',
+          preferred: false, headers: {Referer: file.origin === this.BASE ? this.BASE + path : this.BASE + '/'}});
+      } catch (error) {
+        // Never surface a temporary file URL as a verification page. Stop on
+        // refusal, keeping any qualities the site has already made available.
+        if (['BLOCKED', 'CONFIRM_REQUIRED', 'CLOUDFLARE'].includes(error?.code)) {
+          if (!lines.length) throw Park.error('BLOCKED', '访问受限');
+          break;
+        }
+        if (!['HTTP', 'NETWORK', 'TIMEOUT', 'PARSE'].includes(error?.code)) throw error;
+        failure ??= error;
+      }
+    }
+    if (!lines.length && failure) throw failure;
+    if (!lines.length) throw Park.error('UNSUPPORTED', '录播暂不可用');
+    const highest = lines.reduce((best, line) => line.quality > best.quality ? line : best);
+    highest.preferred = true;
+    return lines;
   },
 });
 })();

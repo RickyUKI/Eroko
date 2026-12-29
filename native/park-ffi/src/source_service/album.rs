@@ -160,6 +160,7 @@ impl SourceService {
                 &entries,
                 false,
                 Some((work, episode)),
+                None,
                 &request,
                 None,
             )?

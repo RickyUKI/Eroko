@@ -30,19 +30,37 @@ import UIKit
   var video: AVPlayerLayer { layer as! AVPlayerLayer }
 }
 
-/// Keep gestures, chat, captions and feedback on the same live player layer
-/// while the control surface moves independently across the fold.
+/// The video, chat, feedback and controls move together between player hosts.
+/// Keep overlays out of AVPlayerLayer's private sublayer hierarchy.
 @MainActor private final class MovieViewport: UIView {
   let picture = MoviePicture()
   let feedback = MovieFeedback()
   let controls = MovieControls()
   var separationChanged: (() -> Void)?
+  private var videoRectObservation: AnyCancellable?
+  var chatView: UIView? {
+    didSet {
+      videoRectObservation = nil
+      oldValue?.removeFromSuperview()
+      guard let chatView else { return }
+      chatView.backgroundColor = .clear
+      chatView.isOpaque = false
+      chatView.isUserInteractionEnabled = false
+      chatView.clipsToBounds = true
+      insertSubview(chatView, belowSubview: feedback)
+      // The first frame and stream size changes can arrive without a view resize.
+      videoRectObservation = picture.video.publisher(for: \.videoRect)
+        .receive(on: DispatchQueue.main)
+        .sink { [weak self] _ in self?.setNeedsLayout() }
+      setNeedsLayout()
+    }
+  }
 
   override init(frame: CGRect) {
     super.init(frame: frame)
     backgroundColor = .black
     addSubview(picture)
-    picture.addSubview(feedback)
+    addSubview(feedback)
     addSubview(controls)
   }
 
@@ -54,6 +72,10 @@ import UIKit
     let fold = DisplayFold.read(in: self)
     let layout = MoviePaneLayout(bounds: bounds, fold: fold)
     picture.frame = layout.picture
+    if let chatView {
+      let visible = picture.video.videoRect.intersection(picture.bounds)
+      chatView.frame = visible.isEmpty ? .zero : picture.convert(visible, to: self)
+    }
     controls.frame = layout.controls
     controls.onInnerDisplay = fold != nil
     let book = layout.verticalGap.map {
@@ -61,7 +83,7 @@ import UIKit
                          verticalGap: convert($0, to: controls))
     }
     controls.bookLayout = book
-    feedback.frame = picture.bounds
+    feedback.frame = layout.picture
     feedback.bookLayout = book
     if controls.separated != layout.isSeparated {
       controls.separated = layout.isSeparated
@@ -327,15 +349,11 @@ import UIKit
   var overlay: UIViewController? {
     didSet {
       oldValue?.willMove(toParent: nil)
-      oldValue?.view.removeFromSuperview()
+      viewport.chatView = nil
       oldValue?.removeFromParent()
       guard let overlay else { return }
       stage.addChild(overlay)
-      overlay.view.backgroundColor = .clear
-      overlay.view.isUserInteractionEnabled = false
-      overlay.view.frame = picture.bounds
-      overlay.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-      picture.insertSubview(overlay.view, at: 0)
+      viewport.chatView = overlay.view
       overlay.didMove(toParent: stage)
     }
   }
@@ -631,6 +649,7 @@ import UIKit
 
   @objc private func toggleFit() {
     picture.video.videoGravity = picture.video.videoGravity == .resizeAspect ? .resizeAspectFill : .resizeAspect
+    viewport.setNeedsLayout()
     relabel()
     scheduleHide()
   }

@@ -179,6 +179,20 @@ enum Stream {
         binary: bool,
     },
 }
+fn websocket_request(url: &Url, headers: HeaderMap) -> Result<http::Request<()>, Error> {
+    let mut request = url
+        .as_str()
+        .into_client_request()
+        .map_err(|_| Error::Blocked)?;
+    request.headers_mut().extend(headers);
+    // The WebSocket handshake does not use Transport's HTTP header defaults.
+    // Identify the application without exposing device details or site credentials.
+    request
+        .headers_mut()
+        .insert(header::USER_AGENT, HeaderValue::from_static("Eroko"));
+    Ok(request)
+}
+
 pub struct Chat {
     stream: Stream,
     epoch: CancellationToken,
@@ -207,19 +221,21 @@ impl Chat {
                 let mut https = url.clone();
                 https.set_scheme("https").map_err(|_| Error::Blocked)?;
                 let cookie = session.header(&https, &epoch)?;
+                // Use the same resolver policy as the site's HTTPS bootstrap request.
+                let resolver = crate::doh::current();
+                let addresses = match &resolver {
+                    Some(endpoint) => AddressPolicy::Custom(net, endpoint),
+                    None => AddressPolicy::AllPublic,
+                };
                 let (socket, _) = connect(
                     &https,
                     None,
                     net.proxy.as_ref(),
                     http1_tls_config(&net.tls),
-                    AddressPolicy::AllPublic,
+                    addresses,
                 )
                 .await?;
-                let mut req = url
-                    .as_str()
-                    .into_client_request()
-                    .map_err(|_| Error::Blocked)?;
-                req.headers_mut().extend(head);
+                let mut req = websocket_request(&url, head)?;
                 if !cookie.is_empty() {
                     req.headers_mut().insert(
                         header::COOKIE,
@@ -262,7 +278,14 @@ impl Chat {
                 let (wire, _) =
                     tokio_tungstenite::client_async_with_config(req, socket, Some(config))
                         .await
-                        .map_err(|_| Error::Network)?;
+                        .map_err(|err| match err {
+                            tokio_tungstenite::tungstenite::Error::Http(response)
+                                if matches!(response.status().as_u16(), 401 | 403) =>
+                            {
+                                Error::Blocked
+                            }
+                            _ => Error::Network,
+                        })?;
                 Stream::Ws {
                     wire,
                     binary: desc["binary"].as_bool().unwrap_or(false),
@@ -424,5 +447,23 @@ impl Chat {
             _ => return Err(Error::Limit),
         };
         tokio::select! {biased;_=cancel.cancelled()=>Err(Error::Cancelled),_=self.epoch.cancelled()=>Err(Error::Cancelled),v=tokio::time::timeout(Duration::from_secs(20),wire.send(frame))=>v.map_err(|_|Error::Timeout)?.map_err(|_|Error::Network)}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn upgrade_identifies_the_client_and_preserves_allowed_headers() {
+        let url = Url::parse("wss://chat.example.org/connection/websocket").unwrap();
+        let head = headers(&json!({"Origin":"https://example.org"})).unwrap();
+        let request = websocket_request(&url, head).unwrap();
+        assert_eq!(request.headers()[header::USER_AGENT], "Eroko");
+        assert_eq!(request.headers()[header::ORIGIN], "https://example.org");
+        assert_eq!(request.headers()[header::UPGRADE], "websocket");
+        assert!(!request.headers().contains_key(header::COOKIE));
+        assert!(headers(&json!({"User-Agent":"override"})).is_err());
+        assert!(headers(&json!({"Cookie":"test"})).is_err());
     }
 }

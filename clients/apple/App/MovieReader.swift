@@ -73,10 +73,6 @@ private final class VoiceCommandTicket: @unchecked Sendable {
 
 @MainActor @Observable
 private final class MoviePlayback: PlaybackOwner {
-  struct Line {
-    let index: Int
-    let label: String
-  }
   /// AVPlayer retains its URL, but the Rust owner is what keeps that URL
   /// usable. A post can own either a local proxy or a temporary chunk file.
   private enum Media {
@@ -111,6 +107,8 @@ private final class MoviePlayback: PlaybackOwner {
   @ObservationIgnored var presentingFullScreen = false
   private(set) var player: AVPlayer?
   private(set) var web: WebPlayback?
+  private(set) var originalPlayer: VideoLines?
+  @ObservationIgnored private var webAlternative: VideoLines?
   private(set) var webPaused = true
   private(set) var failed = false
   private(set) var confirmation: PlaybackConfirmation?
@@ -147,7 +145,7 @@ private final class MoviePlayback: PlaybackOwner {
 
   func load(key: ChapterKey, title: String, incognito: Bool, library: SourceLibrary?, postAttachment: Data? = nil,
             bundle: ChapterKey?,
-            recording: RecordingVolume?, line: Line?, playlistPermission: AuthorPlaylistPermission?, initialOffsetMS:Int64?=nil, liveStream: Bool = false)
+            recording: RecordingVolume?, line: MovieLines.Choice?, playlistPermission: AuthorPlaylistPermission?, initialOffsetMS:Int64?=nil, liveStream: Bool = false)
     async
   {
     guard !Task.isCancelled else { return }
@@ -192,18 +190,12 @@ private final class MoviePlayback: PlaybackOwner {
           return
         }
         let lines = choices.options()
-        guard !lines.isEmpty else { throw SourceFailure.Unsupported }
-        let index =
-          line.flatMap { saved in
-            if lines.indices.contains(saved.index), lines[saved.index].label == saved.label {
-              return saved.index
-            }
-            return lines.firstIndex { $0.label == saved.label }
-          } ?? lines.firstIndex(where: { $0.preferred }) ?? 0
+        guard let index = MovieLines.resolve(line, in: lines) else { throw SourceFailure.Unsupported }
         try Task.checkCancellation()
         guard identity == generation else { throw CancellationError() }
         options = lines
         selectedLine = index
+        if choices.hasOriginalPlayer() { webAlternative = choices }
         source = .stream(try await session.stream(choices, index: Int32(index)))
       } else {
         source = .stream(try await session.offlineVideo(key))
@@ -234,7 +226,10 @@ private final class MoviePlayback: PlaybackOwner {
       try Task.checkCancellation()
       guard identity == generation else { throw CancellationError() }
       let end = NextEngine.playbackSeconds(item.duration.seconds).flatMap { $0 > 0 ? $0 : nil }
-      let seekTime = Self.resumeTime(duration: end, saved: previous?.positionSeconds, exactMS: initialOffsetMS)
+      // Each live playlist has a moving window. An offset from the old rendition
+      // can be outside that window even when the new stream is playable.
+      let seekTime = liveStream ? .zero : Self.resumeTime(
+        duration: end, saved: previous?.positionSeconds, exactMS: initialOffsetMS)
       if seekTime > .zero {
         let tolerance: CMTime = initialOffsetMS == nil ? CMTime(seconds: 0.5, preferredTimescale: 600) : .zero
         let timeout = Task { @MainActor [weak item] in
@@ -298,7 +293,17 @@ private final class MoviePlayback: PlaybackOwner {
       acquired?.streamSession?.revoke()
       acquired = nil
       if identity == generation && !Task.isCancelled, let failure = reason as? SourceFailure {
-        failureMessage = siteMessage(failure)
+        switch failure {
+        case .AccessDenied:
+          originalPlayer = webAlternative
+          failureMessage = siteMessage(failure)
+        case .Unsupported where library != nil && postAttachment == nil && bundle == nil && recording == nil:
+          failureMessage = liveStream ? "直播间暂无可用播放地址" : "此影片暂无可用播放地址"
+        case .Unavailable where selectedLine != nil:
+          failureMessage = "媒体播放失败"
+        default:
+          failureMessage = siteMessage(failure)
+        }
       }
       if let failure = error as? PlaybackPageError, identity == generation, !Task.isCancelled {
         confirmation = failure.page
@@ -307,7 +312,11 @@ private final class MoviePlayback: PlaybackOwner {
         let page = try? await opened.playbackConfirmation(library, source: key.source)
         if identity == generation && !Task.isCancelled { confirmation = page }
       }
-      await opened?.close()
+      if identity == generation && !Task.isCancelled && originalPlayer != nil {
+        session = opened
+      } else {
+        await opened?.close()
+      }
       if identity == generation && !Task.isCancelled { failed = true }
     }
   }
@@ -452,6 +461,7 @@ private final class MoviePlayback: PlaybackOwner {
       do { try media?.streamSession?.checkStream() }
       catch {
         failureMessage = siteMessage(error)
+        if case SourceFailure.AccessDenied = error { originalPlayer = webAlternative }
         if case SourceFailure.ConfirmationRequired = error,
            let session, let playbackLibrary, let key {
           let generation = identity
@@ -483,6 +493,8 @@ private final class MoviePlayback: PlaybackOwner {
     player?.replaceCurrentItem(with: nil)
     player = nil
     web = nil
+    webAlternative = nil
+    originalPlayer = nil
     media?.streamSession?.revoke()
     media = nil
     session = nil
@@ -997,6 +1009,62 @@ enum ShortCachePlan {
   }
 }
 
+/// Resolves the plugin's work page only after a tap. The isolated player gets
+/// neither the rejected media URL nor native session cookies.
+@MainActor private struct OriginalMoviePlayer: View {
+  let session: ProgressSession
+  let library: SourceLibrary
+  let choices: VideoLines
+  let tr: (String) -> String
+  let close: () -> Void
+  @Environment(\.scenePhase) private var phase
+  @Environment(\.privacyObscured) private var obscured
+  @Environment(\.openURL) private var openURL
+  @State private var page: WebPlayback?
+  @State private var ready = false
+  @State private var failed = false
+  @State private var externalFailure = false
+  @State private var attempt = 0
+
+  var body: some View {
+    ErokoSheet(title: page.flatMap { URL(string: $0.url())?.host } ?? tr("原站"),
+               closeTitle: tr("关闭"), close: close) {
+      if let page, let url = URL(string: page.url()) {
+        Button { openURL(url) { externalFailure = !$0 } } label: {
+          Label(tr("在浏览器中打开"), systemImage: "safari")
+        }.labelStyle(.iconOnly)
+      }
+    } content: {
+      ZStack {
+        if failed {
+          ParkEmptyState(icon: "wifi.exclamationmark", title: tr("无法打开原站"),
+                         actionTitle: tr("重试"), action: {
+                           page = nil
+                           ready = false
+                           failed = false
+                           externalFailure = false
+                           attempt += 1
+                         })
+        } else {
+          if let page {
+            IsolatedSitePage(policy: .video(page), suspended: obscured || phase != .active,
+                             ready: $ready, failed: $failed)
+              .allowsHitTesting(!obscured && phase == .active)
+          }
+          if !ready { ProgressView().allowsHitTesting(false) }
+        }
+      }.frame(maxWidth: .infinity, maxHeight: .infinity)
+      if externalFailure { Text(tr("无法打开原站，请稍后重试")).font(.footnote) }
+    }.task(id: attempt) {
+      guard page == nil else { return }
+      do {
+        let result = try await session.originalVideoPlayer(library, choices: choices)
+        if !Task.isCancelled { page = result }
+      } catch { if !Task.isCancelled { failed = true } }
+    }
+  }
+}
+
 @MainActor @Observable private final class MovieChat {
   struct Configuration: Equatable {
     let player: ObjectIdentifier
@@ -1055,17 +1123,24 @@ enum ShortCachePlan {
   func listen(_ library: SourceLibrary, session: ProgressSession, key: ChapterKey) async {
     stop()
     let id = generation
-    for delay in [0, 1, 3, 7] {
+    var reconnect = LiveChatReconnect()
+    var delay = 0
+    while true {
       guard !Task.isCancelled, id == generation else { return }
       status = .connecting
       queue = DanmakuQueue()
       revision &+= 1
+      var connectedAt: TimeInterval?
+      var failure: SourceFailure?
       do {
         if delay > 0 { try await Task.sleep(nanoseconds: UInt64(delay) * 1_000_000_000) }
         guard !Task.isCancelled, id == generation else { return }
         for try await event in await session.liveChat(library, key: key) {
           guard !Task.isCancelled, id == generation else { return }
-          if status != .connected { status = .connected }
+          if status != .connected {
+            status = .connected
+            connectedAt = ProcessInfo.processInfo.systemUptime
+          }
           if case .messages(let rows) = event {
             let idle = queue.isEmpty
             queue.append(rows, at: ProcessInfo.processInfo.systemUptime)
@@ -1073,7 +1148,10 @@ enum ShortCachePlan {
           }
         }
       } catch is CancellationError { return }
-      catch { continue }
+      catch { failure = error as? SourceFailure }
+      let uptime = connectedAt.map { ProcessInfo.processInfo.systemUptime - $0 } ?? 0
+      guard let next = reconnect.nextDelay(connectedFor: uptime, failure: failure) else { break }
+      delay = next
     }
     if id == generation && !Task.isCancelled { status = .failed }
   }
@@ -1099,9 +1177,14 @@ enum ShortCachePlan {
     Menu {
       Toggle(tr("直播弹幕"), isOn: $enabled)
       if enabled {
-        if chat.status == .failed {
-          Button(tr("重试弹幕"), action: retry)
-        } else if chat.status == .connecting { Text(tr("弹幕连接中")) }
+        switch chat.status {
+        case .connecting: Text(tr("弹幕连接中"))
+        case .connected: Text(tr("弹幕已连接"))
+        case .failed:
+          Text(tr("弹幕连接失败"))
+          Button(action: retry) { Label(tr("重试弹幕"), systemImage: "arrow.clockwise") }
+        case .idle: EmptyView()
+        }
         if let area = chat.area {
           Picker(tr("弹幕显示区域"), selection: Binding(
             get: { area }, set: { chat.changeArea($0, session: session) }
@@ -1117,7 +1200,17 @@ enum ShortCachePlan {
       else { ParkControlIcon(symbol: enabled ? "bubble.left.fill" : "bubble.left") }
     }.parkRoundButton()
     .accessibilityLabel(Text(tr("直播弹幕")))
-    .accessibilityValue(Text(tr(!enabled ? "开启弹幕" : chat.status == .failed ? "弹幕连接失败" : "关闭弹幕")))
+    .accessibilityValue(Text(tr(statusLabel)))
+  }
+
+  private var statusLabel: String {
+    guard enabled else { return "开启弹幕" }
+    switch chat.status {
+    case .connecting: return "弹幕连接中"
+    case .connected: return "弹幕已连接"
+    case .failed: return "弹幕连接失败"
+    case .idle: return "关闭弹幕"
+    }
   }
 }
 
@@ -1150,11 +1243,12 @@ enum ShortCachePlan {
         }
         .frame(maxHeight: .infinity, alignment: area == .bottomHalf ? .bottom : .top)
         .task(id: Drawing(layout: layout, revision: chat.revision)) {
-          if current != layout {
-            current = layout
+          guard width > 0, height > 0 else { return }
+          // A change in video bounds alone should not clear messages in flight.
+          if let current, current.area != area || current.scale != fontSize || current.reduce != reduceMotion {
             chat.queue.resetLanes()
-            flights = []
           }
+          current = layout
           while !Task.isCancelled {
             chat.queue.advance(at: ProcessInfo.processInfo.systemUptime, viewport: width,
                                lanes: max(1, Int(height / step)), gap: fontSize * 2, reduceMotion: reduceMotion) { text in
@@ -1220,6 +1314,7 @@ struct MovieReader: View {
   @State private var caption: VoiceNode?
   @State private var showingQueue = false
   @State private var showingVoiceInfo = false
+  @State private var showingOriginalPlayer = false
   @State private var showingVoiceTimeline = false
   @State private var voiceBackground = false
   @State private var savingVoiceBackground = false
@@ -1230,7 +1325,7 @@ struct MovieReader: View {
   @State private var chatEnabled = true
   @State private var chatRetry = 0
   @State private var retry = 0
-  @State private var line: MoviePlayback.Line?
+  @State private var line: MovieLines.Choice?
   @State private var changing = false
   @State private var resumeAfterSwitch: Bool?
   @State private var switchOffset: Int64?
@@ -1330,16 +1425,17 @@ struct MovieReader: View {
           MovieChatControls(chat: chat, session: session, enabled: $chatEnabled, tr: tr, retry: { chatRetry += 1 })
         }
         let lines = playback.options
-        if lines.count > 1, let selected = playback.selectedLine, lines.indices.contains(selected) {
+        let rows = MovieLines.menuIndices(in: lines, selected: playback.selectedLine, live: liveStream)
+        if rows.count > 1, let selected = playback.selectedLine, lines.indices.contains(selected) {
           Menu {
-            ForEach(lines.indices, id: \.self) { index in
+            ForEach(rows, id: \.self) { index in
               Button(lines[index].label) {
                 guard selected != index, !changing, playback.options.indices.contains(index),
                       playback.options[index].label == lines[index].label else { return }
-                let choice = MoviePlayback.Line(index: index, label: lines[index].label)
+                let choice = MovieLines.Choice(index: index, label: lines[index].label)
                 changing = true
                 let shouldPlay = playback.failed || playback.player?.timeControlStatus != .paused
-                let seconds = playback.player?.currentTime().seconds
+                let seconds = liveStream ? nil : playback.player?.currentTime().seconds
                 let generation = playback.identity
                 playback.interrupt()
                 let saved = playback.checkpoint()
@@ -1384,7 +1480,18 @@ struct MovieReader: View {
             } else {
               Text(tr(playback.failureMessage ?? "媒体播放失败")).font(.headline)
             }
-            Button { retry += 1 } label: { Label(tr("重试"), systemImage: "arrow.clockwise") }.parkPrimary()
+            if playback.originalPlayer != nil && playback.confirmation == nil {
+              ParkAdaptiveActions {
+                Button { showingOriginalPlayer = true } label: {
+                  Label(tr("打开原站"), systemImage: "globe").frame(maxWidth: .infinity)
+                }.parkPrimary().accessibilityIdentifier("movie-open-original")
+                Button(action: retryPlayback) {
+                  Label(tr("重试"), systemImage: "arrow.clockwise").frame(maxWidth: .infinity)
+                }.parkSecondary().controlSize(.large)
+              }
+            } else {
+              Button(action: retryPlayback) { Label(tr("重试"), systemImage: "arrow.clockwise") }.parkPrimary()
+            }
           }.multilineTextAlignment(.center).padding(28).frame(maxWidth: 480).nextTransportPanel()
             .padding().padding(.top, 30).frame(maxWidth: .infinity)
         }
@@ -1414,6 +1521,11 @@ struct MovieReader: View {
       }
     }
     .nextCanvas().tint(NextTheme.tint(scheme))
+    .sheet(isPresented: $showingOriginalPlayer) {
+      if let library, let session = playback.session, let choices = playback.originalPlayer {
+        OriginalMoviePlayer(session: session, library: library, choices: choices, tr: tr) { showingOriginalPlayer = false }
+      }
+    }
     .sheet(isPresented: $showingVoiceInfo) {
       if let voiceInfo {
         VoiceInformationPage(info: voiceInfo, key: key, session: incognito ? nil : playback.session, track: title,
@@ -1423,7 +1535,7 @@ struct MovieReader: View {
     .onChange(of: key) { _, _ in autoPrompted = false }
     .task(id: request) {
       guard !Task.isCancelled else { return }
-      if loadedRequest == request, playback.player != nil { return }
+      if loadedRequest == request, playback.player != nil || playback.originalPlayer != nil { return }
       loadedRequest = request
       webReady = false
       webFailed = false
@@ -1499,7 +1611,9 @@ struct MovieReader: View {
       }
     #endif
     .onDisappear {
-      guard !playback.presentingFullScreen else { return }
+      // A sheet can cover the reader in compact height. Returning from the
+      // original player must not reissue a denied native media request.
+      guard !playback.presentingFullScreen, !showingOriginalPlayer else { return }
       chat.stop()
       playback.close()
     }
@@ -1654,6 +1768,14 @@ struct MovieReader: View {
     }.tint(NextTheme.tint(scheme))
   }
 
+  private func retryPlayback() {
+    if liveStream, playback.confirmation == nil, let selected = playback.selectedLine,
+       let mirror = MovieLines.nextMirror(in: playback.options, after: selected) {
+      line = mirror
+    }
+    retry += 1
+  }
+
   private func neighbor(_ step: Int) -> (() -> Void)? {
     guard let index = tracks.firstIndex(where: { $0.id == key.chapterId }), tracks.indices.contains(index + step),
           selectTrack != nil else { return nil }
@@ -1743,7 +1865,10 @@ struct MovieReader: View {
                          nowPlaying: automaticNowPlaying, fullScreenChanged: fullScreenChanged)
     if let chat {
       if (controller.overlay as? UIHostingController<MovieChatCanvas>)?.rootView.chat !== chat {
-        controller.overlay = UIHostingController(rootView: MovieChatCanvas(chat: chat))
+        let canvas = UIHostingController(rootView: MovieChatCanvas(chat: chat))
+        // MovieViewport already frames the canvas to the video, including its midpoint.
+        canvas.safeAreaRegions = []
+        controller.overlay = canvas
       }
     } else if controller.overlay != nil {
       controller.overlay = nil

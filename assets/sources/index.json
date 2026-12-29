@@ -616,7 +616,7 @@
     {
       "key": "camwhoresbay_recording",
       "name": "CamwhoresBay 亚洲录播",
-      "version": "0.0.7",
+      "version": "0.0.10",
       "type": "video",
       "category": "recording",
       "file": "camwhoresbay_recording.js",
@@ -626,7 +626,7 @@
     {
       "key": "stripchat_asia",
       "name": "Stripchat 亚洲直播",
-      "version": "0.0.8",
+      "version": "0.0.10",
       "type": "video",
       "category": "live",
       "file": "stripchat_asia.js",

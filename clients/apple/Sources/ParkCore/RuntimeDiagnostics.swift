@@ -18,7 +18,7 @@ public struct AppleRuntimeReport: Sendable {
     }
 }
 /// 诊断只接收封闭枚举，不接收地址、搜索词、会话、文件名或底层错误文本。
-enum AppleReadStage: String, Sendable { case read, retry }
+enum AppleReadStage: String, Sendable { case read, retry, chat }
 enum AppleReadOutcome: String, Sendable {
     case started, success, network, timeout, blocked, parse, storage, unavailable, confirmation, login, cancelled, configuration
     case dns, limit

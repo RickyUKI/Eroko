@@ -3,6 +3,24 @@ use serde_json::{json, Value};
 use std::collections::{HashSet, VecDeque};
 use tokio::time::Instant;
 
+fn chat_error(error: park_net::Error) -> SourceFailure {
+    use park_net::Error;
+    match error {
+        Error::Blocked => SourceFailure::AccessDenied,
+        Error::AddressRejected => SourceFailure::AddressRejected,
+        Error::FirewallBlocked => SourceFailure::FirewallBlocked,
+        Error::ConfirmationRequired => SourceFailure::ConfirmationRequired,
+        Error::Cancelled => SourceFailure::Cancelled,
+        Error::Timeout => SourceFailure::Timeout,
+        Error::Connection => SourceFailure::Connection,
+        Error::Dns => SourceFailure::Dns,
+        Error::Proxy => SourceFailure::Proxy,
+        Error::Limit => SourceFailure::Limit,
+        Error::Storage => SourceFailure::Storage,
+        Error::Network | Error::Tls => SourceFailure::Network,
+    }
+}
+
 #[derive(uniffi::Record)]
 pub struct ChatMessage {
     pub id: String,
@@ -71,8 +89,8 @@ impl SourceService {
                 )
                 .await
             })
-            .map_err(|_| SourceFailure::Unavailable)?
-            .map_err(|_| SourceFailure::Unavailable)?;
+            .map_err(|_| SourceFailure::Timeout)?
+            .map_err(chat_error)?;
         let tick = if desc["heartbeatIntervalMs"].is_null() {
             None
         } else {
@@ -106,7 +124,7 @@ impl SourceService {
                     self.routes
                         .runtime
                         .block_on(socket.send(None, &request.cancelled))
-                        .map_err(|_| SourceFailure::Unavailable)?;
+                        .map_err(chat_error)?;
                     awaiting_pong = true;
                 }
                 _ => {
@@ -132,7 +150,7 @@ impl SourceService {
                             self.routes
                                 .runtime
                                 .block_on(socket.send(Some(msg), &request.cancelled))
-                                .map_err(|_| SourceFailure::Unavailable)?;
+                                .map_err(chat_error)?;
                         }
                     }
                     if request.cancelled.is_cancelled() {
@@ -203,12 +221,11 @@ impl SourceService {
                         last_input = Instant::now();
                         Ok(v)
                     }
-                    Ok(Err(park_net::Error::Cancelled)) => Err(SourceFailure::Cancelled),
-                    Ok(Err(_)) => Err(SourceFailure::Unavailable),
+                    Ok(Err(error)) => Err(chat_error(error)),
                     Err(_)
                         if !connected || !ws && last_input.elapsed() >= Duration::from_secs(90) =>
                     {
-                        Err(SourceFailure::Unavailable)
+                        Err(SourceFailure::Timeout)
                     }
                     Err(_) => {
                         next_tick = Instant::now() + interval;

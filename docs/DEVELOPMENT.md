@@ -15,7 +15,7 @@ python3 tools/build_apple_core.py
 bash tools/package_apple.sh
 ```
 
-产物和 SHA-256 校验文件保存在 `test/distribution/`。本地打包同时生成使用临时签名的通用 Mac ZIP。公开下载内容以 [Eroko 发布页](https://github.com/RickyUKI/Eroko/releases/latest)为准。
+产物和 SHA-256 校验文件保存在 `test/distribution/`。测试包和正式包的校验文件均将末尾的 `.ipa` 替换为 `.sha256`。若重命名 IPA，请在产物目录重新生成校验文件，确保文件内记录的是最终的 IPA 文件名。本地打包同时生成使用临时签名的通用 Mac ZIP。公开下载内容以 [Eroko 发布页](https://github.com/RickyUKI/Eroko/releases/latest)为准。
 
 标签译文的数据来源、许可、词包格式及重建步骤见[词包维护说明](TAG_TRANSLATIONS.md)。
 
@@ -132,7 +132,7 @@ iOS 和 iPadOS 仅在满足最低系统要求时提供更新操作，始终保�
 
 仅在当前进程和应用包都具备 LiveContainer 来宾标记时显示「通过 LiveContainer 更新」。设备上安装了 LiveContainer 并不足以判定运行环境。用户确认后，Eroko 复制官方 IPA 直链并尝试打开容器主界面。用户在容器中粘贴链接并确认替换已有应用。打开容器不代表安装成功。
 
-1. 创建 `vX.Y.Z` 草稿，上传 `Eroko-X.Y.Z.ipa` 和 `SHA256.txt`。也支持打包脚本原样输出的 `Eroko-X.Y.Z-N-ios-arm64-unsigned.ipa` 和同名 `.ipa.sha256`。每次发布只附一份 IPA，校验文件中须包含准确的附件文件名。
+1. 创建 `vX.Y.Z` 草稿，上传 `Eroko-X.Y.Z.ipa` 和 `Eroko-X.Y.Z.sha256`。也支持打包脚本原样输出的 `Eroko-X.Y.Z-N-ios-arm64-unsigned.ipa` 和 `Eroko-X.Y.Z-N-ios-arm64-unsigned.sha256`。每次发布只附一份 IPA，上传前在产物目录运行 `shasum -a 256 -c Eroko-X.Y.Z.sha256` 核对文件名及校验值。
 2. 将草稿发布为最新稳定版。GitHub Actions 在正式发布或编辑发布说明后读取最新稳定版，每天另核对一次。草稿和预发布版不会进入软件源。可在 [Actions](https://github.com/RickyUKI/Eroko/actions/workflows/app-source.yml) 中选择 `main` 手动重跑。
 3. 同步前校验 GitHub 附件、SHA-256、包内标识和版本，提取最低系统及隐私权限。新版本列在首位，已收录版本保留。校验失败时保留原源文件，修正附件后重跑。引入扩展或签名权限时须同步复核 `appPermissions`。
 

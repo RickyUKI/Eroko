@@ -153,10 +153,12 @@ impl Source {
         if crate::read_retry::transient_status(res.status) {
             return Err(park_net::Error::Network);
         }
-        if res
-            .headers
-            .get(header::CONTENT_ENCODING)
-            .is_some_and(|h| h != "identity")
+        // An error page may be compressed. Preserve its status without reading its body.
+        if res.status.is_success()
+            && res
+                .headers
+                .get(header::CONTENT_ENCODING)
+                .is_some_and(|h| h != "identity")
         {
             return Err(park_net::Error::Blocked);
         }
@@ -164,12 +166,49 @@ impl Source {
     }
 }
 fn net_error(e: park_net::Error) -> Error {
-    if e == park_net::Error::Cancelled {
-        Error::Cancelled
-    } else {
-        Error::Unavailable
+    match e {
+        park_net::Error::Cancelled => Error::Cancelled,
+        park_net::Error::FirewallBlocked => Error::FirewallBlocked,
+        park_net::Error::ConfirmationRequired => Error::ConfirmationRequired,
+        _ => Error::Unavailable,
     }
 }
+
+fn check_probe(status: StatusCode, headers: &HeaderMap) -> Result<(), Error> {
+    if matches!(status, StatusCode::FORBIDDEN | StatusCode::UNAUTHORIZED) {
+        return Err(Error::AccessDenied);
+    }
+    // Never hand a redirect to a HTML landing page to the local media server.
+    if headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.split(';').next())
+        .is_some_and(|mime| mime.trim().eq_ignore_ascii_case("text/html"))
+    {
+        return Err(Error::Unavailable);
+    }
+    Ok(())
+}
+
+#[test]
+fn direct_probe_preserves_denials_and_rejects_html() {
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        header::CONTENT_TYPE,
+        "text/html; charset=UTF-8".parse().unwrap(),
+    );
+    for status in [StatusCode::FORBIDDEN, StatusCode::UNAUTHORIZED] {
+        assert_eq!(check_probe(status, &headers), Err(Error::AccessDenied));
+    }
+    assert_eq!(
+        check_probe(StatusCode::OK, &headers),
+        Err(Error::Unavailable)
+    );
+    assert_eq!(net_error(park_net::Error::Blocked), Error::Unavailable);
+    headers.insert(header::CONTENT_TYPE, "video/mp4".parse().unwrap());
+    assert_eq!(check_probe(StatusCode::PARTIAL_CONTENT, &headers), Ok(()));
+}
+
 struct RouteState {
     source: Source,
     cache: Mutex<Option<Sparse>>,
@@ -222,6 +261,7 @@ impl PlaybackRoute {
             .read(&stop, || source.get(0, 1, &stop))
             .await
             .map_err(net_error)?;
+        check_probe(first.status, &first.headers)?;
         let mut sparse = tempfile::tempfile_in(cache).ok().map(|file| Sparse {
             file,
             spans: BTreeMap::new(),

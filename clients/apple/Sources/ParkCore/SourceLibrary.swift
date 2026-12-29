@@ -696,6 +696,13 @@ extension ProgressSession {
     try await run { _, request in try choices.play(index: index, request: request) }
   }
 
+  public func originalVideoPlayer(_ library: SourceLibrary, choices: VideoLines) async throws -> WebPlayback {
+    let root = directory
+    return try await run { _, request in
+      try library.service(directory: root, request: request).originalVideoPlayer(lines: choices, request: request)
+    }
+  }
+
   public func comicPages(_ library: SourceLibrary, key: ChapterKey) async throws -> ChapterImages {
     let root = directory
     return try await run { store, request in

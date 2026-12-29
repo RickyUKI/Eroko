@@ -46,11 +46,12 @@ public struct DanmakuQueue: Sendable {
     public mutating func advance(at time: TimeInterval, viewport: Double, lanes: Int, gap: Double,
                                  reduceMotion: Bool, measure: (String) -> Double) {
         pending.removeAll { time - $0.time >= 4 }
+        guard viewport > 0 else { return }
         flights.removeAll { flight in
+            if flight.lane >= lanes { return true }
             if reduceMotion { return time - flight.start >= 4 }
             return flight.x(at: time, viewport: viewport, reduceMotion: false) + flight.width <= 0
         }
-        guard viewport > 0 else { return }
         for lane in 0..<min(16, max(0, lanes)) {
             if pending.isEmpty || flights.count >= 16 { break }
             if flights.contains(where: { flight in
@@ -66,6 +67,28 @@ public struct DanmakuQueue: Sendable {
 public enum LiveChatEvent: Sendable {
     case connected
     case messages([ChatMessage])
+}
+
+/// Treat a full minute of stable service as a new session. A handshake
+/// immediately followed by a disconnect must still exhaust the retry budget.
+public struct LiveChatReconnect: Sendable {
+    private var failures = 0
+
+    public init() {}
+
+    public mutating func nextDelay(connectedFor seconds: TimeInterval, failure: SourceFailure?) -> Int? {
+        switch failure {
+        case .Cancelled, .AccessDenied, .AddressRejected, .ConfirmationRequired, .FirewallBlocked,
+             .LoginRequired, .NotFound, .Unsupported, .Configuration, .Limit:
+            return nil
+        default: break
+        }
+        if seconds >= 60 { failures = 0 }
+        let delays = [1, 3, 7]
+        guard failures < delays.count else { return nil }
+        defer { failures += 1 }
+        return delays[failures]
+    }
 }
 
 private final class ChatSink: LiveChatOutput {
@@ -105,13 +128,17 @@ extension ProgressSession {
         let root = directory
         return AsyncThrowingStream(bufferingPolicy: .bufferingNewest(8)) { events in
             let listener = Task {
+                await AppleRuntimeDiagnostics.shared.record(root, stage: .chat, outcome: .started)
                 do {
                     try await self.run { _, request in
                         try library.service(directory: root, request: request)
                             .listenLiveChat(source: key.source, work: key.workId, request: request, output: ChatSink(events))
                     }
                     events.finish()
-                } catch { events.finish(throwing: error) }
+                } catch {
+                    await AppleRuntimeDiagnostics.shared.record(root, stage: .chat, outcome: AppleReadOutcome(error: error))
+                    events.finish(throwing: error)
+                }
             }
             events.onTermination = { _ in listener.cancel() }
         }

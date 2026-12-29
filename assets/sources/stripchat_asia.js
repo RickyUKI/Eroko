@@ -8,7 +8,7 @@ Park.register({
     ru: {'Stripchat 亚洲直播': 'Stripchat Азиатские эфиры', '中国与亚洲公开直播间': 'Открытые эфиры из Китая и Азии', '未知直播列表': 'Неизвестная лента эфиров', '直播请求失败': 'Ошибка запроса эфира', '直播数据无效': 'Некорректные данные эфира', '直播间不存在': 'Эфир не найден', '直播间暂不可用': 'Эфир сейчас недоступен', '直播间编号无效': 'Неверный ID эфира'},
     ar: {'Stripchat 亚洲直播': 'Stripchat بث آسيوي', '中国与亚洲公开直播间': 'غرف بث عامة من الصين وآسيا', '未知直播列表': 'قائمة بث غير معروفة', '直播请求失败': 'فشل طلب البث', '直播数据无效': 'بيانات البث غير صالحة', '直播间不存在': 'غرفة البث غير موجودة', '直播间暂不可用': 'البث غير متاح حالياً', '直播间编号无效': 'معرّف البث غير صالح'}
   },
-  key: 'stripchat_asia', name: 'Stripchat 亚洲直播', version: '0.0.8', minAppVersion: '0.13.6', type: 'video', category: 'live',
+  key: 'stripchat_asia', name: 'Stripchat 亚洲直播', version: '0.0.10', minAppVersion: '0.13.6', type: 'video', category: 'live',
   color: '#ff4d7d', description: '中国与亚洲公开直播间', language: 'en', homepage: 'https://zh.stripchat.com/',
   domains: ['stripchat.com'], network: {mode: 'auto', origin: 'https://zh.stripchat.com', vpnHint: true},
   imageHeaders: {Referer: 'https://zh.stripchat.com/'},
@@ -49,38 +49,46 @@ Park.register({
     if(!/^[1-9]\d{5,11}$/.test(id)||!row?.username||row.status!=='public'||row.isLive!==true||!this.isAsian(row, context)) return null;
     return {id,title:String(row.username),cover,coverAspect:16/9,url:this.BASE+'/'+encodeURIComponent(row.username),mediaKind:'video',views:Number(row.viewersCount)||undefined,chapters:null};
   },
+  languages: ['tagLanguageChinese', 'tagLanguageJapanese', 'tagLanguageKorean'],
+  async models(tag, page) {
+    const filter = encodeURIComponent(JSON.stringify([[tag]]));
+    const data = await this.json('/api/front/models?limit=20&offset='+((page-1)*20)+'&primaryTag=girls&filterGroupTags='+filter);
+    if (!Array.isArray(data?.models)) throw Park.error('PARSE','直播数据无效');
+    return data;
+  },
   async feed(key,req={}) {
     if(key!=='asia') throw Park.error('CONFIG','未知直播列表');
     const page=Math.max(1,Math.floor(Number(req.page)||1));
-    const tags = ['tagLanguageChinese', 'tagLanguageJapanese', 'tagLanguageKorean'];
-    const responses = await Promise.all(tags.map(async tag => {
-      const filter = encodeURIComponent(JSON.stringify([[tag]]));
-      const data = await this.json('/api/front/models?limit=20&offset='+((page-1)*20)+'&primaryTag=girls&filterGroupTags='+filter);
-      if (!Array.isArray(data?.models)) throw Park.error('PARSE','直播数据无效');
-      return {tag, data};
-    }));
+    const responses = await Promise.all(this.languages.map(async tag => ({tag, data: await this.models(tag, page)})));
     const entries = responses.flatMap(({tag, data}) => data.models.map(row => ({row, context: tag})));
     if(!entries.length&&!responses.some(({data}) => Number.isFinite(Number(data?.totalCount)))) throw Park.error('PARSE','直播数据无效');
-    const unique = new Map();
+    const unique = new Map(), rooms = {};
     for (const entry of entries) {
       const item = this.item(entry.row, entry.context);
-      if (item && !unique.has(item.id)) unique.set(item.id, item);
+      if (!item || unique.has(item.id)) continue;
+      unique.set(item.id, item);
+      rooms[item.id] = {...this.route(entry.row, item.id), tag: entry.context, page, at: Date.now()};
     }
-    this.remember(entries.map(entry => entry.row).filter(row => unique.has(String(row?.id||''))));
+    this.remember(rooms);
     return {items:[...unique.values()],page,hasNext:responses.some(({data}) => data.models.length === 20)};
   },
-  // 单间接口常被 Cloudflare 挑战；列表接口已给出流名称和原站当前的播放主机，短时缓存后直接使用。
-  remember(rows) {
-    const saved = this.store.get('rooms') || {};
-    for (const row of rows) {
-      const id = String(row?.id || ''), stream = String(row?.streamName || id);
-      if (!/^[1-9]\d{5,11}$/.test(id) || !/^\d{6,12}$/.test(stream)) continue;
-      delete saved[id];
-      saved[id] = {stream, hls: String(row?.hlsPlaylist || ''), at: Date.now()};
-    }
-    const ids = Object.keys(saved);
-    for (const id of ids.slice(0, Math.max(0, ids.length - 300))) delete saved[id];
-    this.store.set('rooms', saved);
+  route(row, id) {
+    // 列表通常给出低清预览。只保留播放主机，不保存临时查询参数。
+    let host = '';
+    try {
+      const u = new URL(row.hlsPlaylist);
+      if (u.protocol === 'https:' && Park.url.parse(u.href, this.BASE, [u.hostname])) host = u.hostname;
+    } catch (_) {}
+    return {stream: String(row.streamName || id), host};
+  },
+  remember(rooms) {
+    const now = Date.now();
+    // 房间编号是数字，枚举顺序与访问时间无关。优先保留当前页，再按时间补齐。
+    const recent = Object.entries(this.store.get('rooms') || {})
+      .filter(([id, room]) => !rooms[id] && now - room.at < 15 * 60 * 1000)
+      .sort((a,b) => b[1].at - a[1].at)
+      .slice(0, Math.max(0, 300 - Object.keys(rooms).length));
+    this.store.set('rooms', {...Object.fromEntries(recent), ...rooms});
   },
   cachedRoom(id) {
     const room = (this.store.get('rooms') || {})[id];
@@ -105,21 +113,36 @@ Park.register({
     const {user} = await this.room(value);
     return {id,title:String(user.username||user.name||id),cover:this.cover(user.previewUrlThumbBig||user.previewUrlThumbSmall),coverAspect:16/9,url:this.BASE+'/'+encodeURIComponent(user.username||id),description:String(user.description||''),authors:[],tags:[],chapters:null,mediaKind:'video'};
   },
+  listingHint(id) {
+    const cached = (this.store.get('rooms') || {})[id];
+    return this.languages.includes(cached?.tag) && Number.isSafeInteger(cached.page) && cached.page > 0 ? cached : null;
+  },
+  async currentRoom(id) {
+    // 缓存只提供列表位置。播放重试和弹幕连接都要重新确认同一房间仍在公开直播。
+    const hint = this.listingHint(id);
+    if (hint) {
+      const data = await this.models(hint.tag, hint.page);
+      const user = data.models.find(row => String(row?.id) === id);
+      if (user) {
+        if (!this.item(user, hint.tag) || user.isDeleted || user.isCamAvailable === false)
+          throw Park.error('UNSUPPORTED', '直播间暂不可用');
+        return {id, user};
+      }
+    }
+    // 排名已变动或从收藏进入时，核对房间的当前状态和播放主机。
+    return this.room(id);
+  },
   async liveChat(value) {
-    // 聊天每次重新核对公开房间，不使用播放缓存代替当前权限。
-    const {id, user} = await this.room(value);
+    const {id, user} = await this.currentRoom(this.validId(value));
+    if (typeof user.username !== 'string' || !user.username.trim()) throw Park.error('PARSE', '直播数据无效');
     const config = await this.json('/api/front/v3/config/initial-dynamic?requestPath=' + encodeURIComponent('/' + user.username));
     const auth = config?.initialDynamic?.websocket;
     let target; try { target = new URL(auth?.url); } catch (_) { throw Park.error('PARSE', '直播数据无效'); }
     if (target.protocol !== 'wss:' || !this.chat.domains.includes(target.hostname) || target.port || target.username || target.password || target.hash ||
         target.pathname !== '/connection/websocket' || !Park.url.parse(target.href.replace(/^wss:/, 'https:'), undefined, this.chat.domains) ||
         typeof auth?.token !== 'string' || !auth.token || auth.token.length > 16384) throw Park.error('PARSE', '直播数据无效');
-    const history = await this.json('/api/front/v2/models/' + id + '/chat');
-    if (!Array.isArray(history?.messages)) throw Park.error('PARSE', '直播数据无效');
-    // 只保留历史身份，既不重放进房历史，也不把正文放入协议状态。
-    const seen = [...new Set(history.messages.slice(-100).filter(m => String(m?.modelId) === id)
-      .map(m => String(m?.id || '')).filter(x => x && x.length <= 256))];
-    return {transport: 'websocket', url: target.href, state: {roomId: id, channel: 'newChatMessage@' + id, token: auth.token, seen, stage: 'initial'}};
+    // 实时订阅不需要历史接口。只读订阅成功后的新消息，忽略握手中可能附带的历史。
+    return {transport: 'websocket', url: target.href, state: {roomId: id, channel: 'newChatMessage@' + id, token: auth.token, seen: [], stage: 'initial'}};
   },
   liveChatEvent(state, event) {
     const out = {state: {...state, seen: [...(state.seen || [])]}, send: [], messages: []};
@@ -171,14 +194,20 @@ Park.register({
     this.store.set('hlsDomains', {at: Date.now(), domains});
     return domains;
   },
+  async playbackRoute(id) {
+    const cached = this.listingHint(id);
+    if (cached && !cached.played && Date.now() - cached.at < 60000) {
+      this.store.set('rooms', {...this.store.get('rooms'), [id]: {...cached, played: true}});
+      return cached;
+    }
+    const {cam, user} = await this.currentRoom(id);
+    return this.route({streamName: cam?.streamName || user.streamName, hlsPlaylist: cam?.hlsPlaylist || user.hlsPlaylist}, id);
+  },
   async videos(value) {
-    const id = this.validId(value), cached = this.cachedRoom(id);
-    const stream = cached ? cached.stream : String((await this.room(value)).cam.streamName || id);
+    const id = this.validId(value), {stream, host} = await this.playbackRoute(id);
     if(!/^\d{6,12}$/.test(stream)) throw Park.error('PARSE','直播数据无效');
     // 原站列表给出的播放主机优先，其次是原站配置的备用域。
-    let current = '';
-    try { const u = new URL(cached?.hls || ''); if (u.protocol === 'https:' && /^[a-z0-9.-]+$/i.test(u.hostname)) current = u.hostname; } catch (_) {}
-    const hosts = [...new Set([current, ...(await this.hlsDomains()).map(domain => 'edge-hls.' + domain)].filter(Boolean))];
+    const hosts = [...new Set([host, ...(await this.hlsDomains()).map(domain => 'edge-hls.' + domain)].filter(Boolean))];
     // 原站原生播放器的公开协议参数；主清单会将它传给各清晰度。同名线路是镜像，应用按顺序取第一个可用的。
     return hosts.map((host, index) => ({
       url:'https://'+host+'/hls/'+stream+'/master/'+stream+'_auto.m3u8?pkey=B0p93vi8Uj6AYyZb',

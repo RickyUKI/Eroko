@@ -18,10 +18,10 @@ class AppSourceTests(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.folder = Path(temp.name)
 
-    def fixture(self, version="0.10.12", *, bundle=feed.BUNDLE, long_name=False):
+    def fixture(self, version="0.10.12", *, bundle=feed.BUNDLE, long_name=False, legacy=False):
         name = f"Eroko-{version}" + ("-114-ios-arm64-unsigned" if long_name else "") + ".ipa"
-        check = name + ".sha256" if long_name else "SHA256.txt"
         ipa = self.folder / name
+        check = "SHA256.txt" if legacy else ipa.with_suffix(".sha256").name
         with ZipFile(ipa, "w") as archive:
             archive.writestr("Payload/Eroko.app/Info.plist", plistlib.dumps({
                 "CFBundleIdentifier": bundle, "CFBundleShortVersionString": version,
@@ -39,7 +39,7 @@ class AppSourceTests(unittest.TestCase):
                 "published_at": "2026-12-29T05:31:04Z", "body": "## 中文\n- 改进\n## English\n- Fix"}
 
     def test_source_and_version_history(self):
-        old = feed.build_source(self.fixture("0.10.9"), self.folder)
+        old = feed.build_source(self.fixture("0.10.9", legacy=True), self.folder)
         release = self.fixture(long_name=True)
         src = feed.build_source(release, self.folder, old)
         self.assertTrue(src["nsfw"])
@@ -70,6 +70,19 @@ class AppSourceTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Bundle identifier"):
             feed.build_source(self.fixture(bundle="app.example.other"), self.folder)
 
+    def test_checksum_filename_and_legacy_priority(self):
+        release = self.fixture()
+        ipa, check = release["assets"]
+        self.assertEqual(feed.release_assets(release)[1], "Eroko-0.10.12.sha256")
+        old_name = ipa["name"] + ".sha256"
+        old = dict(check, name=old_name, browser_download_url=ipa["browser_download_url"] + ".sha256")
+        release["assets"].insert(0, old)
+        self.assertEqual(feed.release_assets(release)[1], check["name"])
+        (self.folder / check["name"]).rename(self.folder / old_name)
+        release["assets"].remove(check)
+        self.assertEqual(feed.release_assets(release)[1], old_name)
+        feed.build_source(release, self.folder)
+
     def test_reject_mismatched_assets(self):
         for key, value in [("size", 0), ("digest", "sha256:bad"), ("browser_download_url", "https://example.org/a.ipa")]:
             release = self.fixture()
@@ -77,7 +90,7 @@ class AppSourceTests(unittest.TestCase):
             with self.subTest(key=key), self.assertRaises(ValueError):
                 feed.build_source(release, self.folder)
         release = self.fixture()
-        (self.folder / "SHA256.txt").write_text("0" * 64 + "  Eroko-0.10.12.ipa\n")
+        (self.folder / release["assets"][1]["name"]).write_text("0" * 64 + "  Eroko-0.10.12.ipa\n")
         with self.assertRaisesRegex(ValueError, "checksum"):
             feed.build_source(release, self.folder)
 
@@ -86,9 +99,10 @@ class AppSourceTests(unittest.TestCase):
         current = {"content": base64.b64encode(json.dumps(old).encode()).decode(), "sha": "old"}
         release = self.fixture()
         with patch.object(feed, "gh_api", side_effect=[release, current, {"commit": {"html_url": "ok"}}]) as api, \
-             patch.object(feed.subprocess, "run"), patch.object(feed.tempfile, "TemporaryDirectory") as tmp:
+             patch.object(feed.subprocess, "run") as download, patch.object(feed.tempfile, "TemporaryDirectory") as tmp:
             tmp.return_value.__enter__.return_value = self.folder
             feed.sync(publish=True)
+        self.assertEqual(download.call_args.args[0][-2:], ["--pattern", "Eroko-0.10.12.sha256"])
         endpoint, payload = api.call_args.args
         self.assertEqual(endpoint, "repos/RickyUKI/Eroko/contents/source.json")
         self.assertEqual((payload["branch"], payload["sha"]), ("app-source", "old"))

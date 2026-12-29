@@ -47,8 +47,10 @@ def release_assets(release):
     name = packages[0]
     if not re.fullmatch(rf"Eroko-{re.escape(version)}(?:-[0-9]+-ios-arm64-unsigned)?\.ipa", name):
         raise ValueError("IPA filename does not match the release")
-    checksum = name + ".sha256" if name + ".sha256" in assets else "SHA256.txt"
-    if checksum not in assets:
+    # Prefer the matching basename. Older releases used a double suffix or a shared file.
+    candidates = (Path(name).with_suffix(".sha256").name, name + ".sha256", "SHA256.txt")
+    checksum = next((candidate for candidate in candidates if candidate in assets), None)
+    if checksum is None:
         raise ValueError("Release checksum is missing")
     for filename in (name, checksum):
         if assets[filename]["browser_download_url"] != f"{PROJECT}/releases/download/{tag}/{filename}":
