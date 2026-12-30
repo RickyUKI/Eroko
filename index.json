@@ -446,14 +446,14 @@
     {
       "key": "konachan",
       "name": "Konachan.com",
-      "version": "0.0.6",
+      "version": "0.0.7",
       "description": "动漫壁纸图库，支持标签搜索、评分排序与原图",
       "category": "illustration",
       "rankingOnly": false,
       "reverseSearchOnly": false,
       "metadataOnly": false,
-      "url": "https://raw.githubusercontent.com/RickyUKI/Eroko/3ea1cd392773a6b6de415269ca0ea461f08160a3/assets/sources/konachan.js",
-      "sha256": "06df5ad7c20a25bec6c532e1391f3fc137ea47a3355ce83ad793d576e6ef7813",
+      "url": "https://raw.githubusercontent.com/RickyUKI/Eroko/b46440b994a53f84048790380cab8669e6e4b032/assets/sources/konachan.js",
+      "sha256": "0714e40e376d65ba6dfd2a55fd5bb4c986c95dd8545518f95b85c14532cb5ade",
       "apiVersion": 2,
       "minAppVersion": "0.10.5"
     },
