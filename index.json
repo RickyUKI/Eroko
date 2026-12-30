@@ -1565,14 +1565,14 @@
     {
       "key": "telegram",
       "name": "电报",
-      "version": "0.0.16",
+      "version": "0.0.17",
       "description": "频道订阅与公开预览，支持在 Telegram 网页中查看频道",
       "category": "other",
       "rankingOnly": false,
       "reverseSearchOnly": false,
       "metadataOnly": false,
-      "url": "https://raw.githubusercontent.com/RickyUKI/Eroko/3ea1cd392773a6b6de415269ca0ea461f08160a3/assets/sources/telegram.js",
-      "sha256": "ffb041351be6625a31119d4019fd7f9c4dac40f9dcaed4948d4acec0ad09dd71",
+      "url": "https://raw.githubusercontent.com/RickyUKI/Eroko/4a9e054933ec842620668ba94720ed899864311f/assets/sources/telegram.js",
+      "sha256": "5dbf9bf895f329a256f50d0daf8298361f0dea75f760c803bf85bead1614925a",
       "apiVersion": 2,
       "minAppVersion": "0.17.3"
     },
