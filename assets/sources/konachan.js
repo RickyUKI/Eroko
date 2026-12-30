@@ -39,9 +39,11 @@
     if (post.status === 'deleted' || post.status === 'private' || post.private === true) return null;
     const id = String(post.id);
     const tags = String(post.tags || '').split(/\s+/).filter(Boolean);
+    // Keep the site's tagging request searchable, but don't use it as the work's name.
+    const title = tags.filter(tag => !/^tagme$/i.test(tag)).slice(0, 8).join(' ');
     const time = new Date(Number(post.created_at) * 1000);
     return {
-      id, title: tags.slice(0, 8).join(' ') || 'Konachan.com #' + id,
+      id, title: title || 'Konachan.com #' + id,
       url: origin + '/post/show/' + id, pages: 1,
       cover: imageUrl(post.preview_url) || imageUrl(post.sample_url) || imageUrl(post.jpeg_url) || imageUrl(post.file_url),
       coverAspect: post.preview_width > 0 && post.preview_height > 0 ? post.preview_width / post.preview_height : 1,
@@ -76,7 +78,7 @@
   }
 
   const source = {
-    key: 'konachan', name: 'Konachan.com', version: '0.0.6', minAppVersion: '0.10.5',
+    key: 'konachan', name: 'Konachan.com', version: '0.0.7', minAppVersion: '0.10.5',
     type: 'comic', category: 'illustration', language: 'en', color: '#A33445',
     homepage: origin + '/', description: '动漫壁纸图库，支持标签搜索、评分排序与原图',
     domains, network: {mode: 'auto', origin, vpnHint: true},

@@ -48,6 +48,39 @@ test('Konachan defaults both discovery and browsing to latest uploads and pagina
     req.params.limit === '20' && req.params.tags === 'order:id_desc'));
 });
 
+test('Konachan gives posts awaiting tags distinct titles without losing the searchable tag', async t => {
+  const rows = [
+    {...post(6101), tags: 'tagme'},
+    {...post(6102), tags: '  TAGME  tagme '},
+    {...post(6103), tags: 'night_sky tagme landscape'},
+  ];
+  const requests = respond(t, () => rows);
+  const expected = ['Konachan.com #6101', 'Konachan.com #6102', 'night_sky landscape'];
+  const latest = await call('feed', 'latest', {});
+  assert.deepEqual(latest.items.map(item => item.title), expected);
+  assert.deepEqual(latest.items[0].tags, [{name: 'tagme', keyword: 'tagme'}]);
+  for (const item of latest.items) {
+    const detail = await call('detail', item.id);
+    assert.equal(detail.title, item.title);
+    assert.deepEqual(detail.tags, item.tags);
+  }
+  assert.equal(requests.length, 1);
+  const search = await call('search', {keyword: 'tagme'});
+  assert.equal(requests.at(-1).params.tags, 'tagme');
+  assert.deepEqual(search.items.map(item => item.title), expected);
+  assert.deepEqual((await call('feed', 'daily', {})).items.map(item => item.title), expected);
+});
+
+test('Konachan skips only whole tagme tokens before taking eight title tags on direct detail reads', async t => {
+  const row = {...post(6104), tags: 'tagme night_sky landscape tagme_artist blue moon stars clouds water trees'};
+  respond(t, () => [row]);
+  assert.equal((await call('detail', '6104')).title, 'night_sky landscape tagme_artist blue moon stars clouds water');
+  for (const tags of ['tagme', '', undefined]) {
+    row.tags = tags;
+    assert.equal((await call('detail', '6104')).title, 'Konachan.com #6104');
+  }
+});
+
 test('Konachan lists the three current charts once each, in server order, with reusable details', async t => {
   assert.deepEqual(manifest.feeds.map(feed => feed.label), ['最新上传', '日榜', '周榜', '月榜']);
   const rows = Array.from({length: 40}, (_, i) => post(5000 + (i * 7) % 40));

@@ -206,7 +206,7 @@
     {
       "key": "konachan",
       "name": "Konachan.com",
-      "version": "0.0.6",
+      "version": "0.0.7",
       "type": "comic",
       "category": "illustration",
       "file": "konachan.js",
