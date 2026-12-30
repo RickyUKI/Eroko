@@ -3,7 +3,7 @@ Park.register({
   i18n: {
     "zh-Hant": {"成人美图画廊，支持评分排序、搜索与原图": "成人美圖畫廊，支援評分排序、搜尋與原圖"}, ja: {"成人美图画廊，支持评分排序、搜索与原图": "成人イラストギャラリー。評価順・検索・原寸画像に対応"}, ko: {"成人美图画廊，支持评分排序、搜索与原图": "성인 이미지 갤러리, 점수순 정렬·검색·원본 이미지 지원"}, en: {"成人美图画廊，支持评分排序、搜索与原图": "Adult image gallery with score sorting, search and originals"}, es: {"成人美图画廊，支持评分排序、搜索与原图": "Galería de imágenes para adultos con puntuación, búsqueda y originales"}, ru: {"成人美图画廊，支持评分排序、搜索与原图": "Галерея изображений для взрослых с рейтингом, поиском и оригиналами"}, ar: {"成人美图画廊，支持评分排序、搜索与原图": "معرض صور للبالغين مع الترتيب والبحث والصور الأصلية"},
   },
-  key: 'gelbooru', name: 'Gelbooru', version: '0.0.13', minAppVersion: '0.10.5', type: 'comic', category: 'illustration', language: 'en', color: '#657b83',
+  key: 'gelbooru', name: 'Gelbooru', version: '0.0.14', minAppVersion: '0.10.5', type: 'comic', category: 'illustration', language: 'en', color: '#657b83',
   homepage: 'https://gelbooru.com/', description: '成人美图画廊，支持评分排序、搜索与原图', domains: ['gelbooru.com'], network: {mode: 'native', vpnHint: true},
   imageHeaders: {Referer: 'https://gelbooru.com/'},
   idPattern: '^\\d{1,12}$', defaultFeed: 'popular', feeds: [{key: 'popular', label: '热门', commonFilters: {score: {range: true}}, options: [
@@ -43,7 +43,25 @@ Park.register({
     const u = 'https://gelbooru.com/index.php?page=post&s=list&tags=' + encodeURIComponent(words.join(' ')) + '&pid=' + pid, r = this.http.ensureOk(await this.http.get(u));
     return {doc: Park.html.parse(r.body), url: u, page};
   },
-  cards(doc) { const out = [], seen = new Set(); for (const a of doc.querySelectorAll('a[href*="page=post"][href*="s=view"][href*="id="]')) { const u = this.siteUrl(a.getAttribute('href')), id = u && u.searchParams.get('id'), img = a.querySelector('img'); if (!id || !img || seen.has(id)) continue; const src = img.getAttribute('src') || img.getAttribute('data-src') || '', cover = this.siteUrl(src); if (!cover) continue; seen.add(id); out.push({id, title: img.getAttribute('alt') || 'Gelbooru #' + id, cover: cover.href, coverAspect: Number(img.getAttribute('width')) && Number(img.getAttribute('height')) ? Number(img.getAttribute('width')) / Number(img.getAttribute('height')) : 1, url: 'https://gelbooru.com/index.php?page=post&s=view&id=' + id}); } return out; },
+  postTitle(raw, id) {
+    // The thumbnail alt text prefixes the same comma-separated tags shown on the detail page.
+    const labels = String(raw || '').replace(/^\s*Rule 34\s*\|\s*/i, '').split(',').map(tag => tag.trim());
+    return labels.filter(tag => tag && !/^tagme$/i.test(tag)).join(', ') || 'Gelbooru #' + id;
+  },
+  cards(doc) {
+    const out = [], seen = new Set();
+    for (const a of doc.querySelectorAll('a[href*="page=post"][href*="s=view"][href*="id="]')) {
+      const u = this.siteUrl(a.getAttribute('href')), id = u && u.searchParams.get('id'), img = a.querySelector('img');
+      if (!id || !img || seen.has(id)) continue;
+      const cover = this.siteUrl(img.getAttribute('src') || img.getAttribute('data-src') || '');
+      if (!cover) continue;
+      seen.add(id);
+      const width = Number(img.getAttribute('width')), height = Number(img.getAttribute('height'));
+      out.push({id, title: this.postTitle(img.getAttribute('alt'), id), cover: cover.href,
+        coverAspect: width && height ? width / height : 1, url: 'https://gelbooru.com/index.php?page=post&s=view&id=' + id});
+    }
+    return out;
+  },
   more(doc, page, count) {
     const pager = doc.querySelector('#paginator');
     if (!pager) return count >= this.PAGE_SIZE;
@@ -80,7 +98,25 @@ Park.register({
     if (joined && result.hasNext) result.cursor = 'joined:' + (result.page + 1);
     return result;
   },
-  async detail(value) { const id = this.validId(value), u = 'https://gelbooru.com/index.php?page=post&s=view&id=' + id, r = this.http.ensureOk(await this.http.get(u)); const doc = Park.html.parse(r.body), image = doc.querySelector('#image'); let original = ''; for (const a of doc.querySelectorAll('a[href]')) if (/original image/i.test(Park.html.text(a))) { original = a.getAttribute('href'); break; } const pageTitle = Park.html.text(doc.querySelector('title')) || ''; const title = (pageTitle.split(' - Image View')[0].trim() || Park.html.text(image) || 'Gelbooru #' + id); const cover = this.siteUrl(original) || this.siteUrl(image?.getAttribute('src')) || this.siteUrl(image?.getAttribute('data-src')); if (!cover) throw Park.error('NOT_FOUND', '图片不存在'); const rating = Park.html.text(doc.querySelector('#tag-sidebar, .tag-list')) || ''; return {id, title, cover: cover.href, url: u, pages: 1, description: rating, tags: [], chapters: [{id: '_', title: '原图', count: 1}]}; },
+  async detail(value) {
+    const id = this.validId(value), url = 'https://gelbooru.com/index.php?page=post&s=view&id=' + id;
+    const r = this.http.ensureOk(await this.http.get(url));
+    const doc = Park.html.parse(r.body), image = doc.querySelector('#image');
+    let original = '';
+    for (const a of doc.querySelectorAll('a[href]')) {
+      if (/original image/i.test(Park.html.text(a))) {
+        original = a.getAttribute('href');
+        break;
+      }
+    }
+    const pageTitle = Park.html.text(doc.querySelector('title')) || '';
+    const title = this.postTitle(pageTitle.split(/(?:^|\s)- Image View\b/i)[0].trim() || image?.getAttribute('alt'), id);
+    const cover = this.siteUrl(original) || this.siteUrl(image?.getAttribute('src')) || this.siteUrl(image?.getAttribute('data-src'));
+    if (!cover) throw Park.error('NOT_FOUND', '图片不存在');
+    const rating = Park.html.text(doc.querySelector('#tag-sidebar, .tag-list')) || '';
+    return {id, title, cover: cover.href, url, pages: 1, description: rating, tags: [],
+      chapters: [{id: '_', title: '原图', count: 1}]};
+  },
   async comments(value, req = {}) {
     const id = this.validId(value), url = 'https://gelbooru.com/index.php?page=post&s=view&id=' + id;
     if (req.parentId || Number(req.page) > 1) return {items: [], hasNext: false};

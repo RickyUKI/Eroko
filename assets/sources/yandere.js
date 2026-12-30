@@ -15,7 +15,7 @@ Park.register({
     ru: {"成人插画图库，支持评分排序、搜索与原图": "Галерея иллюстраций для взрослых с рейтингом, поиском и оригиналами", "最新上传": "Новые загрузки", "官网排序": "Порядок сайта", "最高评分": "По рейтингу"},
     ar: {"成人插画图库，支持评分排序、搜索与原图": "معرض رسوم للبالغين مع الترتيب والبحث والصور الأصلية", "最新上传": "أحدث الرفع", "官网排序": "ترتيب الموقع", "最高评分": "الأعلى تقييمًا"},
   },
-  key: 'yandere', name: 'yande.re', version: '0.0.14', minAppVersion: '0.10.5', type: 'comic', category: 'illustration', language: 'en', color: '#6b7ea8',
+  key: 'yandere', name: 'yande.re', version: '0.0.15', minAppVersion: '0.10.5', type: 'comic', category: 'illustration', language: 'en', color: '#6b7ea8',
   homepage: 'https://yande.re/', description: '成人插画图库，支持评分排序、搜索与原图', domains: ['yande.re'], network: {mode: 'native', vpnHint: true},
   imageHeaders: {Referer: 'https://yande.re/'},
   idPattern: '^\\d{1,12}$', defaultFeed: 'popular', feeds: [{key: 'popular', label: '最新上传', commonFilters: {score: {range: true}}, options: [
@@ -42,9 +42,11 @@ Park.register({
     const id = this.validId(p?.id), cover = String(p?.preview_url || p?.sample_url || '');
     if (!cover || !(p.file_url || p.jpeg_url)) return null;
     const tags = String(p.tags || '').split(/\s+/).filter(Boolean);
+    // Exclude the tagging request from display only, keeping the original search keywords.
+    const title = tags.filter(tag => !/^tagme$/i.test(tag)).slice(0, 8).join(' ');
     const time = new Date(Number(p.created_at) * 1000);
     return {
-      id, title: tags.slice(0, 8).join(' ') || 'yande.re #' + id, cover,
+      id, title: title || 'yande.re #' + id, cover,
       coverAspect: Number(p.preview_width) && Number(p.preview_height) ? Number(p.preview_width) / Number(p.preview_height) : 1,
       url: 'https://yande.re/post/show/' + id, pages: 1,
       uploaded: p.created_at && Number.isFinite(time.getTime()) ? time.toISOString() : undefined,

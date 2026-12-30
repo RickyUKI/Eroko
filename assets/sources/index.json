@@ -196,7 +196,7 @@
     {
       "key": "yandere",
       "name": "yande.re",
-      "version": "0.0.14",
+      "version": "0.0.15",
       "type": "comic",
       "category": "illustration",
       "file": "yandere.js",
@@ -216,7 +216,7 @@
     {
       "key": "gelbooru",
       "name": "Gelbooru",
-      "version": "0.0.13",
+      "version": "0.0.14",
       "type": "comic",
       "category": "illustration",
       "file": "gelbooru.js",
