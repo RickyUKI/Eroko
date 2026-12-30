@@ -344,7 +344,7 @@
     {
       "key": "cosplaytele",
       "name": "CosplayTele",
-      "version": "0.0.8",
+      "version": "0.0.9",
       "description": "Cosplay 写真图集，支持热门、角色搜索与整套阅读",
       "i18n": {
         "zh-Hant": {
@@ -373,15 +373,15 @@
       "rankingOnly": false,
       "reverseSearchOnly": false,
       "metadataOnly": false,
-      "url": "https://raw.githubusercontent.com/RickyUKI/Eroko/ad304bde0f5fb71fa938895136a3441ce4a36d8a/assets/sources/cosplaytele.js",
-      "sha256": "d051aa294a84587cdbe868a26d843f40d8dee77c70cfbaf3b0bbc67c0429a2ec",
+      "url": "https://raw.githubusercontent.com/RickyUKI/Eroko/34b1381823b92ff658e4a3a561654054253ec412/assets/sources/cosplaytele.js",
+      "sha256": "c270819701a78001f434252cd4018767a7daf4ae0387f1b35b16466c32b60484",
       "apiVersion": 2,
       "minAppVersion": "0.9.2"
     },
     {
       "key": "nudecosplay",
       "name": "NudeCosplay",
-      "version": "0.0.9",
+      "version": "0.0.10",
       "description": "Cosplay 写真图集，支持总热门、月热门与周热门",
       "i18n": {
         "zh-Hant": {
@@ -410,8 +410,8 @@
       "rankingOnly": false,
       "reverseSearchOnly": false,
       "metadataOnly": false,
-      "url": "https://raw.githubusercontent.com/RickyUKI/Eroko/ad304bde0f5fb71fa938895136a3441ce4a36d8a/assets/sources/nudecosplay.js",
-      "sha256": "29af217965770dfc35fcc3b0fe0ab99195d41026d3a8d69aff2fb34deb2b03f3",
+      "url": "https://raw.githubusercontent.com/RickyUKI/Eroko/34b1381823b92ff658e4a3a561654054253ec412/assets/sources/nudecosplay.js",
+      "sha256": "f5da862c9aef66127014989914fe30d5a25ae4c64d98734f7f2b72dc4f371fd7",
       "apiVersion": 2,
       "minAppVersion": "0.9.2"
     },
@@ -627,14 +627,14 @@
     {
       "key": "hanime",
       "name": "Hanime.tv",
-      "version": "0.0.12",
+      "version": "0.0.13",
       "description": "里番目录、排行与搜索；支持应用内多清晰度播放",
       "category": "anime",
       "rankingOnly": false,
       "reverseSearchOnly": false,
       "metadataOnly": false,
-      "url": "https://raw.githubusercontent.com/RickyUKI/Eroko/8c876d020c6f17c2b28ba80aceec193c863ba2dd/assets/sources/hanime.js",
-      "sha256": "46c867d0ef37fd4d201e065a665d32c875aba0e7191c0650353e3ab0b5b5e8e7",
+      "url": "https://raw.githubusercontent.com/RickyUKI/Eroko/34b1381823b92ff658e4a3a561654054253ec412/assets/sources/hanime.js",
+      "sha256": "9d4b7715b164ce7b2532bc9d02f58e5e7cd4d468736ec6b9b81e24de49ef54c6",
       "apiVersion": 2,
       "minAppVersion": "0.13.6"
     },
@@ -1783,14 +1783,14 @@
     {
       "key": "gamcore",
       "name": "Gamcore",
-      "version": "0.0.5",
+      "version": "0.0.6",
       "description": "在线 HTML 与 Flash 游戏，支持分类和搜索",
       "category": "onlineGame",
       "rankingOnly": false,
       "reverseSearchOnly": false,
       "metadataOnly": false,
-      "url": "https://raw.githubusercontent.com/RickyUKI/Eroko/ad304bde0f5fb71fa938895136a3441ce4a36d8a/assets/sources/gamcore.js",
-      "sha256": "45e169e6ecfc320e13a1e748eee70f5ef9664d74f4f03636cad051dc131ddac8",
+      "url": "https://raw.githubusercontent.com/RickyUKI/Eroko/34b1381823b92ff658e4a3a561654054253ec412/assets/sources/gamcore.js",
+      "sha256": "c4b61d287578d3ba2910d700b7b27ea4ee16dc18c9ba11e1a5226cd5f57dc2ac",
       "apiVersion": 2,
       "minAppVersion": "0.13.0"
     },
@@ -1834,14 +1834,14 @@
     {
       "key": "galgamex",
       "name": "GalgameX",
-      "version": "0.0.19",
+      "version": "0.0.20",
       "description": "游戏目录、版本资源与直链和网盘渠道",
       "category": "game",
       "rankingOnly": false,
       "reverseSearchOnly": false,
       "metadataOnly": false,
-      "url": "https://raw.githubusercontent.com/RickyUKI/Eroko/ad304bde0f5fb71fa938895136a3441ce4a36d8a/assets/sources/galgamex.js",
-      "sha256": "bc3e4e78f4eb2bb4bbcf561b6501a5c5a0221840ffe8b1fa0a7d1588d046ff10",
+      "url": "https://raw.githubusercontent.com/RickyUKI/Eroko/34b1381823b92ff658e4a3a561654054253ec412/assets/sources/galgamex.js",
+      "sha256": "4ddf02c04963c167c0e69d7488dc765def4662e2eb6147eaa04c10f7b16db1f9",
       "apiVersion": 2,
       "minAppVersion": "0.13.6"
     },
