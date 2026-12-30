@@ -117,14 +117,14 @@
     {
       "key": "metadata-javdb",
       "name": "JavDB",
-      "version": "0.0.6",
+      "version": "0.0.7",
       "description": "作品资料与磁链",
       "category": "jav",
       "rankingOnly": false,
       "reverseSearchOnly": false,
       "metadataOnly": true,
-      "url": "https://raw.githubusercontent.com/RickyUKI/Eroko/ad304bde0f5fb71fa938895136a3441ce4a36d8a/assets/sources/metadata-javdb.js",
-      "sha256": "0ce846be9dbdd8c3f607118f473d1f352d93757326816d187048b12d196ec26c",
+      "url": "https://raw.githubusercontent.com/RickyUKI/Eroko/3ea1cd392773a6b6de415269ca0ea461f08160a3/assets/sources/metadata-javdb.js",
+      "sha256": "710dae83c5395d6613fe8284193ef38dc5350c7ed01944f0d1457d5e41b43fcc",
       "apiVersion": 2,
       "minAppVersion": "0.11.0"
     }
