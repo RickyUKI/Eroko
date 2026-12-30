@@ -446,14 +446,14 @@
     {
       "key": "konachan",
       "name": "Konachan.com",
-      "version": "0.0.5",
+      "version": "0.0.6",
       "description": "动漫壁纸图库，支持标签搜索、评分排序与原图",
       "category": "illustration",
       "rankingOnly": false,
       "reverseSearchOnly": false,
       "metadataOnly": false,
-      "url": "https://raw.githubusercontent.com/RickyUKI/Eroko/b7adec2434cb116b427406ce05bc0f772ea7f557/assets/sources/konachan.js",
-      "sha256": "31a819a4ec9d5920fa9634d9bbf856ee623e6f7cd1efa70d8afdb05b0a3fee9e",
+      "url": "https://raw.githubusercontent.com/RickyUKI/Eroko/3ea1cd392773a6b6de415269ca0ea461f08160a3/assets/sources/konachan.js",
+      "sha256": "06df5ad7c20a25bec6c532e1391f3fc137ea47a3355ce83ad793d576e6ef7813",
       "apiVersion": 2,
       "minAppVersion": "0.10.5"
     },
@@ -781,7 +781,7 @@
     {
       "key": "porn91",
       "name": "91视频",
-      "version": "0.0.19",
+      "version": "0.0.30",
       "description": "成人视频社区，支持推荐、搜索和原画播放",
       "i18n": {
         "zh-Hant": {
@@ -810,8 +810,8 @@
       "rankingOnly": false,
       "reverseSearchOnly": false,
       "metadataOnly": false,
-      "url": "https://raw.githubusercontent.com/RickyUKI/Eroko/ad304bde0f5fb71fa938895136a3441ce4a36d8a/assets/sources/porn91.js",
-      "sha256": "6d0b7a48f20f40559af14c88faeab220a438bd720512bf71aa0d6978069397ba",
+      "url": "https://raw.githubusercontent.com/RickyUKI/Eroko/3ea1cd392773a6b6de415269ca0ea461f08160a3/assets/sources/porn91.js",
+      "sha256": "b7eda7bcb6e5860402eebe9ae84df7a7fb5d41335a92f3e7858ab6bceb9f2e10",
       "apiVersion": 2,
       "minAppVersion": "0.13.6"
     },
@@ -953,7 +953,7 @@
     {
       "key": "soop_shortvideo",
       "name": "SOOP 短视频",
-      "version": "0.0.9",
+      "version": "0.0.10",
       "description": "韩国性感舞蹈与比基尼短视频，按原站标签筛选",
       "i18n": {
         "zh-Hant": {
@@ -982,8 +982,8 @@
       "rankingOnly": false,
       "reverseSearchOnly": false,
       "metadataOnly": false,
-      "url": "https://raw.githubusercontent.com/RickyUKI/Eroko/ad304bde0f5fb71fa938895136a3441ce4a36d8a/assets/sources/soop_shortvideo.js",
-      "sha256": "1fb1829c7e8d5e2f6ddb211dcc07539f532a1bd46c4a4ce7a19f518af200ac1d",
+      "url": "https://raw.githubusercontent.com/RickyUKI/Eroko/3ea1cd392773a6b6de415269ca0ea461f08160a3/assets/sources/soop_shortvideo.js",
+      "sha256": "5888ea0a78a9ad24613eb3b29b6fbacf3db51ae098aba3d8eef97382ff45673a",
       "apiVersion": 2,
       "minAppVersion": "0.13.6"
     },
@@ -1004,7 +1004,7 @@
     {
       "key": "swag_shortvideo",
       "name": "SWAG 短视频",
-      "version": "0.0.8",
+      "version": "0.0.9",
       "description": "台湾与日本成人短视频，支持原生播放",
       "i18n": {
         "zh-Hant": {
@@ -1033,8 +1033,8 @@
       "rankingOnly": false,
       "reverseSearchOnly": false,
       "metadataOnly": false,
-      "url": "https://raw.githubusercontent.com/RickyUKI/Eroko/ad304bde0f5fb71fa938895136a3441ce4a36d8a/assets/sources/swag_shortvideo.js",
-      "sha256": "8470e12a40b4e1cd622eab0b7e7c1ea3e130a0c32a3798ab62ea4fd3ef3323b2",
+      "url": "https://raw.githubusercontent.com/RickyUKI/Eroko/3ea1cd392773a6b6de415269ca0ea461f08160a3/assets/sources/swag_shortvideo.js",
+      "sha256": "8d4c4d7f005d78f6806e787767e419591fc89f03fffe604e26cbbeb5d8ddf9df",
       "apiVersion": 2,
       "minAppVersion": "0.13.6"
     },
@@ -1291,7 +1291,7 @@
     {
       "key": "soop_recording",
       "name": "SOOP 录播",
-      "version": "0.0.9",
+      "version": "0.0.10",
       "description": "韩国性感舞蹈与比基尼录播，按原站标签筛选",
       "i18n": {
         "zh-Hant": {
@@ -1320,8 +1320,8 @@
       "rankingOnly": false,
       "reverseSearchOnly": false,
       "metadataOnly": false,
-      "url": "https://raw.githubusercontent.com/RickyUKI/Eroko/ad304bde0f5fb71fa938895136a3441ce4a36d8a/assets/sources/soop_recording.js",
-      "sha256": "20e2e624016f330d18ffcfb93d940f1352b2241cd178014dcd8e9dafaa5b051e",
+      "url": "https://raw.githubusercontent.com/RickyUKI/Eroko/3ea1cd392773a6b6de415269ca0ea461f08160a3/assets/sources/soop_recording.js",
+      "sha256": "14ed8bde5ceb1482b911587a00ec4576029c01128c87d0bde8f28c628846312d",
       "apiVersion": 2,
       "minAppVersion": "0.13.6"
     },
@@ -1453,14 +1453,14 @@
     {
       "key": "soop",
       "name": "SOOP",
-      "version": "0.0.7",
+      "version": "0.0.8",
       "description": "韩国性感舞蹈与比基尼直播，按原站标签筛选",
       "category": "live",
       "rankingOnly": false,
       "reverseSearchOnly": false,
       "metadataOnly": false,
-      "url": "https://raw.githubusercontent.com/RickyUKI/Eroko/8c876d020c6f17c2b28ba80aceec193c863ba2dd/assets/sources/soop.js",
-      "sha256": "c028f32c7ec969b1934a82de9047c24ac00c8e352a654d71f93a866b4a5d7395",
+      "url": "https://raw.githubusercontent.com/RickyUKI/Eroko/3ea1cd392773a6b6de415269ca0ea461f08160a3/assets/sources/soop.js",
+      "sha256": "bbd3b5a1e8b4c44cd985d1084962979d0f1e9b20c0115d8817d0e003a52c1899",
       "apiVersion": 2,
       "minAppVersion": "0.9.2"
     },
@@ -1495,14 +1495,14 @@
     {
       "key": "pixiv",
       "name": "Pixiv",
-      "version": "0.0.16",
-      "description": "插画与漫画社区，支持个性化推荐、排行、搜索和多页原图阅读",
+      "version": "0.0.17",
+      "description": "插画、漫画与小说社区，支持个性化推荐、最新作品、排行和搜索",
       "category": "other",
       "rankingOnly": false,
       "reverseSearchOnly": false,
       "metadataOnly": false,
-      "url": "https://raw.githubusercontent.com/RickyUKI/Eroko/ad304bde0f5fb71fa938895136a3441ce4a36d8a/assets/sources/pixiv.js",
-      "sha256": "4ca0017c7ceeb55a540361195aee6797c8548a3154db2a6a56b8b74c3d47ad22",
+      "url": "https://raw.githubusercontent.com/RickyUKI/Eroko/3ea1cd392773a6b6de415269ca0ea461f08160a3/assets/sources/pixiv.js",
+      "sha256": "b7832bd0b6e0754de218a93f745fd60047ff9e15a4ca086554b0caa5e0d15d76",
       "apiVersion": 2,
       "minAppVersion": "0.9.2"
     },
@@ -1523,14 +1523,14 @@
     {
       "key": "x",
       "name": "X",
-      "version": "0.0.32",
+      "version": "0.0.33",
       "description": "登录后浏览推荐、关注博主与查看已关注列表",
       "category": "other",
       "rankingOnly": false,
       "reverseSearchOnly": false,
       "metadataOnly": false,
-      "url": "https://raw.githubusercontent.com/RickyUKI/Eroko/b7adec2434cb116b427406ce05bc0f772ea7f557/assets/sources/x.js",
-      "sha256": "15d40c0e72b39743c03cdc2b481466285640aa85c8df6fe49e7f8bf6e0da0951",
+      "url": "https://raw.githubusercontent.com/RickyUKI/Eroko/3ea1cd392773a6b6de415269ca0ea461f08160a3/assets/sources/x.js",
+      "sha256": "77eee98eca23dee9f81860f74c8e8e3e2194b6cc868d3b5e70f556b0d71b76a4",
       "apiVersion": 2,
       "minAppVersion": "0.13.6"
     },
@@ -1565,16 +1565,16 @@
     {
       "key": "telegram",
       "name": "电报",
-      "version": "0.0.13",
-      "description": "频道订阅，公开预览与已有授权会话访问",
+      "version": "0.0.16",
+      "description": "频道订阅与公开预览，支持在 Telegram 网页中查看频道",
       "category": "other",
       "rankingOnly": false,
       "reverseSearchOnly": false,
       "metadataOnly": false,
-      "url": "https://raw.githubusercontent.com/RickyUKI/Eroko/8c876d020c6f17c2b28ba80aceec193c863ba2dd/assets/sources/telegram.js",
-      "sha256": "08c484b6623d3f328864b58450d1dc5efb3acb3b113e522e7e93a8159b4ee75f",
+      "url": "https://raw.githubusercontent.com/RickyUKI/Eroko/3ea1cd392773a6b6de415269ca0ea461f08160a3/assets/sources/telegram.js",
+      "sha256": "ffb041351be6625a31119d4019fd7f9c4dac40f9dcaed4948d4acec0ad09dd71",
       "apiVersion": 2,
-      "minAppVersion": "0.9.2"
+      "minAppVersion": "0.17.3"
     },
     {
       "key": "cool18",
