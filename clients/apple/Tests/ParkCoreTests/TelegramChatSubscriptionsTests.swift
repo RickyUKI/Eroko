@@ -21,16 +21,42 @@ final class TelegramChatSubscriptionsTests: XCTestCase {
     XCTAssertFalse(try store.observe(chat("-42", "12"), expected: target, opened: false))
     XCTAssertTrue(try store.observe(chat("-42", "100"), expected: target, opened: false))
     let restored = TelegramChatSubscriptions(directory: root)
+    XCTAssertEqual(restored.updates.map(\.id), ["-42"])
     XCTAssertEqual(restored.targets.first?.latest, 100)
     XCTAssertEqual(restored.targets.first?.updated, true)
     XCTAssertTrue(try restored.observe(chat("-42", "100"), expected: target, opened: false))
     XCTAssertEqual(restored.targets.first?.updated, true)
     XCTAssertFalse(try restored.observe(chat("-42", "99"), expected: target, opened: true))
+    XCTAssertEqual(restored.updates.count, 1)
     XCTAssertTrue(try restored.observe(chat("-42", "100"), expected: target, opened: true))
+    XCTAssertTrue(restored.updates.isEmpty)
     XCTAssertEqual(restored.targets.first?.updated, false)
     try restored.remove(target)
     XCTAssertFalse(try restored.observe(chat("-42", "101"), expected: target, opened: false))
     XCTAssertTrue(TelegramChatSubscriptions(directory: root).targets.isEmpty)
+  }
+
+  func testPublicPreviewDoesNotDiagnoseWebLoginOrSwallowOtherFailures() {
+    func target(_ code: String, source: String = "telegram", enabled: Bool = true,
+                name: String = "example_news") -> SubscriptionUpdates.Target {
+      .init(id: "test", label: "Example", error: code, source: source, target: name,
+            dimension: "posts", notify: false, enabled: enabled)
+    }
+    XCTAssertTrue(target("LOGIN_REQUIRED").telegramPreviewUnavailable)
+    XCTAssertEqual(target("LOGIN_REQUIRED").checkStatus, "此频道没有公开预览，点按读取消息")
+    XCTAssertEqual(target("LOGIN_REQUIRED", name: "channel:12345").checkStatus, "公开预览不可用，请从已加入的频道中查找。")
+    XCTAssertFalse(target("LOGIN_REQUIRED", source: "other").telegramPreviewUnavailable)
+    XCTAssertFalse(target("LOGIN_REQUIRED", enabled: false).telegramPreviewUnavailable)
+    XCTAssertEqual(target("LOGIN_REQUIRED", enabled: false).checkStatus, "检查已暂停")
+    XCTAssertEqual(target("NETWORK").checkStatus, "网络连接失败")
+    let restricted = target("LOGIN_REQUIRED")
+    XCTAssertTrue(SubscriptionUpdates(targets: [target(""), restricted], events: []).onlyTelegramPreviewFailures)
+    XCTAssertFalse(SubscriptionUpdates(targets: [], events: []).onlyTelegramPreviewFailures)
+    XCTAssertFalse(SubscriptionUpdates(targets: [restricted, target("HTTP")], events: []).onlyTelegramPreviewFailures)
+    for code in ["HTTP", "NOT_FOUND", "PARSE", "UNKNOWN"] {
+      XCTAssertFalse(target(code).telegramPreviewUnavailable)
+      XCTAssertFalse(target(code).checkStatus.contains(code))
+    }
   }
 
   @MainActor func testPrivateChannelWithoutMarkerEstablishesBaselineAndClears() async throws {

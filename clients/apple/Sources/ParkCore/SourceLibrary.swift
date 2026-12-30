@@ -1700,3 +1700,18 @@ extension SourceLibrary {
     return ErokoDirectory(file: cache.appendingPathComponent("eroko-directory-v1.plist"), identity: Data(hash.finalize()))
   }
 }
+
+extension ProgressSession {
+  // Apply the same local filters as the public post list without sending the
+  // private message or its attachments through a plugin or the listing cache.
+  public func visibleTelegramMessages(_ messages: [TelegramWeb.TimelineMessage],
+                                      chat: TelegramWeb.JoinedChat) async throws -> [TelegramWeb.TimelineMessage] {
+    let file = directory.appendingPathComponent("park/settings.json")
+    return try await run { _, _ in
+      let filter = try listingFilter.read(file)
+      return messages.filter {
+        filter.workMatch(source: "telegram", id: $0.id, title: $0.text, tags: [], authors: [chat.title]) == nil
+      }
+    }
+  }
+}

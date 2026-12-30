@@ -28,7 +28,11 @@ In site settings, you can set the User-Agent and headers for HTTPS requests the 
 
 When you sign in to PicACG (哔咔漫画) manually, the app keeps a session token and discards your password. Sign in again when the token expires. Only the optional managed account stores encrypted credentials for automatic sign-in.
 
-Open a discussion group or private channel you have joined in Eroko’s Telegram web window. Tap Add subscription and confirm the name. Local subscriptions use this web session. A manual check opens each chat and may mark messages as read. The list tracks message IDs without saving message text. Clearing the web login removes local subscriptions. Background checks remain available for public channels.
+On the Telegram page in Eroko, tap **Open Telegram** and open a discussion group or private channel you’ve joined. Once the name and messages appear, tap **Add subscription**, check the name and tap **Save**.
+
+In **Subscription updates**, tap the local subscription and confirm with **Load messages**. Eroko uses your Telegram session on this device and may mark messages as read. **Recent messages** shows text, images and supported videos directly on the page without opening the chat in a web window. Eroko skips protected content and doesn’t load the full chat history. Leaving the page clears these temporary messages from Eroko.
+
+By default, background checks cover only public posts. Clearing your Telegram sign-in removes local subscriptions.
 
 After signing in to 91porn, return to the homepage and tap Done. If a later check fails, the last confirmed username may still appear as a reminder. If no playable source is available, open the original page in the app to check the site’s response.
 

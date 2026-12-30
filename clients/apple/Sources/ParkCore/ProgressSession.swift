@@ -508,10 +508,22 @@ public actor ProgressSession {
         try await run { store, _ in try store.markChaptersRead(source: source, work: work, chapters: chapters, read: read) }
     }
 
+    private static func cacheDirectory() throws -> String {
+        if let cache = SourceLibrary.persistentCache { return cache.path }
+        return try FileManager.default.url(for: .cachesDirectory, in: .userDomainMask,
+                                           appropriateFor: nil, create: true).path
+    }
+
+    public func cacheBytes(home: Bool) async throws -> UInt64 {
+        try await run { store, _ in
+            try store.storageCacheBytes(cacheDirectory: Self.cacheDirectory(), home: home)
+        }
+    }
+
     public func clearCache(home: Bool) async throws {
-        let cache = try FileManager.default.url(for: .cachesDirectory, in: .userDomainMask,
-                                               appropriateFor: nil, create: true)
-        try await run { store, _ in try store.clearStorageCache(cacheDirectory: (SourceLibrary.persistentCache ?? cache).path, home: home) }
+        try await run { store, _ in
+            try store.clearStorageCache(cacheDirectory: Self.cacheDirectory(), home: home)
+        }
     }
 
     public func deleteReadDownloads() async throws -> UInt64 {

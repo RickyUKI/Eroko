@@ -53,7 +53,7 @@ fn remember(digest: Vec<u8>, asset: &ImageAsset) {
 static GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 const MAX_IMAGE: u64 = 20 * 1024 * 1024;
 
-/// 只处理应用缓存内归属明确的三个目录，不跟随链接或触及下载、分区和持久数据。
+/// 只处理应用缓存内归属明确的三个目录和站点目录快照，不跟随链接。
 pub fn cache_bytes(cache: &Path, home: bool, clear: bool) -> std::io::Result<u64> {
     use std::io::{Error, ErrorKind};
     use std::sync::atomic::Ordering;
@@ -67,28 +67,37 @@ pub fn cache_bytes(cache: &Path, home: bool, clear: bool) -> std::io::Result<u64
         }
     }
     let root = cache.join("park_cache");
-    match fs::symlink_metadata(&root) {
-        Ok(meta) if meta.is_dir() => (),
-        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(0),
-        Ok(_) => return Err(Error::new(ErrorKind::InvalidData, "cache_root")),
-        Err(e) => return Err(e),
+    for parent in [cache, root.as_path()] {
+        match fs::symlink_metadata(parent) {
+            Ok(meta) if meta.is_dir() => (),
+            Err(e) if e.kind() == ErrorKind::NotFound => break,
+            Ok(_) => return Err(Error::new(ErrorKind::InvalidData, "cache_root")),
+            Err(e) => return Err(e),
+        }
     }
-    let names: &[&str] = if home {
-        &["home_metadata"]
+    // The Apple catalog can exist before the first cover is cached. Only
+    // accept it as a single regular file, never descend into a namesake folder.
+    let mut pending = if home {
+        vec![
+            (root.join("home_metadata"), true),
+            (cache.join("eroko-directory-v1.plist"), false),
+        ]
     } else {
-        &["img", "subscription_media"]
+        vec![
+            (root.join("img"), true),
+            (root.join("subscription_media"), true),
+        ]
     };
-    let mut pending: Vec<_> = names.iter().map(|name| root.join(name)).collect();
     let mut bytes = 0u64;
-    while let Some(path) = pending.pop() {
+    while let Some((path, recursive)) = pending.pop() {
         let meta = match fs::symlink_metadata(&path) {
             Ok(meta) => meta,
             Err(e) if e.kind() == ErrorKind::NotFound => continue,
             Err(e) => return Err(e),
         };
-        if meta.is_dir() {
+        if recursive && meta.is_dir() {
             for entry in fs::read_dir(&path)? {
-                pending.push(entry?.path());
+                pending.push((entry?.path(), true));
             }
         } else if meta.is_file() {
             bytes = bytes.saturating_add(meta.len());
@@ -364,6 +373,43 @@ pub fn checksum(path: &Path) -> Result<Vec<u8>, Error> {
     let mut digest = Sha256::new();
     std::io::copy(&mut f, &mut digest).map_err(|_| Error::Storage)?;
     Ok(digest.finalize().to_vec())
+}
+
+#[test]
+fn catalog_is_a_single_file_even_without_park_cache() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let catalog = root.join("eroko-directory-v1.plist");
+    fs::write(&catalog, b"catalog").unwrap();
+    assert_eq!(cache_bytes(root, true, false).unwrap(), 7);
+    assert_eq!(cache_bytes(root, true, true).unwrap(), 7);
+    assert!(!catalog.exists());
+    fs::create_dir(&catalog).unwrap();
+    let other = catalog.join("not-a-cache");
+    fs::write(&other, b"keep").unwrap();
+    assert_eq!(cache_bytes(root, true, true).unwrap(), 0);
+    assert!(other.is_file());
+}
+
+#[cfg(unix)]
+#[test]
+fn cache_usage_and_clear_never_follow_links() {
+    use std::os::unix::fs::symlink;
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let media = root.join("park_cache/home_metadata");
+    fs::create_dir_all(&media).unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let keep = outside.path().join("keep");
+    fs::write(&keep, b"keep").unwrap();
+    let catalog = root.join("eroko-directory-v1.plist");
+    symlink(&keep, &catalog).unwrap();
+    symlink(outside.path(), media.join("other")).unwrap();
+    assert_eq!(cache_bytes(root, true, false).unwrap(), 0);
+    assert_eq!(cache_bytes(root, true, true).unwrap(), 0);
+    assert!(catalog.is_symlink());
+    assert!(media.join("other").is_symlink());
+    assert!(keep.is_file());
 }
 
 #[test]

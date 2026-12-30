@@ -5,6 +5,9 @@ import SwiftUI
 /// therefore asks for the same page. Repeated opaque cursors cannot loop forever.
 struct DiscoveryWindow {
     private(set) var works: [SiteWork] = []
+    // Compare first pages even after the user has scrolled through later pages.
+    private var firstPageCount = 0
+    var firstPage: ArraySlice<SiteWork> { works.prefix(firstPageCount) }
     private(set) var hasNext = false
     private(set) var nextPage = 1
     private(set) var cursor: String?
@@ -17,11 +20,14 @@ struct DiscoveryWindow {
     mutating func useSnapshot(_ items: [SiteWork]) {
         self = DiscoveryWindow()
         for item in items where identities.insert(item.id).inserted { works.append(item) }
+        firstPageCount = works.count
     }
 
     mutating func remove(_ id: String) {
         // Keep the identity reserved to avoid resurrecting a blocked work on a later page.
-        works.removeAll { $0.id == id }
+        guard let index = works.firstIndex(where: { $0.id == id }) else { return }
+        if index < firstPageCount { firstPageCount -= 1 }
+        works.remove(at: index)
     }
 
     mutating func resume() {
@@ -55,6 +61,7 @@ struct DiscoveryWindow {
             identities.removeAll()
             retainingSnapshot = false
         }
+        if nextPage == 1 { firstPageCount = works.count }
         paused = hasNext && consecutiveEmpty >= emptyLimit
         nextPage += 1
     }
@@ -167,6 +174,43 @@ private enum DiscoveryRow: Identifiable {
     }
 }
 
+/// A user refresh waits for the catalog and only the shelves on screen at
+/// the time of the gesture. Scrolling can remove work but never adds to it.
+struct DiscoveryRefresh {
+    enum Result { case changed, unchanged, failed, cancelled }
+    let revision: Int
+    private var pending: Set<String>
+    private var catalogOK: Bool?
+    private var changed = false
+    private var succeeded = false
+    private var failed = false
+
+    init(revision: Int, visible: Set<String>) {
+        self.revision = revision
+        pending = visible
+    }
+
+    mutating func catalog(_ success: Bool) { catalogOK = success }
+
+    mutating func settle(_ site: String, revision: Int, result: Result) {
+        guard revision == self.revision, pending.remove(site) != nil else { return }
+        switch result {
+        case .changed: changed = true; succeeded = true
+        case .unchanged: succeeded = true
+        case .failed: failed = true
+        case .cancelled: break
+        }
+    }
+
+    var message: String? {
+        guard let catalogOK, pending.isEmpty else { return nil }
+        if !catalogOK { return "刷新失败，请重试" }
+        if failed { return succeeded ? "部分站点未能刷新" : "刷新失败，请重试" }
+        if !succeeded { return "站点列表已刷新" }
+        return changed ? "发现页已刷新" : "已刷新，暂无变化"
+    }
+}
+
 /// Directory reads are owned by SwiftUI tasks. A delayed refresh must never undo
 /// a more recent sort, visibility change, or user selection.
 @MainActor @Observable private final class DiscoveryDirectory {
@@ -176,6 +220,10 @@ private enum DiscoveryRow: Identifiable {
     private(set) var hidden = Set<String>()
     private(set) var reload = 0
     private(set) var previews = 0
+    private(set) var refreshing = false
+    @ObservationIgnored private var visible = Set<String>()
+    @ObservationIgnored private var progress: DiscoveryRefresh?
+    @ObservationIgnored private var completion: AsyncStream<String>.Continuation?
     private var loadError: String?
     private var saveError: String?
     var problem: String? { saveError ?? loadError }
@@ -186,10 +234,49 @@ private enum DiscoveryRow: Identifiable {
     @ObservationIgnored private var saving = false
 
     func refresh(previews refreshPreviews: Bool = true) {
+        cancelRefresh()
         generation &+= 1
         saveError = nil
         if refreshPreviews { previews &+= 1 }
         reload &+= 1
+    }
+
+    func userRefresh() async -> String? {
+        guard !refreshing, !Task.isCancelled else { return nil }
+        refresh()
+        let (stream, continuation) = AsyncStream<String>.makeStream()
+        progress = DiscoveryRefresh(revision: previews, visible: visible)
+        completion = continuation
+        refreshing = true
+        let revision = previews
+        defer { if progress?.revision == revision { cancelRefresh() } }
+        for await message in stream { return message }
+        return nil
+    }
+
+    func cancelRefresh() {
+        completion?.finish()
+        completion = nil
+        progress = nil
+        refreshing = false
+    }
+
+    func show(_ site: String) { visible.insert(site) }
+
+    func hide(_ site: String) {
+        visible.remove(site)
+        settle(site, revision: previews, result: .cancelled)
+    }
+
+    func settle(_ site: String, revision: Int, result: DiscoveryRefresh.Result) {
+        progress?.settle(site, revision: revision, result: result)
+        finishIfReady()
+    }
+
+    private func finishIfReady() {
+        guard let message = progress?.message else { return }
+        completion?.yield(message)
+        cancelRefresh()
     }
 
     func reorder(_ displayOrder: SiteDisplayOrder) {
@@ -198,11 +285,16 @@ private enum DiscoveryRow: Identifiable {
     }
 
     func load(_ session: ProgressSession, library: SourceLibrary, incognito: Bool,
-              displayOrder: SiteDisplayOrder, pull: Bool = false) async {
+              displayOrder: SiteDisplayOrder) async {
         guard !Task.isCancelled else { return }
-        if pull { previews &+= 1 }
         generation &+= 1
         let request = generation, visibility = visibilityVersion
+        defer {
+            if request == generation, !Task.isCancelled {
+                progress?.catalog(loadError == nil)
+                finishIfReady()
+            }
+        }
         let capturedRevision = selection.revision
         do {
             let settings = try await session.privacySettings()
@@ -340,10 +432,10 @@ private enum DiscoveryRow: Identifiable {
                         }
                     }
                 }.parkTargets().padding(.bottom, 26)
-            }.parkPosition($position).parkScroll().refreshable {
-                await directory.load(session, library: library, incognito: incognito, displayOrder: displayOrder, pull: true)
-            }
+            }.parkPosition($position).parkScroll().refreshable { await refreshDiscovery() }
         }
+        .onDisappear { directory.cancelRefresh() }
+        .onChange(of: discoveryOrder) { directory.cancelRefresh() }
         .onChange(of: revision) { directory.refresh() }
         .onChange(of: displayOrder.revision) { directory.reorder(displayOrder) }
         .onReceive(NotificationCenter.default.publisher(for: .parkSiteOrderChanged)) { _ in
@@ -371,14 +463,27 @@ private enum DiscoveryRow: Identifiable {
         }
     }
 
+    private func refreshDiscovery() async {
+        guard let message = await directory.userRefresh(), !Task.isCancelled else { return }
+        ParkToastCenter.shared.show(tr(message))
+    }
+
     @ViewBuilder private var filters: some View {
         let dimension = scopeMenu(title: "内容范围", key: \.dimension,
             labels: [("all", "全部"), ("twoD", "二次元"), ("threeD", "三次元")])
         let media = scopeMenu(title: "媒体类型", key: \.media,
             labels: [("all", "全部"), ("image", "图片"), ("video", "视频"), ("voice", "音频"), ("other", "其他")])
         let translate = TranslationControls(page: translation, tr: tr, compact: true).parkRoundButton()
-        let refresh = Button { directory.refresh() } label: { ParkControlIcon(symbol: "arrow.clockwise") }
-            .parkRoundButton().accessibilityLabel(Text(tr("刷新")))
+        let refresh = Group {
+            if directory.refreshing {
+                ProgressView().tint(Color.primary).frame(width: 44, height: 44)
+                    .accessibilityLabel(Text(tr("正在刷新…")))
+            } else {
+                Button { Task { await refreshDiscovery() } } label: {
+                    ParkControlIcon(symbol: "arrow.clockwise")
+                }.accessibilityLabel(Text(tr("刷新")))
+            }
+        }.parkRoundButton().accessibilityIdentifier("discovery-refresh")
         ParkGlassGroup {
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 8) {
@@ -525,7 +630,7 @@ private enum DiscoveryRow: Identifiable {
             if hasPreview {
                 HomeFeedPreview(session: session, library: library, site: site, locale: locale,
                                 incognito: incognito, discoveryOrder: discoveryOrder, tr: tr, translation: translation,
-                                revision: directory.previews, visibility: visibility, viewport: width,
+                                directory: directory, visibility: visibility, viewport: width,
                                 open: { open(site, nil) }, preview: { preview(site, $0) }) { start in
                     shelfHeader(site, hasPreview: true, start: start)
                 }
@@ -702,7 +807,7 @@ struct HomeFeedStart {
     let discoveryOrder: DiscoveryOrder
     let tr: (String) -> String
     let translation: TranslationPage
-    let revision: Int
+    let directory: DiscoveryDirectory
     let visibility: Int
     let viewport: CGFloat
     let open: () -> Void
@@ -741,7 +846,7 @@ struct HomeFeedStart {
 
     private var key: Request {
         Request(source: HomeFeedStart.source(site, locale: locale, order: discoveryOrder),
-                revision: revision, visibility: visibility, request: request, incognito: incognito)
+                revision: directory.previews, visibility: visibility, request: request, incognito: incognito)
     }
 
     private var active: Bool { phase == .active && !obscured && selected == nil && !login }
@@ -817,6 +922,8 @@ struct HomeFeedStart {
                 }.padding(.horizontal, ParkGap.page)
             }
         }
+        .onAppear { directory.show(site.key) }
+        .onDisappear { directory.hide(site.key) }
         .onChange(of: visibility) {
             // Reset stale results without destroying an open detail presentation.
             window = DiscoveryWindow()
@@ -831,7 +938,11 @@ struct HomeFeedStart {
             delivered = nil
         }
         .task(id: active ? key : nil) { [key] in
-            guard active, key != delivered else { return }
+            guard active else {
+                directory.settle(site.key, revision: key.revision, result: .cancelled)
+                return
+            }
+            guard key != delivered else { return }
             await fetch(key)
         }
         .siteConfirmation(prompt, tr: tr)
@@ -903,6 +1014,8 @@ struct HomeFeedStart {
                      delivered?.source == current.source && delivered?.incognito == current.incognito
         let first = source != current.source || delivered?.incognito != current.incognito
         let token = UUID()
+        let cacheGeneration = HomePreviewCache.generation
+        var result = DiscoveryRefresh.Result.cancelled
         activeRead = token
         problem = nil
         if first {
@@ -917,6 +1030,7 @@ struct HomeFeedStart {
             if activeRead == token {
                 activeRead = nil
                 if !Task.isCancelled, key == current { more = false }
+                if !append { directory.settle(site.key, revision: current.revision, result: result) }
             }
         }
         do {
@@ -940,7 +1054,7 @@ struct HomeFeedStart {
                     HomePreviewCache.clear(site: site.key)
                 }
             }
-            if !append && !manual {
+            if !append && !manual && !directory.refreshing {
                 // Show cached tiles immediately. Delay only the network side of the refresh.
                 try await Task.sleep(for: .milliseconds(155))
                 guard key == current else { return }
@@ -969,10 +1083,18 @@ struct HomeFeedStart {
             }
             try Task.checkCancellation()
             guard key == current else { return }
+            let previous = append ? nil : window.firstPage
             window.accept(page.items, page: page, replacing: !append, emptyLimit: 3)
-            if !append { loadedAt = .now }
+            if let previous {
+                result = previous.elementsEqual(window.firstPage) {
+                    $0.id == $1.id && $0.title == $1.title && $0.cover == $1.cover &&
+                    $0.badge == $1.badge && $0.badgeColor == $1.badgeColor &&
+                    $0.coverBlurred == $1.coverBlurred && $0.duration == $1.duration
+                } ? .unchanged : .changed
+                loadedAt = .now
+            }
             delivered = current
-            if !incognito, site.detail, let identity = cachedIdentity {
+            if !incognito, site.detail, cacheGeneration == HomePreviewCache.generation, let identity = cachedIdentity {
                 if window.works.isEmpty { HomePreviewCache.clear(site: site.key) }
                 else if !append || window.works.count - page.items.count < 40 {
                     await HomePreviewCache.save(works: window.works, site: site.key, identity: identity)
@@ -980,6 +1102,7 @@ struct HomeFeedStart {
             }
         } catch {
             guard !Task.isCancelled, key == current else { return }
+            result = .failed
             if case SiteReadError.confirmation(let read) = error, read.canReadAgain() {
                 challenge = (current, read)
                 // Keep the pending read when this row reappears. A tap or
@@ -1028,13 +1151,25 @@ extension HomePreviewCacheRecord: Decodable where Item: Decodable {}
 enum HomePreviewCache {
     // An older encoder cannot reintroduce a cleared or replaced shelf.
     @MainActor private static var writes: [String: UUID] = [:]
+    @MainActor private(set) static var generation = 0
     private static let prefix = "eroko.home-preview."
 
     private static func key(_ site: String) -> String {
         prefix + site.addingPercentEncoding(withAllowedCharacters: .alphanumerics)!
     }
 
+    // The shelves are stored as encoded Data outside the file cache. Count
+    // only that payload, not the preferences file shared with other settings.
+    static func storedBytes(in defaults: UserDefaults = .standard) -> UInt64 {
+        defaults.dictionaryRepresentation().reduce(into: UInt64(0)) { total, pair in
+            if pair.key.hasPrefix(prefix), let snapshot = pair.value as? Data {
+                total += UInt64(snapshot.count)
+            }
+        }
+    }
+
     @MainActor static func clearAll() {
+        generation &+= 1
         writes.removeAll()
         for key in UserDefaults.standard.dictionaryRepresentation().keys where key.hasPrefix(prefix) {
             UserDefaults.standard.removeObject(forKey: key)

@@ -28,7 +28,7 @@ if (command === 'metadata') {
     const inputs = [
       'clients/apple/', 'native/', 'Cargo.toml', 'Cargo.lock', 'assets/', 'LICENSE',
       'docs/licenses/', 'pubspec.yaml', 'tools/platform_build.mjs', 'tools/build_apple_core.py',
-      'tools/package_apple.sh', 'tools/apple-polyfills/', 'tools/park-bindgen/', '.github/workflows/',
+      'tools/package_apple.sh', 'tools/release_caches.py', 'tools/apple-polyfills/', 'tools/park-bindgen/', '.github/workflows/',
     ];
     build = paths.some(path => !path.startsWith('assets/sources/') &&
       inputs.some(input => input.endsWith('/') ? path.startsWith(input) : path === input));

@@ -2,12 +2,13 @@
 
 **Eroko 基于 [twobirdsfly/Hentai-Park](https://github.com/twobirdsfly/Hentai-Park) 重构。** 原项目版权归 HentaiPark 贡献者及相应权利人所有。Eroko 为独立维护的衍生项目。原有版权、许可与免责声明均予以保留。
 
-- 修改者为 [RickyUKI](https://github.com/RickyUKI) 和 Eroko 贡献者，修改日期为 2026 年 12 月 16 日至 30 日。
+- 修改者为 [RickyUKI](https://github.com/RickyUKI) 和 Eroko 贡献者，修改日期为 2026 年 12 月 16 日至 31 日。
 - 基于标识为 0.17.2（构建 93）的本地源码快照。该快照含有本地修改，与上游同名标签存在差异。保留[上游项目与历史说明](README.upstream.md)、[核心文件摘要](tools/eroko-upstream.json)和[第三方许可声明](docs/licenses/README.md)。
 - 本项目整体根据 [GNU Affero General Public License 第 3 版](LICENSE)（SPDX 标识 `AGPL-3.0-only`）发布。可依照该许可证使用、研究、修改及再分发。在适用法律允许的范围内，本软件不提供任何担保。具体权利、义务和责任限制以许可证原文为准。
 
 ## 本次修改
 
+- 2026 年 12 月 31 日发布 Eroko 0.12.1（构建 121），新增 Telegram 近期消息浏览，改进发现页刷新反馈和缓存管理，更新四个站点插件。具体范围见[版本说明](docs/EROKO.md#0121--构建-121)。
 - 2026 年 12 月 30 日发布 Eroko 0.12.0（构建 120），新增站点账号管理与 Telegram 网页订阅，扩展 Pixiv 分类，改进视频播放、图片加载和本地缓存，更新 10 个插件。具体范围见[版本说明](docs/EROKO.md#0120--构建-120)。
 - 2026 年 12 月 30 日发布 Eroko 0.11.3（构建 119），修复直播弹幕遮挡与重复清晰度选项，改进录播的原生播放和清晰度选择，更新两个站点插件。具体范围见[版本说明](docs/EROKO.md#0113--构建-119)。
 - 2026 年 12 月 29 日发布 Eroko 0.11.2（构建 118），在发现页新增「优先热门」，保留原有排序偏好，并统一预览与「查看全部」的排序规则。具体范围见[版本说明](docs/EROKO.md#0112--构建-118)。

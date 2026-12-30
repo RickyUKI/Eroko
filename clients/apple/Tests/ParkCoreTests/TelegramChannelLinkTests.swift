@@ -190,6 +190,40 @@ final class TelegramChannelLinkTests: XCTestCase {
         XCTAssertNil(wrongStore)
     }
 
+    @MainActor func testPublicChannelPreviewIsNotAJoinedChatEvenWithControlsBelowTheViewport() async throws {
+        let view = try await document()
+        _ = try await view.callAsyncJavaScript("""
+            document.querySelector('.info span').textContent = '42 subscribers';
+            document.querySelector('.bubbles').innerHTML = '<div class="bubble" data-peer-id="-42" data-mid="97">Preview</div>';
+            document.querySelector('.chat').insertAdjacentHTML('beforeend', '<div id="controls"></div>');
+            """, arguments: [:], in: nil, contentWorld: .page)
+        for markup in [
+            #"<div class="chat-input-control"><button class="chat-input-control-button btn-color-primary">Join</button></div>"#,
+            #"<div class="popup-join-chat-invite">Join channel</div>"#
+        ] {
+            for below in [false, true] {
+                let offscreen = try await view.callAsyncJavaScript("""
+                    const controls = document.getElementById('controls');
+                    controls.innerHTML = (below ? '<br>'.repeat(250) : '') + markup;
+                    return controls.lastElementChild.getBoundingClientRect().top >= innerHeight;
+                    """, arguments: ["below": below, "markup": markup], in: nil, contentWorld: .page)
+                XCTAssertEqual(offscreen as? Bool, below)
+                let target = try await TelegramWeb.chatTarget(in: view, profileID: nil, localOnly: true)
+                XCTAssertEqual(target, .unavailable, markup)
+            }
+        }
+        _ = try await view.callAsyncJavaScript("""
+            document.getElementById('controls').innerHTML = `
+              <div class="chat-input-control">
+                <button class="chat-input-control-button">Mute</button>
+                <button hidden class="chat-input-control-button btn-color-primary">Join</button>
+              </div>
+              <div class="popup-join-chat-invite" aria-hidden="true">Join channel</div>`;
+            """, arguments: [:], in: nil, contentWorld: .page)
+        let joined = try await TelegramWeb.chatTarget(in: view, profileID: nil, localOnly: true)
+        XCTAssertEqual(joined, .chat(.init(id: "-42", title: "News", isGroup: false, latestID: "97")))
+    }
+
     @MainActor func testOnlyTheSelectedVisibleChannelCanSupplyThePublicRoute() async throws {
         let view = try await document()
         let result = try await TelegramWeb.channelUsername(for: channel, in: view, profileID: nil)

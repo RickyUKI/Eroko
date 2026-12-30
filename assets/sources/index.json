@@ -726,7 +726,7 @@
     {
       "key": "telegram",
       "name": "电报",
-      "version": "0.0.16",
+      "version": "0.0.17",
       "type": "video",
       "category": "other",
       "file": "telegram.js",

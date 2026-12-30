@@ -23,7 +23,7 @@ import WebKit
   let session: ProgressSession
   let tr: (String) -> String
   let close: () -> Void
-  var localTarget: TelegramChatSubscriptions.Target? = nil
+  private var subscribingLocally: Bool { mode == .browse && channel != nil }
 
   @Environment(\.privacyObscured) private var obscured
   @Environment(\.locale) private var locale
@@ -53,86 +53,7 @@ import WebKit
   }
 
   var body: some View {
-    ErokoSheet(title: listing ? tr("已加入的频道") : "web.telegram.org", closeTitle: tr("关闭"), close: close) {
-      Button {
-        if mode == .joined && !failed && (page == .unavailable || page == .login) {
-          reread += 1
-        } else { attempt += 1 }
-      } label: {
-        if mode == .joined && page == .opened {
-          Label(tr("已加入的频道"), systemImage: "list.bullet")
-        } else {
-          Label(tr("刷新"), systemImage: "arrow.clockwise")
-        }
-      }.labelStyle(.iconOnly).disabled(selection != nil || readingChat)
-    } content: {
-      VStack(spacing: 0) {
-        if !failed && mode == .joined && (page == .login || page == .unavailable) {
-          Text(tr(page == .login ? "请先在 Telegram 网页中登录，再点刷新。" :
-                    "请在 Telegram 网页打开搜索，留空并选择「频道」，然后点「重新读取频道」。"))
-            .font(.footnote).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, ParkGap.page).padding(.vertical, 8)
-        }
-        if !failed && (mode == .phone || mode == .qr) {
-          Label {
-            Text(tr(manual ? "如果没有自动切换，请在网页中选择登录方式。" :
-                    (mode == .phone ? "仅在 Telegram 官方网页输入验证码和两步验证密码。验证码可能发到已登录的 Telegram 设备。" :
-                      "用另一台已登录 Telegram 的设备，前往「设置 → 设备 → 连接桌面设备」扫码确认。")))
-          } icon: {
-            Image(systemName: mode == .qr ? "qrcode" : "lock.shield")
-          }
-          .font(.footnote).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
-          .padding(.horizontal, ParkGap.page).padding(.vertical, 8)
-        }
-        if failed {
-          ParkEmptyState(icon: "wifi.exclamationmark",
-                         title: tr("暂时无法打开 Telegram，请检查网络或代理后重试。"),
-                         actionTitle: tr("重试"), action: { attempt += 1 })
-        } else if let browser {
-          TelegramPage(view: browser, url: localTarget.flatMap { TelegramWeb.chatURL(id: $0.id) } ?? TelegramWeb.page(channel: channel), mode: mode,
-                       suspended: obscured, loading: $loading, failed: $failed, manual: $manual)
-            .id(ObjectIdentifier(browser)).accessibilityIdentifier("telegram-official-web")
-            .allowsHitTesting(!listing && !readingChat).accessibilityHidden(listing)
-            .overlay {
-              if listing {
-                // Keep Web K in the view hierarchy while its tabs finish rendering.
-                ZStack {
-                  if case let .list(rows) = page {
-                    channelList(rows)
-                  } else {
-                    ProgressView(tr("正在读取已加入的频道…"))
-                  }
-                }.frame(maxWidth: .infinity, maxHeight: .infinity).nextCanvas()
-              } else if loading { ProgressView().allowsHitTesting(false) }
-            }
-            .task(id: mode == .joined && !loading && !obscured && scene == .active && draft == nil ? reread : nil) {
-              guard mode == .joined, !loading, !obscured, scene == .active, draft == nil else { return }
-              await readChannels(browser)
-            }
-            .task(id: !obscured && scene == .active ? selection?.id : nil) {
-              guard let selection, !obscured, scene == .active else { return }
-              await selectChannel(selection, in: browser)
-            }
-            .task(id: readingChat && !obscured && scene == .active) {
-              guard readingChat, !obscured, scene == .active else { return }
-              let result = (try? await TelegramWeb.currentChat(in: browser)) ?? .unavailable
-              guard !Task.isCancelled, browser === self.browser, readingChat else { return }
-              readingChat = false
-              prepareDraft(result)
-            }
-            .task(id: localTarget != nil && !loading && !obscured && scene == .active) {
-              guard let localTarget, !loading, !obscured, scene == .active else { return }
-              _ = await observeTelegramChat(localTarget, in: browser, opened: true)
-            }
-          if (mode == .browse && localTarget == nil) || (mode == .joined && (page == .unavailable || page == .opened)) {
-            channelActions
-          }
-        } else {
-          ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
-        }
-      }
-      .privacySensitive().opacity(obscured ? 0 : 1).accessibilityHidden(obscured)
-    }
+    panel
     .sheet(item: $draft) { item in
       SubscriptionEditor(session: session, original: nil, locale: locale.identifier, tr: tr,
                          telegramOnly: true, telegramUsername: item.username) {
@@ -156,11 +77,17 @@ import WebKit
       }
     } message: { chat in
       Text(verbatim: chat.title + " · " + tr(chat.isGroup ? "讨论群" : "频道") + "\n\n" +
-           tr("仅保存名称、聊天编号和最新消息编号。内容留在 Telegram 内，清除网页登录时移除本机订阅。"))
+           (subscribingLocally ? tr("将当前聊天添加到本机订阅，之后可在 Eroko 中手动读取近期消息。") + "\n" : "") +
+           tr("本机仅保存名称、聊天编号和最新消息编号。清除 Telegram 登录后将移除本机订阅。"))
     }
     .alert(item: $notice) { value in
       if value != .missing {
         return Alert(title: Text(tr(value == .duplicate ? "该订阅目标已存在" : "订阅保存失败，请重试")),
+                     dismissButton: .default(Text(tr("完成"))))
+      }
+      if subscribingLocally {
+        return Alert(title: Text(tr("未能识别当前群组或频道")),
+                     message: Text(tr("请确认已加入此群组或频道，并在 Telegram 网页中登录。")),
                      dismissButton: .default(Text(tr("完成"))))
       }
       return Alert(title: Text(tr("未能识别当前群组或频道")),
@@ -206,6 +133,95 @@ import WebKit
       browser = nil
       close()
     }
+  }
+
+  private var panel: some View {
+    ErokoSheet(title: listing ? tr("已加入的频道") : "web.telegram.org", closeTitle: tr("关闭"), close: close) {
+      Button {
+        if mode == .joined && !failed && (page == .unavailable || page == .login) {
+          reread += 1
+        } else { attempt += 1 }
+      } label: {
+        if mode == .joined && page == .opened {
+          Label(tr("已加入的频道"), systemImage: "list.bullet")
+        } else {
+          Label(tr("刷新"), systemImage: "arrow.clockwise")
+        }
+      }.labelStyle(.iconOnly).disabled(selection != nil || readingChat)
+    } content: { panelContent }
+  }
+
+  private var panelContent: some View {
+    VStack(spacing: 0) {
+      if !failed && mode == .joined && (page == .login || page == .unavailable) {
+        Text(tr(page == .login ? "请先在 Telegram 网页中登录，再点刷新。" :
+                  "请在 Telegram 网页打开搜索，留空并选择「频道」，然后点「重新读取频道」。"))
+          .font(.footnote).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
+          .padding(.horizontal, ParkGap.page).padding(.vertical, 8)
+      }
+      if !failed && (mode == .phone || mode == .qr) {
+        Label {
+          Text(tr(manual ? "如果没有自动切换，请在网页中选择登录方式。" :
+                  (mode == .phone ? "仅在 Telegram 官方网页输入验证码和两步验证密码。验证码可能发到已登录的 Telegram 设备。" :
+                    "用另一台已登录 Telegram 的设备，前往「设置 → 设备 → 连接桌面设备」扫码确认。")))
+        } icon: {
+          Image(systemName: mode == .qr ? "qrcode" : "lock.shield")
+        }
+        .font(.footnote).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, ParkGap.page).padding(.vertical, 8)
+      }
+      if failed {
+        ParkEmptyState(icon: "wifi.exclamationmark",
+                       title: tr("暂时无法打开 Telegram，请检查网络或代理后重试。"),
+                       actionTitle: tr("重试"), action: { attempt += 1 })
+      } else if let browser {
+        TelegramPage(view: browser, url: TelegramWeb.page(channel: channel), mode: mode,
+                     suspended: obscured, loading: $loading, failed: $failed, manual: $manual)
+          .id(ObjectIdentifier(browser)).accessibilityIdentifier("telegram-official-web")
+          .allowsHitTesting(!listing && !readingChat).accessibilityHidden(listing)
+          .overlay {
+            if listing {
+              // Keep Web K in the view hierarchy while its tabs finish rendering.
+              ZStack {
+                if case let .list(rows) = page {
+                  channelList(rows)
+                } else {
+                  ProgressView(tr("正在读取已加入的频道…"))
+                }
+              }.frame(maxWidth: .infinity, maxHeight: .infinity).nextCanvas()
+            } else if loading { ProgressView().allowsHitTesting(false) }
+          }
+          .task(id: mode == .joined && !loading && !obscured && scene == .active && draft == nil ? reread : nil) {
+            guard mode == .joined, !loading, !obscured, scene == .active, draft == nil else { return }
+            await readChannels(browser)
+          }
+          .task(id: !obscured && scene == .active ? selection?.id : nil) {
+            guard let selection, !obscured, scene == .active else { return }
+            await selectChannel(selection, in: browser)
+          }
+          .task(id: readingChat && !obscured && scene == .active) {
+            guard readingChat, !obscured, scene == .active else { return }
+            let result: TelegramWeb.ChatTarget
+            if subscribingLocally {
+              // This public handle is already subscribed. Only offer to track a
+              // verified, joined peer, and confirm the visible title before saving.
+              let chat = try? await TelegramWeb.currentJoinedChat(in: browser)
+              result = chat.map(TelegramWeb.ChatTarget.chat) ?? .unavailable
+            } else {
+              result = (try? await TelegramWeb.currentChat(in: browser)) ?? .unavailable
+            }
+            guard !Task.isCancelled, browser === self.browser, readingChat else { return }
+            readingChat = false
+            prepareDraft(result)
+          }
+        if mode == .browse || (mode == .joined && (page == .unavailable || page == .opened)) {
+          channelActions
+        }
+      } else {
+        ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+      }
+    }
+    .privacySensitive().opacity(obscured ? 0 : 1).accessibilityHidden(obscured)
   }
 
   private func prepareDraft(_ result: TelegramWeb.ChatTarget) {
@@ -262,7 +278,7 @@ import WebKit
       Button { readingChat = true } label: {
         Group {
           if readingChat { ProgressView() }
-          else { Label(tr("添加订阅"), systemImage: "plus") }
+          else { Label(tr(subscribingLocally ? "订阅当前聊天" : "添加订阅"), systemImage: "plus") }
         }.frame(maxWidth: .infinity)
       }.parkPrimary()
     }.disabled(loading || readingChat || selection != nil).controlSize(.large).padding(.horizontal, ParkGap.page).padding(.vertical, 8)
@@ -318,175 +334,55 @@ import WebKit
   }
 }
 
-// Wait for the expected header and its own rendered message markers. The URL
-// alone is not proof Web K has switched conversations yet.
-@MainActor private func observeTelegramChat(
-  _ target: TelegramChatSubscriptions.Target, in view: WKWebView, opened: Bool
-) async -> Bool {
-  let end = ContinuousClock.now.advanced(by: .seconds(12))
-  // Web K can paint cached bubbles before refreshing the conversation.
-  let refresh = ContinuousClock.now.advanced(by: .seconds(2))
-  while !Task.isCancelled && ContinuousClock.now < end {
-    if let chat = try? await TelegramWeb.currentJoinedChat(in: view),
-       !Task.isCancelled, chat.id == target.id, chat.isGroup == target.isGroup, let marker = chat.latestID,
-       opened || ContinuousClock.now >= refresh || (target.latest != nil && (UInt64(marker) ?? 0) > (target.latest ?? 0)),
-       (try? TelegramChatSubscriptions.shared.observe(chat, expected: target, opened: opened)) == true {
-      return true
-    }
-    do { try await Task.sleep(for: .milliseconds(400)) } catch { return false }
-  }
-  return false
-}
-
-@MainActor struct TelegramLocalSubscriptions: View {
+@MainActor struct TelegramLocalSubscriptionRow: View {
   typealias Target = TelegramChatSubscriptions.Target
-  let session: ProgressSession
+  let target: Target
   let tr: (String) -> String
-  private let store = TelegramChatSubscriptions.shared
-  @State private var opened: Target?
-  @State private var removing: Target?
-  @State private var confirm = false
-  @State private var checking = false
-  @State private var issues = Set<String>()
+  let open: () -> Void
+  let issue: Bool
+  let reading: Bool
+  @State private var removing = false
   @State private var failed = false
 
   var body: some View {
-    if !store.targets.isEmpty {
-      Section {
-        Button { confirm = true } label: {
-          Label(tr("检查本机订阅"), systemImage: "arrow.clockwise")
+    HStack(spacing: 12) {
+      Button(action: open) {
+        HStack(spacing: 12) {
+          ParkSiteAvatar(key: "telegram", name: "Telegram", brandColor: nil, size: 32)
+          VStack(alignment: .leading, spacing: 5) {
+            Text(verbatim: target.title).lineLimit(2).fontWeight(target.updated ? .semibold : .regular)
+            HStack(spacing: 5) {
+              Image(systemName: target.isGroup ? "person.2.fill" : "megaphone.fill")
+                .accessibilityLabel(tr(target.isGroup ? "讨论群" : "频道"))
+              if target.updated { Text(tr("有新消息")) }
+              if issue { Text(tr("暂时无法检查")) }
+              else if !target.updated { Text(tr("查看近期消息")) }
+            }.font(.footnote).foregroundStyle(target.updated ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
+          }.multilineTextAlignment(.leading)
+          Spacer(minLength: 0)
+          Image(systemName: "chevron.forward").font(.footnote.bold()).foregroundStyle(.secondary)
+        }.frame(minHeight: 52).contentShape(Rectangle())
+      }.buttonStyle(.plain).disabled(reading)
+      Menu {
+        Button(role: .destructive) { removing = true } label: {
+          Label(tr("移除订阅"), systemImage: "trash")
         }
-        ForEach(store.targets) { target in
-          HStack {
-            Button { opened = target } label: {
-              HStack(spacing: 12) {
-                Image(systemName: target.isGroup ? "person.2.fill" : "megaphone.fill")
-                  .foregroundStyle(.tint).frame(width: 28).accessibilityLabel(tr(target.isGroup ? "讨论群" : "频道"))
-                VStack(alignment: .leading, spacing: 4) {
-                  Text(verbatim: target.title).lineLimit(2)
-                  if target.updated {
-                    Label(tr("有新消息"), systemImage: "circle.fill").foregroundStyle(.tint).font(.footnote)
-                  } else {
-                    Text(tr(issues.contains(target.id) ? "暂时无法检查" : (target.latest == nil ? "打开聊天后更新" : "已检查")))
-                      .font(.footnote).foregroundStyle(.secondary)
-                  }
-                }
-                Spacer(minLength: 0)
-              }.frame(minHeight: 52).contentShape(Rectangle())
-            }.buttonStyle(.plain)
-            Menu {
-              Button(role: .destructive) { removing = target } label: {
-                Label(tr("移除订阅"), systemImage: "trash")
-              }
-            } label: { ParkControlIcon(symbol: "ellipsis") }
-              .parkRoundButton().accessibilityLabel(tr("管理") + " · " + target.title)
-          }.parkListRow(.large)
-        }
-      } header: {
-        Text("Telegram · " + tr("本机订阅")).textCase(nil)
-      } footer: {
-        Text(tr("仅保存名称、聊天编号和最新消息编号。内容留在 Telegram 内，清除网页登录时移除本机订阅。"))
-      }
-      .privacySensitive()
-      .sheet(item: $opened) { target in
-        TelegramWebPanel(mode: .browse, channel: nil, session: session, tr: tr,
-                         close: { opened = nil }, localTarget: target)
-      }
-      .sheet(isPresented: $checking) {
-        TelegramChatCheck(session: session, tr: tr, issues: $issues)
-      }
-      .alert(tr("检查本机订阅"), isPresented: $confirm) {
-        Button(tr("取消"), role: .cancel) {}
-        Button(tr("开始检查")) { checking = true }
-      } message: {
-        Text(tr("将通过已登录的 Telegram 依次打开这些聊天，可能会将消息标为已读。只比较消息编号，不保存聊天内容。"))
-      }
-      .alert(tr("移除订阅"), isPresented: Binding(get: { removing != nil },
-             set: { if !$0 { removing = nil } }), presenting: removing) { target in
+      } label: { ParkControlIcon(symbol: "ellipsis") }
+        .parkRoundButton().accessibilityLabel(tr("管理") + " · " + target.title)
+    }.parkListRow(.large).privacySensitive()
+      .alert(tr("移除订阅"), isPresented: $removing) {
         Button(tr("取消"), role: .cancel) {}
         Button(tr("移除"), role: .destructive) {
-          do { try store.remove(target); issues.remove(target.id) } catch { failed = true }
+          do {
+            try TelegramChatSubscriptions.shared.remove(target)
+          } catch { failed = true }
         }
-      } message: { target in Text(verbatim: target.title) }
+      } message: { Text(verbatim: target.title) }
       .alert(tr("订阅保存失败，请重试"), isPresented: $failed) { Button(tr("完成")) {} }
-    }
   }
 }
 
-/// A visible, opt-in check. Never drive Web K from background notifications or
-/// a scheduled refresh. Cancel on lock, logout or loss of the foreground.
-@MainActor private struct TelegramChatCheck: View {
-  let session: ProgressSession
-  let tr: (String) -> String
-  @Binding var issues: Set<String>
-  @Environment(\.dismiss) private var dismiss
-  @Environment(\.privacyObscured) private var obscured
-  @Environment(\.scenePhase) private var phase
-  @State private var browser: WKWebView?
-  @State private var targets = TelegramChatSubscriptions.shared.targets
-  @State private var index = 0
-  @State private var loading = true
-  @State private var failed = false
-
-  private var active: Bool { !obscured && phase == .active }
-  private var done: Bool { index >= targets.count }
-  var body: some View {
-    ErokoSheet(title: tr(done ? "已完成检查" : "检查本机订阅"),
-               closeTitle: tr(done ? "完成" : "取消"), close: { dismiss() }) {
-      EmptyView()
-    } content: {
-      VStack(spacing: 10) {
-        if done || failed {
-          let count = failed ? targets.count - index + issues.count : issues.count
-          if count > 0 {
-            Label(tr("暂时无法检查") + " · \(count)", systemImage: "exclamationmark.triangle")
-            Text(tr("请确认已加入此群组或频道，并在 Telegram 网页中登录。"))
-              .font(.footnote).foregroundStyle(.secondary)
-          } else {
-            Image(systemName: "checkmark.circle.fill").font(.largeTitle).foregroundStyle(.green)
-          }
-          Text(tr("有新消息") + " · \(TelegramChatSubscriptions.shared.targets.filter(\.updated).count)")
-          Button(tr("完成")) { dismiss() }.parkPrimary()
-        } else if let browser, let first = targets.first, let url = TelegramWeb.chatURL(id: first.id) {
-          Text(verbatim: "\(index + 1) / \(targets.count)  " + targets[index].title)
-            .lineLimit(1).font(.subheadline)
-          TelegramPage(view: browser, url: url, mode: .browse, suspended: !active,
-                       loading: $loading, failed: $failed, manual: .constant(false))
-            .allowsHitTesting(false)
-            .task(id: active && !loading) {
-              guard active, !loading else { return }
-              for (offset, target) in targets.enumerated() {
-                guard active, !Task.isCancelled, !failed,
-                      let address = TelegramWeb.chatURL(id: target.id) else { return }
-                index = offset
-                if offset > 0 { browser.load(URLRequest(url: address, timeoutInterval: 20)) }
-                let success = await observeTelegramChat(target, in: browser, opened: false)
-                guard active, !Task.isCancelled, !failed else { return }
-                if !success { issues.insert(target.id) }
-              }
-              index = targets.count
-            }
-        } else { ProgressView() }
-      }.padding(.horizontal, done || failed ? ParkGap.page : 0)
-        .privacySensitive().opacity(active ? 1 : 0).accessibilityHidden(!active)
-    }
-    .task {
-      issues.removeAll()
-      do {
-        let config = WKWebViewConfiguration()
-        config.websiteDataStore = try TelegramWeb.store(proxy: await session.privacySettings().proxy)
-        config.preferences.javaScriptCanOpenWindowsAutomatically = false
-        config.mediaTypesRequiringUserActionForPlayback = .all
-        try Task.checkCancellation()
-        browser = WKWebView(frame: .zero, configuration: config)
-      } catch { if !Task.isCancelled { failed = true } }
-    }
-    .onChange(of: active) { _, visible in if !visible { dismiss() } }
-    .onReceive(NotificationCenter.default.publisher(for: TelegramWeb.willClear)) { _ in dismiss() }
-  }
-}
-
-@MainActor private struct TelegramPage: PlatformWebView {
+@MainActor struct TelegramPage: PlatformWebView {
   let view: WKWebView
   let url: URL
   let mode: TelegramWebPanel.Mode

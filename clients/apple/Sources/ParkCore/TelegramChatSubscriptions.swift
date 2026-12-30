@@ -36,6 +36,9 @@ import Observation
   public static let shared = TelegramChatSubscriptions(
     directory: URL.applicationSupportDirectory.appendingPathComponent("TelegramWebSubscriptions", isDirectory: true))
   public private(set) var targets: [Target] = []
+  /// Local changes are shown alongside the first page of the inbox. Their IDs
+  /// and titles never become portable events or notification payloads.
+  public var updates: [Target] { targets.filter(\.updated) }
   private let directory: URL
   private var file: URL { directory.appendingPathComponent("peers.json") }
 

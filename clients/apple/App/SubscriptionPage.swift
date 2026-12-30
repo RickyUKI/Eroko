@@ -44,6 +44,7 @@ import Observation
           updates = try await session.subscriptionUpdates(after: requested.last)
         }
         guard !Task.isCancelled, token == revision else { return }
+        if status == "部分订阅检查失败，请查看订阅状态", updates.onlyTelegramPreviewFailures { status = nil }
         data = updates
         pageStarts = requested
       } catch {
@@ -64,6 +65,13 @@ import Observation
   let back: () -> Void
   var telegramOnly = false
   @State private var inbox = SubscriptionInbox()
+  private let local = TelegramChatSubscriptions.shared
+  @State private var feed = TelegramFeed()
+  private var telegramTargets: [TelegramWeb.FeedTarget] {
+    let handles = (data?.targets ?? []).filter(\.enabled).compactMap { TelegramWeb.FeedTarget(subscription: $0) }
+    return local.targets.map(TelegramWeb.FeedTarget.local) + handles
+  }
+  private var checksPublic: Bool { !telegramOnly && data?.targets.contains(where: \.enabled) == true }
   @Environment(\.colorScheme) private var scheme
   private var data: SubscriptionUpdates? { inbox.data }
   private var pageStarts: [SubscriptionUpdates.Event] { inbox.pageStarts }
@@ -181,69 +189,126 @@ import Observation
           }
         }.buttonStyle(.plain).disabled(inbox.waiting).padding(.horizontal, ParkGap.page)
       }
-      List {
-        if let status = inbox.status { Text(tr(status)) }
-        if let data {
-          Section {
+      ScrollViewReader { scroll in
+        List {
+          if let status = inbox.status { Text(tr(status)) }
+          if let data {
             if telegramOnly {
               TelegramChannelAccess(session: session, channel: nil, tr: tr).parkListRow(.large)
-            } else if inbox.waiting {
-              HStack {
-                ProgressView()
-                Spacer()
-                Button { inbox.cancel() } label: { Label(tr("取消"), systemImage: "stop.fill") }
-                  .parkSecondary().controlSize(.large)
-              }.parkListRow()
-            } else {
-              Button {
-                run {
-                  guard let library = InstalledSources.library else { throw SiteReadError.malformed }
-                  if try await !session.checkSubscriptions(library, force: true) {
-                    inbox.status = "部分订阅检查失败，请查看订阅状态"
-                  }
-                  #if os(iOS)
-                    try await SubscriptionNotifications.shared.deliver(session)
-                  #endif
+            }
+            checkControls.id("subscription-actions")
+            TelegramFeedRows(feed: feed, tr: tr)
+            if !telegramOnly { updateRows(data) }
+            localRows
+            let targets = telegramOnly ? data.targets.filter { $0.source == "telegram" } : data.targets
+            Section {
+              if !telegramOnly {
+                Button { joined = true } label: {
+                  Label(tr("已加入或已关注"), systemImage: "person.2.fill")
                 }
-              } label: {
-                Label(tr("检查订阅更新"), systemImage: "arrow.clockwise")
               }
-            }
-          }
-          TelegramLocalSubscriptions(session: session, tr: tr)
-          if !telegramOnly, !data.events.isEmpty || !data.targets.isEmpty {
-            Section(tr("订阅更新")) {
-              if data.events.isEmpty { Label(tr("暂无订阅更新"), systemImage: "tray").foregroundStyle(.secondary) }
-              ForEach(data.events.prefix(100)) { event in eventRow(event) }
-            }
-          }
-          let targets = telegramOnly ? data.targets.filter { $0.source == "telegram" } : data.targets
-          Section {
-            if !telegramOnly {
-              Button { joined = true } label: {
-                Label(tr("已加入或已关注"), systemImage: "person.2.fill")
+              Button { editor = SubscriptionDraft(original: nil) } label: {
+                Label(tr("添加订阅"), systemImage: "plus.circle.fill")
               }
-            }
-            Button { editor = SubscriptionDraft(original: nil) } label: {
-              Label(tr("添加订阅"), systemImage: "plus.circle.fill")
-            }
-            if targets.isEmpty && TelegramChatSubscriptions.shared.targets.isEmpty {
-              Text(tr("还没有订阅")).foregroundStyle(.secondary)
-            }
-            ForEach(targets) { target in targetRow(target) }
-          } header: {
-            Text(tr(telegramOnly ? "电报频道订阅" : "订阅状态"))
-          } footer: {
-            if telegramOnly {
-              Text(tr("登录后不会自动导入频道。添加公开频道后，点频道名查看历史帖子，新帖会显示在「发现 → 订阅」。"))
-            }
-          }.disabled(inbox.waiting)
-        } else if inbox.status != nil {
-          Button(tr("重试")) { retry += 1 }
-        } else { ProgressView() }
-      }.parkInsetList().tint(NextTheme.tint(scheme)).id(pageStarts.last?.key)
-        .refreshable { if !inbox.waiting { await inbox.load(session) } }
+              if targets.isEmpty && TelegramChatSubscriptions.shared.targets.isEmpty {
+                Text(tr("还没有订阅")).foregroundStyle(.secondary)
+              }
+              ForEach(targets) { target in targetRow(target) }
+            } header: {
+              Text(tr(telegramOnly ? "电报频道订阅" : "订阅状态"))
+            } footer: {
+              if telegramOnly {
+                Text(tr("登录后不会自动导入频道。添加公开频道后，点频道名查看历史帖子，新帖会显示在「发现 → 订阅」。"))
+              }
+            }.disabled(inbox.waiting)
+          } else if inbox.status != nil {
+            Button(tr("重试")) { retry += 1 }
+          } else { ProgressView() }
+        }.parkInsetList().tint(NextTheme.tint(scheme)).id(pageStarts.last?.key)
+          .refreshable {
+            guard !inbox.waiting else { return }
+            if checksPublic || !telegramTargets.isEmpty { requestCheck() }
+            else { await inbox.load(session) }
+          }
+          .onChange(of: feed.sessionID) { _, _ in
+            if feed.active { scroll.scrollTo("subscription-actions", anchor: .top) }
+          }
+      }
+      .modifier(TelegramFeedHost(feed: feed, session: session, tr: tr, checkPublic: checkPublic))
+      .onChange(of: telegramTargets.map(\.id).sorted()) { _, _ in feed.clear() }
+      .onChange(of: showingContent) { _, showing in if showing { feed.clear() } }
     }.nextCanvas()
+  }
+
+  @ViewBuilder private var checkControls: some View {
+    if inbox.waiting {
+      HStack {
+        ProgressView()
+        Spacer()
+        Button { inbox.cancel() } label: { Label(tr("取消"), systemImage: "stop.fill") }
+          .parkSecondary().controlSize(.large)
+      }.parkListRow()
+    } else if checksPublic || !telegramTargets.isEmpty {
+      Button(action: requestCheck) {
+        Label(tr("检查订阅更新"), systemImage: "arrow.clockwise")
+      }.disabled(feed.current != nil)
+    }
+  }
+
+  private func requestCheck() {
+    guard !inbox.waiting, feed.current == nil else { return }
+    if !telegramTargets.isEmpty { feed.request(telegramTargets, alsoCheckPublic: checksPublic, opened: false) }
+    else if checksPublic { checkPublic() }
+  }
+
+  private func checkPublic() {
+    run(page: []) {
+      guard let library = InstalledSources.library else { throw SiteReadError.malformed }
+      if try await !session.checkSubscriptions(library, force: true) {
+        inbox.status = "部分订阅检查失败，请查看订阅状态"
+      }
+      #if os(iOS)
+        try await SubscriptionNotifications.shared.deliver(session)
+      #endif
+    }
+  }
+
+  private func localRow(_ target: TelegramChatSubscriptions.Target) -> some View {
+    TelegramLocalSubscriptionRow(target: target, tr: tr, open: { feed.request([.local(target)]) },
+                                 issue: feed.issues[target.id] != nil, reading: feed.current != nil)
+  }
+
+  @ViewBuilder private var localRows: some View {
+    // The first page already presents updated chats with their management menu.
+    let remaining = telegramOnly || feed.active || !pageStarts.isEmpty ? local.targets : local.targets.filter { !$0.updated }
+    if !remaining.isEmpty {
+      Section {
+        ForEach(remaining) { target in localRow(target) }
+      } header: {
+        Text("Telegram · " + tr("本机订阅")).textCase(nil)
+      } footer: {
+        Text(tr("本机仅保存名称、聊天编号和最新消息编号。清除 Telegram 登录后将移除本机订阅。"))
+      }
+    }
+  }
+
+  @ViewBuilder private func updateRows(_ data: SubscriptionUpdates) -> some View {
+    // Local peer IDs stay out of the portable event cursor and its deletion actions.
+    let chats = pageStarts.isEmpty && !feed.active ? local.updates : []
+    let empty = chats.isEmpty && data.events.isEmpty
+    if !empty || (!feed.active && data.targets.contains(where: { $0.enabled && $0.error.isEmpty })) {
+      Section {
+        if empty {
+          Label(tr("暂无订阅更新"), systemImage: "tray").foregroundStyle(.secondary)
+        }
+        ForEach(chats) { target in localRow(target) }
+        ForEach(data.events.prefix(100)) { event in eventRow(event) }
+      } header: {
+        Text(tr("订阅更新"))
+      } footer: {
+        if empty { Text(tr("首次检查会记录当前位置。点按订阅可查看历史内容。")) }
+      }
+    }
   }
 
   private func open(_ event: SubscriptionUpdates.Event) async throws {
@@ -311,20 +376,35 @@ import Observation
 
   private func targetRow(_ target: SubscriptionUpdates.Target) -> some View {
     HStack(spacing: 12) {
-      Button { content = target } label: {
+      Button {
+        if target.telegramPreviewUnavailable, let channel = TelegramWeb.FeedTarget(subscription: target) {
+          feed.request([channel])
+        } else { content = target }
+      } label: {
         HStack(spacing: 12) {
           ParkSiteAvatar(key: target.source, name: target.source, brandColor: nil, size: 32)
           VStack(alignment: .leading, spacing: 5) {
             Text(target.label).multilineTextAlignment(.leading)
-            Label(target.error.isEmpty ? tr(target.enabled ? "检查已开启" : "检查已暂停")
-                : tr("检查失败：{code}").replacingOccurrences(of: "{code}", with: target.error),
-                  systemImage: !target.error.isEmpty ? "exclamationmark.circle" : (target.enabled ? "checkmark.circle" : "pause.circle"))
-              .font(.footnote).foregroundStyle(.secondary)
+            HStack(alignment: .firstTextBaseline, spacing: 5) {
+              Image(systemName: !target.enabled ? "pause.circle"
+                  : target.telegramPreviewUnavailable ? "globe" : target.error.isEmpty ? "checkmark.circle" : "exclamationmark.circle")
+                .accessibilityHidden(true)
+              Text(tr(target.checkStatus)).multilineTextAlignment(.leading)
+            }.font(.footnote).foregroundStyle(.secondary)
           }
           Spacer(minLength: 0)
+          Image(systemName: "chevron.forward").font(.footnote.bold()).foregroundStyle(.secondary)
         }.frame(minHeight: 52).contentShape(Rectangle())
       }.buttonStyle(.plain)
       Menu {
+        if let channel = TelegramWeb.FeedTarget(subscription: target) {
+          if target.telegramPreviewUnavailable {
+            Button { content = target } label: { Label(tr("重试公开预览"), systemImage: "arrow.clockwise") }
+          } else {
+            Button { feed.request([channel]) } label: { Label(tr("查看近期消息"), systemImage: "text.bubble") }
+              .disabled(feed.current != nil)
+          }
+        }
         Button { editor = SubscriptionDraft(original: target) } label: { Label(tr("编辑订阅"), systemImage: "pencil") }
         Button { run { try await session.setSubscriptionOption(target.id, check: !target.enabled) } } label: {
           Label(tr(target.enabled ? "暂停检查" : "恢复检查"), systemImage: target.enabled ? "pause" : "play")
@@ -426,7 +506,7 @@ private struct SubscriptionList<Rows: View>: View {
         }.parkSecondary().accessibilityIdentifier("telegram-open-channel")
       }.controlSize(.large)
       Text(tr(channel == nil ? "在 Telegram 中打开已加入的群或频道，点「添加订阅」。公开频道可在后台检查，其他订阅在本机手动检查。" :
-                "网页登录仅用于此窗口及频道浏览，后台订阅仍按公开权限更新。"))
+                "可在 Eroko 中使用已登录的 Telegram 读取近期消息。后台仅检查公开内容。"))
         .font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
     }
     .sheet(item: $mode) { selected in
@@ -657,13 +737,11 @@ private func telegramWebRequired(_ message: String) -> Bool {
     }
   }
 
-  private var posts: some View {
-    SubscriptionList(title: label, backTitle: tr("返回"), close: close) {
-      if site.key == "telegram" {
-        TelegramChannelAccess(session: session, channel: value, tr: tr).parkListRow(.large)
-      }
-      if !needsTelegramWeb || !rows.isEmpty { postRows }
-    }
+  @State private var feed = TelegramFeed()
+  @Environment(\.colorScheme) private var scheme
+
+  private var channel: String? {
+    site.key == "telegram" ? TelegramWeb.subscriptionUsername(value) : nil
   }
 
   private var needsTelegramWeb: Bool {
@@ -671,46 +749,133 @@ private func telegramWebRequired(_ message: String) -> Bool {
     return telegramWebRequired(error)
   }
 
-  @ViewBuilder private var postRows: some View {
-      ParkAdaptiveActions {
-        Button { replacement = true; retry += 1 } label: {
-          Text(tr("刷新")).frame(maxWidth: .infinity)
-        }.disabled(loading)
+  private func refresh() {
+    feed.clear()
+    opening = nil
+    failedOpen = nil
+    error = nil
+    loading = true
+    replacement = true
+    retry += 1
+  }
+
+  private var posts: some View {
+    VStack(spacing: 0) {
+      HStack(spacing: 8) {
+        ParkBack(tr("返回"), action: close)
+        Text(verbatim: label).font(.headline).lineLimit(2).multilineTextAlignment(.center)
+          .frame(maxWidth: .infinity).accessibilityAddTraits(.isHeader)
+        if feed.active {
+          Button(action: readChannel) { ParkControlIcon(symbol: "arrow.clockwise") }
+            .parkRoundButton().accessibilityLabel(tr("重新读取")).disabled(feed.current != nil)
+        } else if !rows.isEmpty || channel != nil || (error == nil && !loading) {
+          postMenu
+        } else {
+          Color.clear.frame(width: 44, height: 1).accessibilityHidden(true)
+        }
+      }.parkHeader()
+      if loading && rows.isEmpty {
+        ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+      } else {
+        List {
+          TelegramFeedRows(feed: feed, tr: tr)
+          if !feed.active { postRows }
+        }.parkInsetList().tint(NextTheme.tint(scheme))
+      }
+    }.nextCanvas()
+      .modifier(TelegramFeedHost(feed: feed, session: session, tr: tr))
+  }
+
+  private func readChannel() {
+    if let channel { feed.request([.channel(channel)]) }
+  }
+
+  private var postMenu: some View {
+    Menu {
+      Button(action: refresh) { Label(tr("刷新"), systemImage: "arrow.clockwise") }.disabled(loading)
+      if channel != nil {
+        Button(action: readChannel) { Label(tr("查看近期消息"), systemImage: "text.bubble") }
+      }
+      if !rows.isEmpty {
         if site.album {
           Button {
             opening = nil
             album = try? JSONEncoder().encode(["target": value])
-          } label: { Text(tr("相册")).frame(maxWidth: .infinity) }
+          } label: { Label(tr("相册"), systemImage: "photo.on.rectangle") }
         }
-        if offersShorts == true {
+        if offersShorts == true && (!clips.isEmpty || more) {
           Button { opening = nil; clipIndex = 0; shorts = true } label: {
-            Text(tr("短视频模式")).frame(maxWidth: .infinity)
+            Label(tr("短视频模式"), systemImage: "play.rectangle")
           }
         }
-      }.parkSecondary().controlSize(.large).parkListRow()
-      Picker(tr("筛选"), selection: $filter) {
-        ForEach(modes.indices, id: \.self) { i in Text(tr(modes[i].1)).tag(modes[i].0) }
-      }.pickerStyle(.menu)
+        Divider()
+        Picker(tr("筛选"), selection: $filter) {
+          ForEach(modes.indices, id: \.self) { i in Text(tr(modes[i].1)).tag(modes[i].0) }
+        }.pickerStyle(.menu)
+        if hidePreview || rows.contains(where: \.onlyPreview) {
+          Button(tr(hidePreview ? "显示预览内容" : "隐藏预览内容")) { hidePreview.toggle() }
+        }
+      }
       Button(tr(reveal ? "隐藏被过滤内容" : "显示被过滤内容")) {
         if reveal { toggle(false) } else { confirm = true }
+      }.disabled(loading)
+    } label: { ParkControlIcon(symbol: "ellipsis") }
+      .parkRoundButton().accessibilityLabel(tr("更多"))
+  }
+
+  @ViewBuilder private var postRows: some View {
+    if filter != "all" || hidePreview {
+      Button {
+        filter = "all"
+        hidePreview = false
+      } label: {
+        Label(tr("清除筛选"), systemImage: "line.3.horizontal.decrease.circle")
       }
-      Button(tr(hidePreview ? "显示预览内容" : "隐藏预览内容")) { hidePreview.toggle() }
-      ForEach(visible) { item in Button(item.title) { error = nil; failedOpen = nil; opening = item.id } }
-      if let error, !needsTelegramWeb {
+    }
+    ForEach(visible) { item in
+      Button { error = nil; failedOpen = nil; opening = item.id } label: {
+        HStack(spacing: 12) {
+          Image(systemName: item.matches("video") ? "play.rectangle" : item.hasMedia ? "photo" : "text.alignleft")
+            .foregroundStyle(.tint).frame(width: 28).accessibilityHidden(true)
+          Text(verbatim: item.title).multilineTextAlignment(.leading).lineLimit(4)
+          Spacer(minLength: 0)
+          if opening == item.id { ProgressView() }
+          else { Image(systemName: "chevron.forward").font(.footnote.bold()).foregroundStyle(.secondary) }
+        }.frame(minHeight: 52).contentShape(Rectangle())
+      }.buttonStyle(.plain).parkListRow(.large)
+    }
+    if let error {
+      if needsTelegramWeb {
+        if channel != nil {
+          Button(action: readChannel) {
+            Label(tr("此频道没有公开预览，点按读取消息"), systemImage: "text.bubble")
+          }
+        } else {
+          Text(tr("公开预览不可用，请从已加入的频道中查找。"))
+          TelegramChannelAccess(session: session, channel: nil, tr: tr).parkListRow(.large)
+        }
+      } else {
         Text(tr(site.accessMessage(error)))
         if site.offersLogin(for: error) {
           SiteLoginAction(session: session, library: library, site: site, locale: locale, tr: tr) {
             if let failedOpen { opening = failedOpen; self.failedOpen = nil; self.error = nil }
-            else { replacement = true; retry += 1 }
+            else { refresh() }
           }
         }
-        Button(tr("重试")) {
-          if let failedOpen { opening = failedOpen; self.failedOpen = nil; self.error = nil }
-          else { retry += 1 }
-        }
-      } else if loading { ProgressView() }
-      else if more && !needsTelegramWeb { Button(tr("加载更多")) { replacement = false; retry += 1 } }
-      else if visible.isEmpty && !needsTelegramWeb { Text(tr("暂无内容")) }
+      }
+      Button(tr("重试")) {
+        if let failedOpen { opening = failedOpen; self.failedOpen = nil; self.error = nil }
+        else { retry += 1 }
+      }
+    } else if loading {
+      ProgressView().frame(maxWidth: .infinity)
+    } else {
+      if visible.isEmpty && !more { Text(tr("暂无内容")).foregroundStyle(.secondary) }
+      if more { Button(tr("加载更多")) { replacement = false; retry += 1 } }
+    }
+    if rows.isEmpty && !loading && channel != nil && !needsTelegramWeb {
+      Button(action: readChannel) { Label(tr("查看近期消息"), systemImage: "text.bubble") }
+    }
   }
 
   private var shortVideos: some View {
@@ -753,20 +918,21 @@ private func telegramWebRequired(_ message: String) -> Bool {
     let token = replace ? nil : cursor
     loading = true
     error = nil
-    defer { if !Task.isCancelled { loading = false; loadedRetry = request } }
+    defer { if !Task.isCancelled && request == retry { loading = false; loadedRetry = request } }
     do {
       let batch = try await confirmation.perform {
         try await session.subscriptionPosts(library, site: site, target: value, cursor: token,
                                             reveal: reveal, confirmation: $0)
       }
       try Task.checkCancellation()
+      guard request == retry else { return }
       var progress = replace ? Set<String>() : visited
       if let next = batch.next, !progress.insert(next).inserted { throw SiteReadError.malformed }
       rows = SourceResultsMerge.page(rows, batch.rows, replace: replace, id: \.id)
       visited = progress
       cursor = batch.next
       more = batch.next != nil
-    } catch { if !Task.isCancelled { self.error = siteMessage(error) } }
+    } catch { if !Task.isCancelled && request == retry { self.error = siteMessage(error) } }
   }
 
   private func toggle(_ value:Bool){opening=nil;failedOpen=nil;post=nil;rows=[];visited=[];cursor=nil;more=false;reveal=value;replacement=true;retry+=1}

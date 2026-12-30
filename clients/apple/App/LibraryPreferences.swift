@@ -547,9 +547,24 @@ extension Notification.Name {
 }
 
 @MainActor private struct AppleStorageSettings: View {
+    private enum CacheKind: String, CaseIterable, Identifiable {
+        case home, media
+        var id: String { rawValue }
+        var title: String { self == .home ? "主页数据缓存" : "媒体缓存" }
+        var question: String { self == .home ? "清除主页数据缓存？" : "清除媒体缓存？" }
+    }
+    private enum Usage: Equatable {
+        case measuring, bytes(UInt64), failed
+    }
+
     let session: ProgressSession
     let tr: (String) -> String
     @Environment(DownloadQueue.self) private var downloads
+    @Environment(\.scenePhase) private var scene
+    @State private var usage: [CacheKind: Usage] = [:]
+    @State private var measureID = 0
+    @State private var pendingCache: CacheKind?
+    @State private var clearing: CacheKind?
     @State private var confirming = false
     @State private var choosingSite = false
     @State private var sites: [ProgressSession.ManagedSite] = []
@@ -557,6 +572,60 @@ extension Notification.Name {
     @State private var siteQuery = ""
     @State private var busy = false
     @State private var feedback = ""
+
+    private func measure(_ kind: CacheKind) async -> Usage {
+        do {
+            let files = try await session.cacheBytes(home: kind == .home)
+            guard kind == .home else { return .bytes(files) }
+            let previews = await Task.detached(priority: .utility) { HomePreviewCache.storedBytes() }.value
+            return .bytes(files + previews)
+        } catch { return .failed }
+    }
+
+    private func size(_ bytes: UInt64) -> String {
+        bytes == 0 ? "0 B" : ParkAspect.formatBytes(bytes)
+    }
+
+    private func clear(_ kind: CacheKind) {
+        guard !busy, case .bytes(let before) = usage[kind], before > 0 else { return }
+        clearing = kind
+        perform {
+            defer { clearing = nil }
+            do {
+                try await session.clearCache(home: kind == .home)
+                if kind == .home { HomePreviewCache.clearAll() } else { ParkArtwork.shared.reset() }
+            } catch {
+                usage[kind] = await measure(kind)
+                return tr("清除缓存失败，请重试")
+            }
+            let remaining = await measure(kind)
+            usage[kind] = remaining
+            guard case .bytes(let after) = remaining, after < before else { return tr("缓存已清除") }
+            return tr("已清除 {value0} 缓存").replacingOccurrences(of: "{value0}", with: size(before - after))
+        }
+    }
+
+    private func cacheRow(_ kind: CacheKind) -> some View {
+        let amount = usage[kind] ?? .measuring
+        return Button {
+            if amount == .failed { measureID &+= 1 }
+            else { pendingCache = kind }
+        } label: {
+            LabeledContent {
+                if clearing == kind || amount == .measuring {
+                    ProgressView().controlSize(.small).accessibilityLabel(tr("计算中…"))
+                } else if case .bytes(let bytes) = amount {
+                    Text(verbatim: size(bytes)).monospacedDigit().foregroundStyle(.secondary)
+                } else {
+                    Text(tr("无法计算，点按重试")).multilineTextAlignment(.trailing)
+                }
+            } label: {
+                Label(tr(kind.title), systemImage: kind == .home ? "house" : "photo")
+                    .foregroundStyle(.primary, .tint)
+            }.contentShape(Rectangle())
+        }.disabled(amount == .measuring || amount == .bytes(0))
+            .accessibilityIdentifier("storage-cache-" + kind.rawValue)
+    }
 
     private func perform(_ operation: @escaping () async throws -> String) {
         guard !busy else { return }
@@ -612,17 +681,7 @@ extension Notification.Name {
 
     var body: some View {
         Section {
-            ForEach([true, false], id: \.self) { home in
-                Button {
-                    perform {
-                        try await session.clearCache(home: home)
-                        if home { HomePreviewCache.clearAll() } else { ParkArtwork.shared.reset() }
-                        return tr("缓存已清除")
-                    }
-                } label: {
-                    Label(tr(home ? "主页数据缓存" : "媒体缓存"), systemImage: home ? "house" : "photo")
-                }
-            }
+            ForEach(CacheKind.allCases) { kind in cacheRow(kind) }
             Button(role: .destructive) { confirming = true } label: {
                 Label(tr("删除已读章节的下载"), systemImage: "trash")
             }
@@ -652,6 +711,28 @@ extension Notification.Name {
             }
             if !feedback.isEmpty { Text(feedback) }
         }.disabled(busy)
+        .alert(tr(pendingCache?.question ?? "清除"), isPresented: Binding(
+            get: { pendingCache != nil }, set: { if !$0 { pendingCache = nil } }
+        ), presenting: pendingCache) { kind in
+            Button(tr("取消"), role: .cancel) {}
+            Button(tr("清除"), role: .destructive) { clear(kind) }
+        } message: { kind in
+            if case .bytes(let bytes) = usage[kind] {
+                Text(tr("将清除约 {value0} 的缓存，不影响下载、收藏和登录状态。")
+                    .replacingOccurrences(of: "{value0}", with: size(bytes)))
+            }
+        }
+        .onChange(of: scene) { _, phase in
+            if phase == .active && !busy && pendingCache == nil { measureID &+= 1 }
+        }
+        .task(id: measureID) {
+            usage.removeAll()
+            for kind in CacheKind.allCases {
+                let value = await measure(kind)
+                guard !Task.isCancelled else { return }
+                usage[kind] = value
+            }
+        }
     }
 }
 

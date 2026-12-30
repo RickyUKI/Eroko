@@ -59,8 +59,8 @@ extension TelegramWeb {
         try await settledChat(in: view, selection: channel)
     }
 
-    /// Used only while the user is viewing the chat. The caller must compare
-    /// this ID to the saved peer before accepting a newer rendered marker.
+    /// Used during a foreground, user-requested read. Callers must match
+    /// the settled chat to the requested subscription before reading messages.
     @MainActor public static func currentJoinedChat(in view: WKWebView) async throws -> JoinedChat? {
         guard case .chat(let chat) = try await settledChat(in: view, selection: nil, localOnly: true) else { return nil }
         return chat
@@ -117,12 +117,13 @@ extension TelegramWeb {
           if (location.origin !== 'https://web.telegram.org' || !/^\/k\/?$/.test(location.pathname) ||
               location.hash.slice(1) !== fragment ||
               document.body.classList.contains('has-auth-pages')) return null;
-          const visible = node => {
+          const shown = (node, inViewport) => {
             if (!node || node.closest('.hide, [hidden], [aria-hidden="true"]')) return false;
             const rect = node.getBoundingClientRect();
-            return rect.width > 0 && rect.height > 0 && rect.left < innerWidth && rect.right > 0 &&
-              rect.top < innerHeight && rect.bottom > 0 && getComputedStyle(node).visibility === 'visible';
+            return rect.width > 0 && rect.height > 0 && getComputedStyle(node).visibility === 'visible' &&
+              (!inViewport || (rect.left < innerWidth && rect.right > 0 && rect.top < innerHeight && rect.bottom > 0));
           };
+          const visible = node => shown(node, true);
           const matching = (root, selector) => Array.from(root.querySelectorAll(selector)).filter(visible);
           const headers = matching(document, '#column-center .chat > .topbar .chat-info .user-title > .peer-title[data-peer-id]');
           const profiles = matching(document, '#column-right .profile-container .profile-content .profile-name > .peer-title[data-peer-id]');
@@ -159,10 +160,13 @@ extension TelegramWeb {
           // from a message. A public group also follows this local-only path.
           const header = headers[0];
           const chat = header?.closest('.chat');
+          // A join control below the viewport still indicates a preview. Keep
+          // the primary-button check so a joined channel's Mute action is allowed.
+          const rendered = node => shown(node, false);
           if (!chat || !(channel || group) || (!fragment && !expectedID) ||
               (chat.dataset.peerId && chat.dataset.peerId !== id) ||
-              matching(chat, '.chat-input-control .chat-input-control-button.btn-color-primary').length ||
-              matching(document, '.popup-join-chat-invite').length) return null;
+              Array.from(chat.querySelectorAll('.chat-input-control .chat-input-control-button.btn-color-primary')).some(rendered) ||
+              Array.from(document.querySelectorAll('.popup-join-chat-invite')).some(rendered)) return null;
           const title = (header.querySelector('.peer-title-inner') || header).textContent
             .replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g, '').trim();
           if (!title || title.length > 256) return null;

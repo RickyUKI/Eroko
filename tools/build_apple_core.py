@@ -12,7 +12,6 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 APPLE = ROOT / 'clients/apple'
-CARGO = Path(os.environ.get('CARGO_TARGET_DIR', ROOT / 'build/rust')).resolve()
 SLICES = {
     'iphoneos': ('aarch64-apple-ios',),
     'iphonesimulator': ('aarch64-apple-ios-sim', 'x86_64-apple-ios'),
@@ -73,7 +72,12 @@ def verify_resources(resources, bundled):
 
 
 def build(stage, *, arm64=False, existing_polyfills=False):
-    common = dict(os.environ, CARGO_TARGET_DIR=str(CARGO), IPHONEOS_DEPLOYMENT_TARGET='17.0',
+    if __package__:
+        from .release_caches import apple_cache
+    else:
+        from release_caches import apple_cache
+    cargo = apple_cache("cargo", arm64=arm64)
+    common = dict(os.environ, CARGO_TARGET_DIR=str(cargo), IPHONEOS_DEPLOYMENT_TARGET='17.0',
                   MACOSX_DEPLOYMENT_TARGET='14.0')
     bindings = stage / 'bindings'
     headers = stage / 'headers'
@@ -85,7 +89,7 @@ def build(stage, *, arm64=False, existing_polyfills=False):
         for target in (targets[:1] if arm64 else targets):
             env = dict(common, SDKROOT=sysroot)
             run('cargo', 'build', '--locked', '--release', '-p', 'park-ffi', '--target', target, env=env)
-            output = CARGO / target / 'release'
+            output = cargo / target / 'release'
             libraries.append(output / 'libpark_ffi.a')
             generated = stage / target
             run('cargo', 'run', '--locked', '-p', 'park-bindgen', '--', 'generate',

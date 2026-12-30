@@ -523,14 +523,21 @@ async function publicPosts(source, target, options) {
     params: options?.cursor ? { before: options.cursor } : undefined,
     headers: { Cookie: '' },
   });
-  if (!r.ok) throw Park.error('LOGIN_REQUIRED', '匿名访问受限，请登录后重试');
+  if (r.status === 401 || r.status === 403)
+    throw Park.error('LOGIN_REQUIRED', '匿名访问受限，请登录后重试', { status: r.status });
+  if (r.status === 404 || r.status === 410)
+    throw Park.error('NOT_FOUND', '内容不存在或已被删除', { status: r.status });
+  if (!r.ok)
+    throw Park.error('HTTP', 'HTTP {status}', { status: r.status, params: { status: r.status } });
   const doc = Park.html.parse(r.body);
   const history = doc.querySelector('.tgme_channel_history');
+  // A channel landing page can return HTTP 200 without a public history.
   if (!history)
     throw Park.error('LOGIN_REQUIRED', '匿名访问受限，请登录后重试');
   const items = [];
   let before;
-  for (const n of history.querySelectorAll('[data-post]')) {
+  const posts = history.querySelectorAll('[data-post]');
+  for (const n of posts) {
     const ref = n.getAttribute('data-post') || '';
     // The public preview preserves the channel's display case in data-post.
     const match = /^([A-Za-z][A-Za-z0-9_]{3,31})\/([1-9]\d{0,9})$/.exec(ref);
@@ -558,6 +565,10 @@ async function publicPosts(source, target, options) {
         media,
       });
   }
+  // A valid ID can advance the cursor even for an unsupported attachment.
+  // Without any matching IDs, do not commit a broken preview as an empty baseline.
+  if (!before && (posts.length || history.querySelector('.tgme_widget_message')))
+    throw Park.error('PARSE', '站点返回了无效结果');
   return {
     items,
     cursor: before ? String(before) : null,
@@ -579,7 +590,7 @@ Park.register({
   },
   key: 'telegram',
   name: 'Telegram',
-  version: '0.0.16', minAppVersion: '0.17.3',
+  version: '0.0.17', minAppVersion: '0.17.3',
   postShortVideos: true,
   type: 'video',
   category: 'other',

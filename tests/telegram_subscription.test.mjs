@@ -10,10 +10,12 @@ const history = (rows, more = false) => `<html><body>
 const text = (ref, message) => `<div data-post="${ref}"><div class="tgme_widget_message_text">${message}</div></div>`;
 
 async function fixture(t, pages) {
-  t.mock.method(Park.__native, 'request', async ({url, headers}) => {
+  t.mock.method(Park.__native, 'request', async ({url, headers, method}) => {
+    assert.equal(method, 'GET');
     assert.equal(headers.Cookie, '');
     assert.ok(pages.has(url), url);
-    return {url, status: 200, headers: {}, body: pages.get(url)};
+    const page = pages.get(url);
+    return {url, status: 200, headers: {}, ...(typeof page === 'string' ? {body: page} : page)};
   });
   return loadSource('telegram.js');
 }
@@ -68,4 +70,56 @@ test('Telegram text-only pages advance album cursors and restricted pages remain
   for (const name of ['closed', 'channel:12345']) {
     await assert.rejects(call('subscription.posts', name, {}), {code: 'LOGIN_REQUIRED'});
   }
+});
+
+test('Telegram distinguishes unavailable previews, missing channels and HTTP failures', async t => {
+  const response = {status: 200, body: history(text('News/1', 'Ignore on failure'))};
+  await fixture(t, new Map([['https://t.me/s/news', response]]));
+  for (const [status, code] of [
+    [401, 'LOGIN_REQUIRED'], [403, 'LOGIN_REQUIRED'], [404, 'NOT_FOUND'], [410, 'NOT_FOUND'],
+    [400, 'HTTP'], [429, 'HTTP'], [500, 'HTTP'], [503, 'HTTP'],
+  ]) {
+    response.status = status;
+    for (const [method, args] of [
+      ['subscription.posts', ['news', {}]],
+      ['subscription.media', [{target: 'news'}, {page: 1}]],
+      ['updateSubscriptions.check', [{dimension: 'posts', target: 'news'}]],
+    ]) {
+      const result = await Park.invoke('telegram', method, args);
+      assert.equal(result.ok, false);
+      assert.equal(result.error.code, code, method);
+      assert.equal(result.error.status, status);
+    }
+  }
+});
+
+test('Telegram keeps landing pages separate from malformed public histories', async t => {
+  const pages = new Map();
+  const {call} = await fixture(t, pages);
+  const url = 'https://t.me/s/news';
+  pages.set(url, {url: 'https://t.me/news', body: text('News/15', 'Outside the history')});
+  await assert.rejects(call('subscription.posts', 'news', {}), {code: 'LOGIN_REQUIRED'});
+  for (const row of [
+    text('News/abc', 'Bad number'),
+    text('Other/20', 'Different channel'),
+    '<div class="tgme_widget_message">Missing message identifier</div>',
+  ]) {
+    pages.set(url, history(row));
+    await assert.rejects(call('updateSubscriptions.check', {dimension: 'posts', target: 'news'}), {code: 'PARSE'});
+  }
+  pages.set(url, history(''));
+  assert.deepEqual(await call('subscription.posts', 'news', {}), {items: [], cursor: null, hasNext: false});
+  pages.set(url, history(text('News/12', ''), true));
+  assert.deepEqual(await call('subscription.posts', 'news', {}), {items: [], cursor: '12', hasNext: true});
+});
+
+test('Telegram preserves transport errors without attempting a login', async t => {
+  const request = t.mock.method(Park.__native, 'request', async () => {
+    throw Park.error('NETWORK', '连接失败', {diagnostics: {reason: 'DNS'}});
+  });
+  await loadSource('telegram.js');
+  const result = await Park.invoke('telegram', 'subscription.posts', ['news', {}]);
+  assert.equal(result.error.code, 'NETWORK');
+  assert.equal(result.error.diagnostics.reason, 'DNS');
+  assert.equal(request.mock.callCount(), 1);
 });

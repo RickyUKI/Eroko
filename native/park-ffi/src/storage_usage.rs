@@ -46,17 +46,25 @@ fn records(path: &Path) -> Result<Vec<Value>, StorageError> {
 
 #[uniffi::export]
 impl ProgressStore {
+    /// Settings only needs the selected cache. Do not scan backups, query
+    /// the download database or parse unrelated recording manifests here.
+    pub fn storage_cache_bytes(
+        &self,
+        cache_directory: String,
+        home: bool,
+    ) -> Result<u64, StorageError> {
+        park_media::image_disk::cache_bytes(Path::new(&cache_directory), home, false)
+            .map_err(|_| StorageError::IoFailure)
+    }
+
     pub fn storage_usage(
         &self,
         cache_directory: String,
         backup_directory: String,
     ) -> Result<StorageUsage, StorageError> {
-        let cache = Path::new(&cache_directory);
         let mut result = StorageUsage {
-            home_cache: park_media::image_disk::cache_bytes(cache, true, false)
-                .map_err(|_| StorageError::IoFailure)?,
-            media_cache: park_media::image_disk::cache_bytes(cache, false, false)
-                .map_err(|_| StorageError::IoFailure)?,
+            home_cache: self.storage_cache_bytes(cache_directory.clone(), true)?,
+            media_cache: self.storage_cache_bytes(cache_directory, false)?,
             database: 0,
             backups: file_bytes(Path::new(&backup_directory))?,
             downloads: HashMap::new(),
@@ -127,4 +135,41 @@ impl ProgressStore {
         let mut db = self.lock()?;
         Ok(park_storage::downloads::delete_read(&mut db)?)
     }
+}
+
+#[test]
+fn storage_cache_bytes_measures_only_the_selected_clearable_files() {
+    park_storage::privacy::install(vec![7; 32]).unwrap();
+    let support = tempfile::tempdir().unwrap();
+    let store = ProgressStore::open_library(support.path().to_string_lossy().into_owned()).unwrap();
+    // Cache settings must work even if unrelated storage records are corrupt.
+    fs::write(store.root.join("recordings.json"), b"invalid").unwrap();
+    let dir = support.path().join("SiteCache");
+    let path = || dir.to_string_lossy().into_owned();
+    let usage = |home| store.storage_cache_bytes(path(), home).unwrap();
+    let clear = |home| store.clear_storage_cache(path(), home).unwrap();
+    assert_eq!(usage(true), 0);
+    assert_eq!(usage(false), 0);
+    for (name, size) in [
+        ("eroko-directory-v1.plist", 11),
+        ("park_cache/home_metadata/site/first", 7),
+        ("park_cache/img/ab/cover", 23),
+        ("park_cache/subscription_media/clip", 5),
+        ("park_cache/unknown/file", 31),
+        ("downloads/book/page", 19),
+    ] {
+        let file = dir.join(name);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, vec![0; size]).unwrap();
+    }
+    assert_eq!((usage(true), usage(false)), (18, 28));
+    clear(true);
+    assert_eq!((usage(true), usage(false)), (0, 28));
+    clear(false);
+    assert_eq!((usage(true), usage(false)), (0, 0));
+    clear(true);
+    clear(false);
+    assert!(dir.join("park_cache/unknown/file").is_file());
+    assert!(dir.join("downloads/book/page").is_file());
+    assert!(store.root.join("park.db").is_file());
 }

@@ -9,7 +9,7 @@ number=$(sed -n 's/^build_number=//p' <<< "$version")
 prefix="Eroko-$name-$number"
 ipa="$prefix-ios-arm64-unsigned.ipa"
 mac_zip="$prefix-macos-universal-adhoc.zip"
-derived="$out/apple-derived"
+derived="$(python3 -B tools/release_caches.py apple-derived)"
 mkdir -p "$out/distribution" "$out/apple-payload/Payload"
 
 build_app() {

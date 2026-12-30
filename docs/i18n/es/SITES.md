@@ -28,7 +28,11 @@ En los ajustes del sitio puedes definir el User-Agent y las cabeceras de las sol
 
 Al iniciar sesión manualmente en PicACG (哔咔漫画), la aplicación conserva el token y descarta la contraseña. Cuando caduque el token, vuelve a iniciar sesión. Solo si activas la cuenta administrada se guardarán cifradas las credenciales de acceso automático.
 
-Abre un grupo de debate o un canal privado al que ya pertenezcas en la ventana web de Telegram de Eroko. Añade la suscripción y confirma el nombre. Las suscripciones locales usan esa sesión web. La comprobación manual abre cada chat y puede marcar mensajes como leídos. La lista compara los identificadores de los mensajes sin guardar su contenido. Al borrar la sesión web se eliminan las suscripciones locales. Los canales públicos se pueden seguir consultando en segundo plano.
+En la página de Telegram de Eroko, toca «Abrir Telegram» y abre un grupo de debate o un canal privado al que ya pertenezcas. Cuando aparezcan el nombre y los mensajes, toca «Añadir suscripción», comprueba el nombre y toca «Guardar».
+
+En «Actualizaciones de suscripciones», toca la suscripción local y confirma con «Cargar mensajes». Eroko usa tu sesión de Telegram en este dispositivo y puede marcar los mensajes como leídos. En «Mensajes recientes» puedes ver texto, imágenes y vídeos compatibles en la misma página sin que se abra el chat en una ventana web. Eroko omite el contenido protegido y no carga el historial completo. Al salir de la página, se borran de Eroko los mensajes mostrados temporalmente.
+
+De forma predeterminada, solo se comprueban las publicaciones públicas en segundo plano. Al borrar la sesión de Telegram se eliminan las suscripciones locales.
 
 Tras iniciar sesión en 91porn, vuelve al inicio y pulsa Listo. Si falla una comprobación posterior, puede aparecer el último nombre de usuario confirmado como referencia. Si no hay una fuente de reproducción, abre la página original en la aplicación para consultar el aviso del sitio.
 

@@ -122,6 +122,34 @@ public struct SubscriptionUpdates: Decodable, Sendable {
     public let dimension: String
     public let notify: Bool
     public let enabled: Bool
+
+    /// The public reader cannot determine whether the separate Web K profile is signed in.
+    public var telegramPreviewUnavailable: Bool {
+      enabled && source == "telegram" && dimension == "posts"
+        && ["LOGIN_REQUIRED", "BLOCKED"].contains(error)
+    }
+
+    public var checkStatus: String {
+      guard enabled else { return "检查已暂停" }
+      if telegramPreviewUnavailable {
+        return TelegramWeb.subscriptionUsername(target) == nil
+          ? "公开预览不可用，请从已加入的频道中查找。" : "此频道没有公开预览，点按读取消息"
+      }
+      switch error {
+      case "": return "检查已开启"
+      case "NOT_FOUND": return "内容不存在或已被删除"
+      case "HTTP": return "站点加载失败，请重试"
+      case "NETWORK": return "网络连接失败"
+      case "UNSUPPORTED": return "这个站点暂不支持更新订阅"
+      case "LOGIN_REQUIRED": return "这个站点需要登录后才能浏览"
+      case "BLOCKED": return "访问受限，请在原站检查权限"
+      case "CLOUDFLARE": return "站点需要在浏览器中确认后访问"
+      case "CONFIG": return "请求参数无效"
+      case "PARSE": return "站点返回了无效结果"
+      case "CANCELLED": return "请求已取消"
+      default: return "暂时无法检查"
+      }
+    }
   }
   public struct Event: Decodable, Identifiable, Sendable {
     public struct Route: Decodable, Sendable {
@@ -140,6 +168,13 @@ public struct SubscriptionUpdates: Decodable, Sendable {
   }
   public let targets: [Target]
   public let events: [Event]
+
+  /// Don't tell users to troubleshoot account access when the affected rows
+  /// already offer the web viewer. Other errors still need the warning.
+  public var onlyTelegramPreviewFailures: Bool {
+    let failures = targets.filter { $0.enabled && !$0.error.isEmpty }
+    return !failures.isEmpty && failures.allSatisfy(\.telegramPreviewUnavailable)
+  }
 }
 
 extension ProgressSession {
