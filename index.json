@@ -75,14 +75,14 @@
     {
       "key": "catalog-studios",
       "name": "无码厂商",
-      "version": "0.0.13",
+      "version": "0.0.14",
       "description": "排行榜与作品资料",
       "category": "jav",
       "rankingOnly": false,
       "reverseSearchOnly": false,
       "metadataOnly": true,
-      "url": "https://raw.githubusercontent.com/RickyUKI/Eroko/8c876d020c6f17c2b28ba80aceec193c863ba2dd/assets/sources/catalog-studios.js",
-      "sha256": "0be66a090d5890ed522efe8be293a4d1a99c4a03167560b63ae3aefddfa15608",
+      "url": "https://raw.githubusercontent.com/RickyUKI/Eroko/34b1381823b92ff658e4a3a561654054253ec412/assets/sources/catalog-studios.js",
+      "sha256": "928ef096f0e4d1b0c22ab77bd8eb47cb56620097136c6d806fa1a70f82a8165a",
       "apiVersion": 2,
       "minAppVersion": "0.13.6"
     },
