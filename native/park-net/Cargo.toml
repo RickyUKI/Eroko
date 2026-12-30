@@ -24,7 +24,7 @@ simple-dns = "0.13.1"
 sha2 = "0.10"
 tempfile = "3"
 thiserror = "2"
-tokio = { version = "1", features = ["net","time","rt","io-util","macros"] }
+tokio = { version = "1", features = ["net","time","rt-multi-thread","io-util","macros"] }
 tokio-util = "0.7"
 tokio-tungstenite = {version="0.28", default-features=false, features=["handshake"]}
 futures-util = {version="0.3",features=["sink"]}

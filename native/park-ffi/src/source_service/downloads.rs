@@ -236,7 +236,13 @@ pub(super) fn checked(value: Value) -> Result<Value> {
             }
             Some("BLOCKED") => SourceFailure::AccessDenied,
             Some("HTTP") if value["error"]["status"] == 403 => SourceFailure::AccessDenied,
-            Some("HTTP") if value["error"]["status"] == 401 => SourceFailure::LoginRequired,
+            Some("HTTP") if value["error"]["status"] == 401 => {
+                if value["error"]["access"] == "NO_ACCOUNT" {
+                    SourceFailure::AccessDenied
+                } else {
+                    SourceFailure::LoginRequired
+                }
+            }
             Some("HTTP") if value["error"]["status"] == 404 => SourceFailure::NotFound,
             Some("NOT_FOUND") => SourceFailure::NotFound,
             Some("TIMEOUT") => SourceFailure::Timeout,
@@ -252,7 +258,13 @@ pub(super) fn checked(value: Value) -> Result<Value> {
                 SourceFailure::ReceiveTimeout
             }
             Some("NETWORK") => SourceFailure::Network,
-            Some("LOGIN_REQUIRED") => SourceFailure::LoginRequired,
+            Some("LOGIN_REQUIRED") => match value["error"]["access"].as_str() {
+                Some("SUBSCRIPTION") => SourceFailure::SubscriptionRequired,
+                Some("UNLOCK") => SourceFailure::UnlockRequired,
+                Some("DIRECTORY") => SourceFailure::DirectoryLocked,
+                Some("NO_ACCOUNT") => SourceFailure::LoginUnavailable,
+                _ => SourceFailure::LoginRequired,
+            },
             Some("CONFIG") => SourceFailure::Configuration,
             Some("UNSUPPORTED") => SourceFailure::Unsupported,
             Some("CONFIRM_REQUIRED" | "VERIFICATION_REQUIRED" | "CLOUDFLARE") => {
@@ -271,9 +283,35 @@ fn atomic(
     name: &str,
     write: impl FnOnce(&mut fs::File) -> std::io::Result<()>,
 ) -> std::result::Result<(), queue::Error> {
+    let file = stage_file(dir, write)?;
+    file.persist(dir.join(name))
+        .map_err(|_| queue::Error::Unavailable)?;
+    Ok(())
+}
+fn stage_file(
+    dir: &Path,
+    write: impl FnOnce(&mut fs::File) -> std::io::Result<()>,
+) -> std::result::Result<tempfile::NamedTempFile, queue::Error> {
     let mut file = io(tempfile::NamedTempFile::new_in(dir))?;
     io(write(file.as_file_mut()))?;
     io(file.as_file().sync_all())?;
+    Ok(file)
+}
+
+fn publish_page(
+    dir: &Path,
+    name: &str,
+    mut file: tempfile::NamedTempFile,
+) -> std::result::Result<(), queue::Error> {
+    // The chapter may have been removed and re-created during the copy.
+    // Never publish or unlink a replacement under our old temporary name.
+    if file.path().canonicalize().as_deref().ok() != Some(file.path()) || file.reopen().is_err() {
+        file.disable_cleanup(true);
+        return Err(queue::Error::Unavailable);
+    }
+    if file.path().parent() != Some(dir) {
+        return Err(queue::Error::Invalid);
+    }
     file.persist(dir.join(name))
         .map_err(|_| queue::Error::Unavailable)?;
     Ok(())
@@ -574,15 +612,26 @@ impl ChapterJob<'_> {
         }
         let ticket = chapter.ticket(index, 0, false, Priority::Background);
         let image = ticket.wait(|| cancel.is_cancelled())?;
-        let size = self.write(|dir| {
-            let mut input = io(fs::File::open(image.file.path()))?;
-            let size = io(input.metadata())?.len();
-            atomic(dir, &name, |file| {
-                std::io::copy(&mut input, file)?;
-                Ok(())
-            })?;
-            Ok(size)
-        })?;
+        // comic() has already verified and created this chapter directory.
+        // Copy and sync outside SQLite. Recheck the task, selection and
+        // directory ownership in the write transaction before renaming.
+        if cancel.is_cancelled() {
+            return Err(SourceFailure::Cancelled);
+        }
+        if dir.canonicalize().as_deref().ok() != Some(dir) {
+            return Err(SourceFailure::Storage);
+        }
+        let mut input = fs::File::open(image.file.path()).map_err(|_| SourceFailure::Storage)?;
+        let mut size = 0;
+        let file = stage_file(dir, |file| {
+            size = std::io::copy(&mut input, file)?;
+            Ok(())
+        })
+        .map_err(|_| SourceFailure::Storage)?;
+        if cancel.is_cancelled() {
+            return Err(SourceFailure::Cancelled);
+        }
+        self.write(|current| publish_page(current, &name, file))?;
         Ok((name, size))
     }
 }
@@ -678,6 +727,37 @@ impl SourceService {
 mod request_failure_tests {
     use super::*;
 
+    #[test]
+    fn only_account_failures_offer_login() {
+        let denied = |code, access| {
+            checked(json!({"ok":false, "error":{"code":code,"status":401,"access":access}}))
+        };
+        assert!(matches!(
+            denied("HTTP", "NO_ACCOUNT"),
+            Err(SourceFailure::AccessDenied)
+        ));
+        assert!(matches!(
+            denied("LOGIN_REQUIRED", "NO_ACCOUNT"),
+            Err(SourceFailure::LoginUnavailable)
+        ));
+        assert!(matches!(
+            denied("LOGIN_REQUIRED", "DIRECTORY"),
+            Err(SourceFailure::DirectoryLocked)
+        ));
+        assert!(matches!(
+            denied("LOGIN_REQUIRED", "SUBSCRIPTION"),
+            Err(SourceFailure::SubscriptionRequired)
+        ));
+        assert!(matches!(
+            denied("LOGIN_REQUIRED", "UNLOCK"),
+            Err(SourceFailure::UnlockRequired)
+        ));
+        assert!(matches!(
+            denied("LOGIN_REQUIRED", "other"),
+            Err(SourceFailure::LoginRequired)
+        ));
+    }
+
     fn response(code: &str, status: Option<u16>) -> Result<Value> {
         checked(json!({"ok": false, "error": {"code": code, "status": status}}))
     }
@@ -714,5 +794,35 @@ mod request_failure_tests {
             response("HTTP", None),
             Err(SourceFailure::Unavailable)
         ));
+    }
+}
+
+#[cfg(test)]
+mod page_publication_tests {
+    use super::*;
+
+    #[test]
+    fn pending_copy_is_private_until_publication_and_retargeting_fails() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let other = root.join("other");
+        fs::create_dir(&other).unwrap();
+        let path = root.join("page");
+        fs::write(&path, b"old").unwrap();
+        let stage = || stage_file(&root, |f| f.write_all(b"new")).unwrap();
+        let file = stage();
+        assert_eq!(fs::read(&path).unwrap(), b"old");
+        assert!(publish_page(&other, "page", file).is_err());
+        assert!(!other.join("page").exists());
+        assert_eq!(fs::read(&path).unwrap(), b"old");
+        let file = stage();
+        fs::remove_file(file.path()).unwrap();
+        let replacement = file.path().to_owned();
+        fs::write(&replacement, b"replacement").unwrap();
+        assert!(publish_page(&root, "page", file).is_err());
+        assert_eq!(fs::read(replacement).unwrap(), b"replacement");
+        assert_eq!(fs::read(&path).unwrap(), b"old");
+        publish_page(&root, "page", stage()).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"new");
     }
 }

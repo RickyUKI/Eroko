@@ -28,7 +28,7 @@ type Response = http::Response<hyper::body::Incoming>;
 
 #[derive(Clone, Eq, PartialEq, Hash)]
 pub(super) struct PoolKey {
-    // A plugin's current-thread runtime stops polling when the invocation returns.
+    // A socket driver belongs to its runtime even if callers share a Transport.
     pub runtime: tokio::runtime::Id,
     pub partition: u64,
     pub scheme: String,
@@ -605,6 +605,41 @@ mod tests {
             },
         );
         peer
+    }
+
+    #[test]
+    fn a_later_worker_can_send_on_the_first_workers_connection() {
+        use tokio::io::AsyncWriteExt;
+        let (pool, epoch, mut peer) = std::thread::spawn(|| {
+            let pool = ConnectionPool::default();
+            let epoch = CancellationToken::new();
+            let io = crate::shared_runtime().unwrap();
+            let peer = io.block_on(seed_h1(&pool, &epoch));
+            (pool, epoch, peer)
+        })
+        .join()
+        .unwrap();
+        crate::shared_runtime().unwrap().block_on(async {
+            let server = tokio::spawn(async move {
+                receive(&mut peer).await;
+                peer.write_all(b"HTTP/1.1 204 No Content\r\n\r\n")
+                    .await
+                    .unwrap();
+            });
+            let (response, _, _) = pool
+                .exchange(
+                    key(),
+                    &epoch,
+                    true,
+                    true,
+                    |_| Ok(http::Request::new(Full::new(Bytes::new()))),
+                    || async { panic!("same runtime, origin and epoch should reuse the socket") },
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), 204);
+            server.await.unwrap();
+        });
     }
 
     #[tokio::test]

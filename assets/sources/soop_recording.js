@@ -102,7 +102,7 @@ Park.register({
   "key": "soop_recording",
   "name": "SOOP 录播",
   "description": "韩国性感舞蹈与比基尼录播，按原站标签筛选",
-  version: '0.0.9', minAppVersion: '0.13.6',
+  version: '0.0.10', minAppVersion: '0.13.6',
   "type": "video",
   "category": "recording",
   "FILE_TYPE": "REVIEW"
@@ -199,7 +199,7 @@ Park.register({
     if (String(data.title_no) !== id) throw Park.error('NOT_FOUND', '视频不存在');
     if (!this.matchesFocus(data)) throw Park.error('UNSUPPORTED', '视频内容不符合本站点范围');
     if (data.adult_status === 'notLogin' || data.sub_upload_type || data.is_paid || data.is_ppv) {
-      throw Park.error('LOGIN_REQUIRED', '视频需要原站认证或订阅');
+      throw Park.error('LOGIN_REQUIRED', '视频需要原站认证或订阅', {access: 'SUBSCRIPTION'});
     }
     if (data.flag !== 'SUCCEED' || Number(data.is_public) !== 1) throw Park.error('UNSUPPORTED', '视频暂不可播放');
     if (!data.title || !Array.isArray(data.files)) throw Park.error('PARSE', '视频数据无效');

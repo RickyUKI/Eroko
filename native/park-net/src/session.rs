@@ -1,6 +1,6 @@
 use crate::Error;
 use cookie_store::CookieStore;
-use http::{header::SET_COOKIE, HeaderMap};
+use http::{HeaderMap, HeaderValue};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -146,6 +146,25 @@ pub struct SiteWindow {
     snapshot: Mutex<CookieStore>,
 }
 impl SiteWindow {
+    /// Match a user-opened work to a later playback read. This is only an
+    /// identity, never a verification target or a manual-read capability.
+    pub fn with_original_91_partition(mut self, address: &Url, digest: &str) -> Self {
+        if !self.login
+            && self.verification.is_none()
+            && self.session.owner.as_ref() == "porn91"
+            && address
+                .as_str()
+                .strip_prefix("https://91porn.com/view_video.php?viewkey=")
+                .is_some_and(|id| {
+                    (5..=64).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric())
+                })
+            && self.allowed(address)
+        {
+            self.browser_partition = self.session.browser_partition(digest, address);
+        }
+        self
+    }
+
     pub fn with_browser_partition(mut self, digest: &str, scope: &Arc<crate::ReadScope>) -> Self {
         self.browser_partition = self.verification.as_ref().and_then(|url| {
             self.session
@@ -316,6 +335,7 @@ static NEXT_SESSION_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::Atomic
 #[derive(Clone)]
 pub struct Session {
     pub(crate) id: u64,
+    owner: Arc<str>,
     part: Arc<Mutex<Partition>>,
     pub(crate) purpose: Purpose,
     pub(crate) request_headers: HeaderMap,
@@ -705,19 +725,17 @@ impl Session {
     pub(crate) fn accept(
         &self,
         url: &Url,
-        headers: &HeaderMap,
-        epoch: &CancellationToken,
+        cookies: &[HeaderValue],
+        check: impl Fn() -> Result<(), Error>,
     ) -> Result<(), Error> {
-        let mut state = self.lock()?;
-        if epoch.is_cancelled() {
-            return Err(Error::Cancelled);
-        }
-        if !self.purpose.credentials() || !headers.contains_key(SET_COOKIE) {
+        if !self.purpose.credentials() || cookies.is_empty() {
             return Ok(());
         }
-        let mut next = state.jar.clone();
+        let mut state = self.lock()?;
+        check()?;
+        let mut next = None;
         let mut changed = false;
-        for raw in headers.get_all(SET_COOKIE) {
+        for raw in cookies {
             let Some(cookie) = raw
                 .to_str()
                 .ok()
@@ -739,11 +757,26 @@ impl Session {
             {
                 continue;
             }
-            if next.insert_raw(&cookie, url).is_ok() {
+            let Ok(candidate) = cookie_store::Cookie::try_from_raw_cookie(&cookie, url) else {
+                continue;
+            };
+            let Some(domain) = candidate.domain.as_cow() else {
+                continue;
+            };
+            // Compare effective path, domain and absolute expiration,
+            // including renewed Max-Age. Raw cookie equality omits SameSite.
+            let jar = next.as_ref().unwrap_or(&state.jar);
+            let old = jar.get(&domain, candidate.path.as_ref(), candidate.name());
+            if old.is_some_and(|c| c == &candidate && c.same_site() == candidate.same_site()) {
+                continue;
+            }
+            let pending = next.get_or_insert_with(|| state.jar.clone());
+            if pending.insert(candidate.into_owned(), url).is_ok() {
                 changed = true;
             }
         }
-        if changed {
+        if let Some(next) = next.filter(|_| changed) {
+            check()?;
             state.commit(next)?;
         }
         Ok(())
@@ -810,6 +843,7 @@ impl Sessions {
         };
         let session = Session {
             id: NEXT_SESSION_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            owner: Arc::from(owner),
             request_headers: HeaderMap::new(),
             user_agent: None,
             part: Arc::new(Mutex::new(Partition {
@@ -831,6 +865,138 @@ impl Sessions {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn repeated_cookie_skips_persistence_but_preserves_changes_and_deletion() {
+        park_storage::privacy::install(vec![7; 32]).unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let session = Sessions::new(root.path())
+            .partition("demo", Purpose::Source)
+            .unwrap();
+        let url = Url::parse("https://demo.example/").unwrap();
+        let token = session.token().unwrap();
+        let add = |s| session.accept(&url, &[HeaderValue::from_static(s)], || Ok(()));
+        let initial = "sid=demo; Path=/; Secure; HttpOnly; SameSite=Strict";
+        add(initial).unwrap();
+        // A duplicate must succeed even with no writable storage.
+        let file = tempfile::NamedTempFile::new_in(root.path()).unwrap();
+        let dir = session
+            .lock()
+            .unwrap()
+            .directory
+            .replace(file.path().into());
+        add(initial).unwrap();
+        session.lock().unwrap().directory = dir;
+        add("sid=demo; Path=/; Secure; HttpOnly; SameSite=Lax").unwrap();
+        assert_eq!(
+            session
+                .lock()
+                .unwrap()
+                .jar
+                .get("demo.example", "/", "sid")
+                .unwrap()
+                .same_site(),
+            Some(cookie::SameSite::Lax)
+        );
+        session
+            .accept(
+                &url,
+                &[
+                    HeaderValue::from_static("sid=changed; Path=/"),
+                    HeaderValue::from_static(initial),
+                ],
+                || Ok(()),
+            )
+            .unwrap();
+        assert_eq!(session.header(&url, &token).unwrap(), "sid=demo");
+        let subdomain = Url::parse("https://sub.demo.example/").unwrap();
+        assert_eq!(session.header(&subdomain, &token).unwrap(), "");
+        add("sid=demo; Domain=demo.example; Path=/; Secure; HttpOnly; SameSite=Strict").unwrap();
+        assert_eq!(session.header(&subdomain, &token).unwrap(), "sid=demo");
+        add("sid=demo; Path=/; Max-Age=0").unwrap();
+        assert_eq!(session.header(&url, &token).unwrap(), "");
+    }
+
+    #[test]
+    fn original_91_matches_playback_but_cannot_finish_or_survive_account_changes() {
+        park_storage::privacy::install(vec![7; 32]).unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let sessions = Sessions::new(root.path());
+        let session = sessions.partition("porn91", Purpose::Source).unwrap();
+        let page = Url::parse("https://91porn.com/view_video.php?viewkey=Abc12").unwrap();
+        let digest = "a".repeat(64);
+        let open = || {
+            session
+                .site_window(vec!["91porn.com".into()], false)
+                .unwrap()
+                .with_original_91_partition(&page, &digest)
+        };
+        let grant = open();
+        let expected = session.browser_partition(&digest, &page).unwrap();
+        assert_eq!(grant.browser_partition(), Some(expected.as_str()));
+        assert_ne!(
+            session.browser_partition(&"b".repeat(64), &page).unwrap(),
+            expected
+        );
+        assert!(grant.verification.is_none() && grant.manual_read.upgrade().is_none());
+        assert!(grant.finish_login(&page, &[]).is_err());
+        assert!(grant.finish_verification(&page, &[], "Demo-UA").is_err());
+        session.login_completed().unwrap();
+        assert!(grant.browser_partition().is_none());
+        let logged_in = open();
+        assert_ne!(logged_in.browser_partition().unwrap(), expected);
+        session.clear().unwrap();
+        assert!(logged_in.browser_partition().is_none());
+    }
+
+    #[test]
+    fn original_91_requires_its_own_read_only_window_and_exact_work_route() {
+        park_storage::privacy::install(vec![7; 32]).unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let sessions = Sessions::new(root.path());
+        let session = sessions.partition("porn91", Purpose::Source).unwrap();
+        let domains = vec!["91porn.com".into(), "example.org".into()];
+        let page = Url::parse("https://91porn.com/view_video.php?viewkey=Abc12").unwrap();
+        let digest = "a".repeat(64);
+        for window in [
+            session.site_window(domains.clone(), true).unwrap(),
+            session.verification_window(&page, domains.clone()).unwrap(),
+            session
+                .site_window(vec!["example.org".into()], false)
+                .unwrap(),
+            sessions
+                .partition("other", Purpose::Source)
+                .unwrap()
+                .site_window(domains.clone(), false)
+                .unwrap(),
+        ] {
+            assert!(window
+                .with_original_91_partition(&page, &digest)
+                .browser_partition()
+                .is_none());
+        }
+        for relative in [
+            "https://example.org/view_video.php?viewkey=Abc12",
+            "https://sub.91porn.com/view_video.php?viewkey=Abc12",
+            "/",
+            "/v.php?viewkey=Abc12",
+            "?viewkey=Abc1",
+            "?viewkey=Abc12_",
+            "?viewkey=Abc12&other=1",
+            "?viewkey=Abc%31%32",
+            "#other",
+            &format!("?viewkey={}", "a".repeat(65)),
+        ] {
+            let url = page.join(relative).unwrap();
+            assert!(session
+                .site_window(domains.clone(), false)
+                .unwrap()
+                .with_original_91_partition(&url, &digest)
+                .browser_partition()
+                .is_none());
+        }
+    }
+
     #[test]
     fn browser_partition_is_bound_to_owner_origin_installation_and_epoch() {
         park_storage::privacy::install(vec![7; 32]).unwrap();

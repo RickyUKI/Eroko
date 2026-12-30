@@ -1,6 +1,6 @@
 use super::*;
 use crate::{ChapterImages, ChapterKey, ProgressStore};
-use park_media::{ImagePool, ImageTicket, Priority, RemoteImages, ResolvedImage, Route};
+use park_media::{ImagePool, ImageTarget, ImageTicket, Priority, RemoteImages, ResolvedImage, Route};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{fs::File, io::Read, path::Path};
@@ -71,7 +71,8 @@ impl RemoteChapter {
         let browser_session = page["url"]
             .as_str()
             .and_then(|url| self.loader.browser_session_for(url));
-        self.loader.load(&stable, strips, crop, Route { host, browser_session }, priority, move |retry, token| {
+        let target = ImageTarget::Chapter { pages: self.pages.len() };
+        self.loader.load(&stable, strips, crop, Route { host, browser_session }, priority, target, move |retry, token| {
             if page["url"].as_str().is_some_and(|url| !url.is_empty()) {
                 return ResolvedImage::from_page(&page, &[&headers, &page["headers"]]);
             }

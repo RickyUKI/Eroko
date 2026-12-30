@@ -8,16 +8,16 @@ import UIKit
 import AppKit
 #endif
 
-private struct ChapterMatch: Identifiable {
+private struct ChapterMatch: Identifiable, Sendable {
   let id: Int
   let excerpt: String
 
-  static func find(_ query: String, in body: NSString) -> [ChapterMatch] {
+  nonisolated static func find(_ query: String, in body: NSString) -> [ChapterMatch] {
     let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !term.isEmpty else { return [] }
     var offset = 0
     var found: [ChapterMatch] = []
-    while offset < body.length && found.count < 500 {
+    while offset < body.length && found.count < 500 && !Task.isCancelled {
       let range = body.range(of: term, options: [.literal, .caseInsensitive],
                              range: NSRange(location: offset, length: body.length - offset))
       guard range.location != NSNotFound, range.length > 0 else { break }
@@ -218,6 +218,91 @@ private enum NovelNotePanel: String, Identifiable {
   var id: Self { self }
 }
 
+@MainActor private struct ChapterSearch: View {
+  let text: String
+  let tr: (String) -> String
+  let close: () -> Void
+  let select: (Int) -> Void
+  @Environment(\.colorScheme) private var colors
+  @State private var query = ""
+  @State private var results: [ChapterMatch] = []
+  @State private var completed: Request?
+  private struct Request: Equatable {
+    let query: String
+    let text: String
+  }
+
+  var body: some View {
+    let request = Request(query: query, text: text)
+    VStack(spacing: 0) {
+      ParkTitleBar(backTitle: tr("取消"), title: tr("本章搜索"), back: close)
+        .keyboardShortcut(.cancelAction)
+      ParkSearchField(title: tr("搜索正文"), text: $query, clearTitle: tr("清除"), submit: {})
+        .padding(.horizontal, ParkGap.page)
+      if !query.isEmpty && completed == request && results.isEmpty {
+        ParkEmptyState(icon: "magnifyingglass", title: tr("没有结果"))
+      }
+      List(completed == request ? results : []) { hit in
+        Button {
+          select(hit.id)
+        } label: {
+          HStack(spacing: 12) {
+            Text(hit.excerpt).lineSpacing(4).multilineTextAlignment(.leading).frame(maxWidth: .infinity, alignment: .leading)
+            Image(systemName: "arrow.turn.down.right").foregroundStyle(NextTheme.tint(colors))
+          }.frame(minHeight: 48).contentShape(Rectangle())
+        }.buttonStyle(.plain).parkListRow(.regular)
+      }.parkInsetList()
+    }.nextCanvas()
+    .task(id: request) {
+      guard !request.query.isEmpty else {
+        completed = nil
+        results = []
+        return
+      }
+      do { try await Task.sleep(for: .milliseconds(150)) } catch { return }
+      let search = Task.detached(priority: .userInitiated) {
+        ChapterMatch.find(request.query, in: request.text as NSString)
+      }
+      let hits = await withTaskCancellationHandler { await search.value } onCancel: { search.cancel() }
+      guard !Task.isCancelled else { return }
+      results = hits
+      completed = request
+    }
+    #if os(macOS)
+      .frame(minWidth: 480, minHeight: 320)
+    #endif
+  }
+}
+
+// Keep a single page on the main actor. A replacement presentation installs
+// a new immutable NSString. Control visibility and speech ticks reuse CTLines.
+@MainActor private final class NovelPageCache {
+  private struct Layout: Equatable {
+    let cursor: Int
+    let box: CGSize
+    let fontSize: CGFloat
+    let face: String?
+    let bold, indent, justify: Bool?
+    let spacing, lineHeight, paragraphGap: Double?
+  }
+  private var last: (text: NSString, layout: Layout, start: Int, page: NovelPage)?
+
+  func current(_ text: NSString, cursor: Int, box: CGSize, font: CGFloat,
+               style: NovelPreferences?) -> (Int, NovelPage) {
+    let layout = Layout(cursor: cursor, box: box, fontSize: font, face: style?.novelFont,
+                        bold: style?.novelBold, indent: style?.novelIndent, justify: style?.novelJustify,
+                        spacing: style?.novelLetterSpacing, lineHeight: style?.novelLineHeight,
+                        paragraphGap: style?.novelParagraphGap)
+    if let last, last.text === text, last.layout == layout { return (last.start, last.page) }
+    let start = cursor > 0 && cursor == text.length
+      ? NovelPage(text: text, cursor: cursor, box: box, fontSize: font, style: style, backwards: true).next
+      : cursor
+    let page = NovelPage(text: text, cursor: start, box: box, fontSize: font, style: style)
+    last = (text, layout, start, page)
+    return (start, page)
+  }
+}
+
 @MainActor struct NovelReader: View {
   let session: ProgressSession
   let key: ChapterKey
@@ -255,7 +340,7 @@ private enum NovelNotePanel: String, Identifiable {
   @Environment(\.layoutDirection) private var direction
   @State private var seeking = false
   @State private var percent = 0.0
-  @State private var query = ""
+  @State private var pageCache = NovelPageCache()
   @State private var notePanel: NovelNotePanel?
   @State private var error: NovelFailure?
   @State private var retry = 0
@@ -429,7 +514,7 @@ private enum NovelNotePanel: String, Identifiable {
       Button(tr("上一章")) { goToChapter(work.chapters[current - 1].id) }.disabled(current == 0)
       Button(tr("下一章")) { goToChapter(work.chapters[current + 1].id) }.disabled(current + 1 >= work.chapters.count)
     }
-    Button { query = ""; searchingChapter = true } label: {
+    Button { searchingChapter = true } label: {
       Label(tr("本章搜索"), systemImage: "magnifyingglass")
     }
     if style?.novelShowStatus == false {
@@ -559,10 +644,7 @@ private enum NovelNotePanel: String, Identifiable {
     }
   }
   @ViewBuilder private func pagedPages(_ view:NovelPresentation,font:CGFloat) -> some View {
-    let start = cursor > 0 && Int(cursor) == text.length
-      ? NovelPage(text: text, cursor: Int(cursor), box: viewport, fontSize: font, style: style, backwards: true).next
-      : Int(cursor)
-    let page = NovelPage(text: text, cursor: start, box: viewport, fontSize: font, style: style)
+    let (start, page) = pageCache.current(text, cursor: Int(cursor), box: viewport, font: font, style: style)
     let canAdvance = viewport.width > 0 && viewport.height > 0 && pending == nil
       && page.next > Int(cursor) && page.next < text.length
     VStack(spacing:0) {
@@ -738,37 +820,16 @@ private enum NovelNotePanel: String, Identifiable {
       .frame(minWidth: 480, minHeight: 320)
     #endif
   }
-  @ViewBuilder private var searchSheet: some View {
-    VStack(spacing: 0) {
-      ParkTitleBar(backTitle: tr("取消"), title: tr("本章搜索"), back: { searchingChapter = false })
-        .keyboardShortcut(.cancelAction)
-      ParkSearchField(title: tr("搜索正文"), text: $query, clearTitle: tr("清除"), submit: {})
-        .padding(.horizontal, ParkGap.page)
-      let matches = ChapterMatch.find(query, in: (document?.text ?? "") as NSString)
-      if !query.isEmpty && matches.isEmpty { ParkEmptyState(icon: "magnifyingglass", title: tr("没有结果")) }
-      List(matches) { hit in
-        Button {
-          searchingChapter = false
-          jump(Int32(clamping: hit.id))
-        } label: {
-          HStack(spacing: 12) {
-            Text(hit.excerpt).lineSpacing(4).multilineTextAlignment(.leading).frame(maxWidth: .infinity, alignment: .leading)
-            Image(systemName: "arrow.turn.down.right").foregroundStyle(NextTheme.tint(colors))
-          }.frame(minHeight: 48).contentShape(Rectangle())
-        }.buttonStyle(.plain).parkListRow(.regular)
-      }.parkInsetList()
-    }.nextCanvas()
-    #if os(macOS)
-      .frame(minWidth: 480, minHeight: 320)
-    #endif
+  private var searchSheet: some View {
+    ChapterSearch(text: document?.text ?? "", tr: tr, close: { searchingChapter = false }) {
+      searchingChapter = false
+      jump(Int32(clamping: $0))
+    }
   }
   @ViewBuilder private func notesSheet(_ panel:NovelNotePanel) -> some View {
     if let view, let document {
       let font = CGFloat(fontSize) * fontScale
-      let start = cursor > 0 && Int(cursor) == text.length
-        ? NovelPage(text: text, cursor: Int(cursor), box: viewport, fontSize: font, style: style, backwards: true).next
-        : Int(cursor)
-      let page = NovelPage(text: text, cursor: start, box: viewport, fontSize: font, style: style)
+      let (start, page) = pageCache.current(text, cursor: Int(cursor), box: viewport, font: font, style: style)
       NovelNotesView(session: session, key: key, work: work, panel: panel,
                      page: page.content, original: document.text, pageStart: start, anchor: sourcePosition,
                      presentation: view, tr: tr, close: { notePanel = nil }) { note in
@@ -861,6 +922,7 @@ private enum NovelNotePanel: String, Identifiable {
   }
 
   private func resize(to value: Double) {
+    guard pending == nil, value != fontSize else { return }
     pending = Task {
       defer { pending = nil }
       do {

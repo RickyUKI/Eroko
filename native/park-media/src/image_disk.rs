@@ -1,15 +1,55 @@
 use crate::{prepare, Error, ImageAsset, PageFile};
 use sha2::{Digest, Sha256};
 use std::{
+    collections::VecDeque,
     fs,
     io::{Read, Write},
     path::{Path, PathBuf},
     sync::Mutex,
-    time::{Duration, SystemTime},
+    time::{Duration, Instant, SystemTime},
 };
 use tokio_util::sync::CancellationToken;
 
 static DISK: Mutex<()> = Mutex::new(());
+// Serialize publication and clear, but let cache hits pin an inode while a
+// writer scans the tree. Removals only make the estimate conservative.
+static WRITER: Mutex<Option<Budget>> = Mutex::new(None);
+struct Budget {
+    root: PathBuf,
+    bytes: u64,
+    measured: Instant,
+}
+impl Budget {
+    fn charge(&mut self, root: &Path, len: u64, limit: u64) -> bool {
+        self.bytes = self.bytes.saturating_add(len);
+        self.root == root
+            && self.bytes <= limit
+            && self.measured.elapsed() < Duration::from_secs(60)
+    }
+}
+
+// Only remember the dimensions of fully validated bytes, never the image
+// itself. A corrupted file, replacement or cold start goes through prepare.
+struct VerifiedImage {
+    digest: Vec<u8>,
+    width: u32,
+    height: u32,
+    format: image::ImageFormat,
+}
+static VERIFIED: Mutex<VecDeque<VerifiedImage>> = Mutex::new(VecDeque::new());
+fn remember(digest: Vec<u8>, asset: &ImageAsset) {
+    if let Ok(mut known) = VERIFIED.lock() {
+        if known.len() >= 512 {
+            known.pop_front();
+        }
+        known.push_back(VerifiedImage {
+            digest,
+            width: asset.width,
+            height: asset.height,
+            format: asset.format,
+        });
+    }
+}
 static GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 const MAX_IMAGE: u64 = 20 * 1024 * 1024;
 
@@ -17,16 +57,21 @@ const MAX_IMAGE: u64 = 20 * 1024 * 1024;
 pub fn cache_bytes(cache: &Path, home: bool, clear: bool) -> std::io::Result<u64> {
     use std::io::{Error, ErrorKind};
     use std::sync::atomic::Ordering;
+    let mut writer = WRITER.lock().map_err(|_| Error::other("cache_lock"))?;
     let _guard = DISK.lock().map_err(|_| Error::other("cache_lock"))?;
+    if clear && !home {
+        *writer = None;
+        GENERATION.fetch_add(1, Ordering::SeqCst);
+        if let Ok(mut known) = VERIFIED.lock() {
+            known.clear();
+        }
+    }
     let root = cache.join("park_cache");
     match fs::symlink_metadata(&root) {
         Ok(meta) if meta.is_dir() => (),
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(0),
         Ok(_) => return Err(Error::new(ErrorKind::InvalidData, "cache_root")),
         Err(e) => return Err(e),
-    }
-    if clear && !home {
-        GENERATION.fetch_add(1, Ordering::SeqCst);
     }
     let names: &[&str] = if home {
         &["home_metadata"]
@@ -140,16 +185,45 @@ impl ImageCacheEntry {
             f
         };
         let mut snapshot = tempfile::NamedTempFile::new_in(cache).map_err(|_| Error::Storage)?;
-        std::io::copy(&mut (&f).take(MAX_IMAGE + 1), &mut snapshot).map_err(|_| Error::Storage)?;
+        let len = std::io::copy(&mut (&f).take(MAX_IMAGE + 1), &mut snapshot)
+            .map_err(|_| Error::Storage)?;
+        if !(1..=MAX_IMAGE).contains(&len) {
+            return Ok(None);
+        }
         if token.is_cancelled() {
             return Err(Error::Cancelled);
         }
         let fingerprint = checksum(snapshot.path())?;
-        match prepare(PageFile::Temporary(snapshot), 0, false, cache, token) {
+        let known = VERIFIED.lock().ok().and_then(|items| {
+            items
+                .iter()
+                .rev()
+                .find(|img| img.digest == fingerprint)
+                .map(|img| (img.width, img.height, img.format))
+        });
+        let file = PageFile::Temporary(snapshot);
+        let result = if let Some((width, height, format)) = known {
+            Ok(ImageAsset {
+                file,
+                width,
+                height,
+                format,
+                temporary_bytes: len,
+            })
+        } else {
+            prepare(file, 0, false, cache, token)
+        };
+        match result {
+            Ok(_) if token.is_cancelled() => Err(Error::Cancelled),
             Ok(asset) => {
+                if known.is_none() {
+                    remember(fingerprint, &asset);
+                }
                 // Refresh recently viewed covers at most once an hour, only on this inode.
                 if f.metadata().and_then(|m| m.modified()).is_ok_and(|stamp| {
-                    stamp.elapsed().is_ok_and(|age| age >= Duration::from_secs(3600))
+                    stamp
+                        .elapsed()
+                        .is_ok_and(|age| age >= Duration::from_secs(3600))
                 }) {
                     let _ = f.set_modified(SystemTime::now());
                 }
@@ -172,10 +246,21 @@ impl ImageCacheEntry {
         }
     }
     pub fn store(&self, bytes: &[u8], token: &CancellationToken) {
+        self.store_image(bytes, token, None);
+    }
+
+    pub(crate) fn store_image(
+        &self,
+        bytes: &[u8],
+        token: &CancellationToken,
+        original: Option<&ImageAsset>,
+    ) {
         if bytes.len() as u64 > self.limit || token.is_cancelled() {
             return;
         }
-        let Ok(_guard) = DISK.lock() else { return };
+        let Ok(mut writer) = WRITER.lock() else {
+            return;
+        };
         if self.generation != GENERATION.load(std::sync::atomic::Ordering::SeqCst) {
             return;
         }
@@ -187,11 +272,27 @@ impl ImageCacheEntry {
         if temp.write_all(bytes).is_err() || token.is_cancelled() {
             return;
         }
-        if temp.persist(path).is_ok() {
-            self.trim()
+        {
+            let Ok(_guard) = DISK.lock() else { return };
+            if temp.persist(path).is_err() {
+                return;
+            }
+        }
+        if let Some(asset) = original {
+            remember(Sha256::digest(bytes).to_vec(), asset);
+        }
+        if !writer
+            .as_mut()
+            .is_some_and(|b| b.charge(&self.root, bytes.len() as u64, self.limit))
+        {
+            *writer = Some(Budget {
+                root: self.root.clone(),
+                bytes: self.trim(),
+                measured: Instant::now(),
+            });
         }
     }
-    fn trim(&self) {
+    fn trim(&self) -> u64 {
         let mut images = Vec::new();
         let mut bytes = 0u64;
         let mut media = 0u64;
@@ -241,17 +342,19 @@ impl ImageCacheEntry {
         }
         let budget = self.limit.saturating_sub(media);
         if bytes <= budget {
-            return;
+            return bytes.saturating_add(media);
         }
         images.sort_unstable();
         for (_, file, len) in images {
             if bytes <= budget / 5 * 4 {
                 break;
             }
+            let Ok(_guard) = DISK.lock() else { break };
             if fs::remove_file(file).is_ok() {
                 bytes = bytes.saturating_sub(len)
             }
         }
+        bytes.saturating_add(media)
     }
 }
 pub fn checksum(path: &Path) -> Result<Vec<u8>, Error> {
@@ -261,4 +364,41 @@ pub fn checksum(path: &Path) -> Result<Vec<u8>, Error> {
     let mut digest = Sha256::new();
     std::io::copy(&mut f, &mut digest).map_err(|_| Error::Storage)?;
     Ok(digest.finalize().to_vec())
+}
+
+#[test]
+fn disk_estimate_rechecks_limits_and_distinguishes_roots() {
+    let root = Path::new("a");
+    let mut budget = Budget {
+        root: root.to_owned(),
+        bytes: 4,
+        measured: Instant::now(),
+    };
+    assert!(budget.charge(root, 5, 10));
+    assert!(!budget.charge(root, 2, 10));
+    assert!(!budget.charge(Path::new("b"), 1, 50));
+}
+
+#[test]
+fn cache_hit_revalidates_replaced_bytes_and_invalidates_after_clear() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let token = CancellationToken::new();
+    let entry = ImageCacheEntry::new(dir, "test", "image", &serde_json::Value::Null, 4096);
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::new_rgb8(2, 3)
+        .write_to(&mut bytes, image::ImageFormat::Png)
+        .unwrap();
+    entry.store(bytes.get_ref(), &token);
+    for _ in 0..2 {
+        let image = entry.read(dir, &token).unwrap().unwrap();
+        assert_eq!((image.width, image.height), (2, 3));
+    }
+    let path = entry.path(false).unwrap();
+    fs::write(&path, &bytes.get_ref()[..35]).unwrap();
+    assert!(entry.read(dir, &token).unwrap().is_none());
+    assert!(!path.exists());
+    cache_bytes(dir, false, true).unwrap();
+    entry.store(bytes.get_ref(), &token);
+    assert!(!path.exists());
 }

@@ -158,8 +158,20 @@ function publishedSources(previousIndex) {
   return published;
 }
 
+const channelNames = new Map([
+  ['sources', 'Eroko Sources'],
+  ['reverse-search', 'Eroko Reverse Search'],
+  ['metadata', 'Eroko Metadata'],
+]);
+
 export async function generateIndex({ root = defaultRoot, commit, previousIndex, channel = 'sources' } = {}) {
-  if (!['sources', 'reverse-search', 'metadata'].includes(channel)) throw new Error('无效发布频道');
+  if (!channelNames.has(channel)) throw new Error('无效发布频道');
+  const previous = new Map([[channel, previousIndex]]);
+  return (await generateIndexes({ root, commit, previous })).get(channel);
+}
+
+// Probe each script once. Version checks still use that channel's own history.
+export async function generateIndexes({ root = defaultRoot, commit, previous = new Map() } = {}) {
   if (!isCommit(commit)) {
     throw new Error('commit 必须是源码提交的完整 40 位小写十六进制 SHA');
   }
@@ -172,9 +184,13 @@ export async function generateIndex({ root = defaultRoot, commit, previousIndex,
   if (!Number.isSafeInteger(runtimeApi) || runtimeApi < 1 || index.apiVersion !== runtimeApi) {
     throw new Error(`清单 apiVersion ${index.apiVersion} 与运行时 API ${runtimeApi} 不一致`);
   }
-  const published = publishedSources(previousIndex);
+  const published = new Map();
+  const indexes = new Map();
+  for (const [channel, name] of channelNames) {
+    published.set(channel, publishedSources(previous.get(channel)));
+    indexes.set(channel, { name, apiVersion: runtimeApi, sources: [] });
+  }
   const keys = new Set();
-  const sources = [];
   for (const entry of index.sources) {
     const key = requiredText(entry?.key, '清单 key');
     if (!isSourceKey(key)) throw new Error(`无效 key：${key}`);
@@ -243,12 +259,11 @@ export async function generateIndex({ root = defaultRoot, commit, previousIndex,
     }
     const digest = sha256(code);
     const sourceChannel = manifest.metadataOnly ? 'metadata' : manifest.reverseSearchOnly ? 'reverse-search' : 'sources';
-    if (channel !== sourceChannel) continue;
-    const previous = published.get(key);
-    if (previous) {
-      const comparison = compareVersions(entry.version, previous.version);
-      if (comparison < 0) throw new Error(`${key} 禁止降版：${previous.version} → ${entry.version}`);
-      if (comparison === 0 && digest !== previous.sha256.toLowerCase()) {
+    const prior = published.get(sourceChannel).get(key);
+    if (prior) {
+      const comparison = compareVersions(entry.version, prior.version);
+      if (comparison < 0) throw new Error(`${key} 禁止降版：${prior.version} → ${entry.version}`);
+      if (comparison === 0 && digest !== prior.sha256.toLowerCase()) {
         throw new Error(`${key} 同版本 ${entry.version} 的脚本内容已改变，请同时提升脚本和清单版本`);
       }
     }
@@ -258,7 +273,7 @@ export async function generateIndex({ root = defaultRoot, commit, previousIndex,
           ? [[locale, {[entry.name]: messages[entry.name]}]]
           : []),
     );
-    sources.push({
+    indexes.get(sourceChannel).sources.push({
       key, name: entry.name, version: entry.version, description: entry.description,
       ...(Object.keys(nameTranslations).length ? {i18n: nameTranslations} : {}),
       category: entry.category,
@@ -270,8 +285,7 @@ export async function generateIndex({ root = defaultRoot, commit, previousIndex,
       sha256: digest, apiVersion: runtimeApi, minAppVersion: manifest.minAppVersion,
     });
   }
-  const name = channel === 'metadata' ? 'Eroko Metadata' : channel === 'reverse-search' ? 'Eroko Reverse Search' : 'Eroko Sources';
-  return { name, apiVersion: runtimeApi, sources };
+  return indexes;
 }
 
 async function main() {

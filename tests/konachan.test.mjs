@@ -204,6 +204,35 @@ test('Konachan validates IDs and media, loads original resolution, and falls bac
   assert.ok(requests.every(req => req.mode === 'browser' && req.params.tags === 'id:42' && req.params.limit === '1'));
 });
 
+test('Konachan keeps the original and safe alternate images on direct and cached reads', async t => {
+  const row = {...post(987655), width: 6400, height: 4024, file_size: 21378474,
+    jpeg_url: '/jpeg/987655/night sky.jpg', sample_url: '//cdn.konachan.com/sample/987655.jpg'};
+  const requests = respond(t, () => [row]);
+  const expected = [{url: origin + '/image/987655/night%20sky.png', width: 6400, height: 4024,
+    fallbacks: [origin + '/jpeg/987655/night%20sky.jpg', 'https://cdn.konachan.com/sample/987655.jpg']}];
+  assert.deepEqual((await call('chapter', '987655', '_')).pages, expected);
+  await call('feed', 'latest', {page: 1});
+  assert.deepEqual((await call('chapter', '987655', '_')).pages, expected);
+  assert.equal(requests.length, 2);
+});
+
+test('Konachan never uses duplicate, off-site or preview URLs as alternate pages', async t => {
+  const row = {...post(987656), jpeg_url: '/jpeg/987656.jpg', sample_url: origin + '/jpeg/987656.jpg'};
+  respond(t, () => [row]);
+  const page = async () => (await call('chapter', '987656', '_')).pages[0];
+  assert.deepEqual((await page()).fallbacks, [origin + '/jpeg/987656.jpg']);
+  row.sample_url = 'https://konachan.com.example.org/other.jpg';
+  row.jpeg_url = row.file_url;
+  assert.equal((await page()).fallbacks, undefined);
+  delete row.file_url;
+  row.jpeg_url = '/jpeg/987656.jpg';
+  row.sample_url = '/sample/987656.jpg';
+  assert.deepEqual((await page()).fallbacks, [origin + '/sample/987656.jpg']);
+  delete row.jpeg_url;
+  delete row.sample_url;
+  await assert.rejects(call('chapter', '987656', '_'), {code: 'PARSE'});
+});
+
 test('Konachan reads comments for the requested post only', async t => {
   const comment = {id: 3, post_id: 42, creator: 'Guest', creator_id: 1, body: 'Demo'};
   const requests = respond(t, () => [comment]);

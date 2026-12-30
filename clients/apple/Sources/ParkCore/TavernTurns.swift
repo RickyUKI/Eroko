@@ -53,6 +53,26 @@ extension AuthorPlaylistFiles {
     }
 }
 
+// Only cache the current bundled dictionary, never prompts or user content.
+enum WorldbookTerms {
+    private static let cache = VersionedFileCache<(String, String)> { data in
+        guard let pack = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let locale = pack["locale"] as? String,
+              let words = pack["terms"] as? [String: Any] else { throw StorageError.InvalidTavernResource }
+        return (locale, String(decoding: try JSONSerialization.data(withJSONObject: words), as: UTF8.self))
+    }
+
+    static func read(resources: URL, locale: String) throws -> String {
+        guard ["ar", "en", "es", "ja", "ko", "ru", "zh-Hans", "zh-Hant"].contains(locale) else {
+            throw StorageError.InvalidTavernResource
+        }
+        let file = resources.appendingPathComponent("worldbook_terms").appendingPathComponent(locale + ".json")
+        let (language, json) = try cache.read(file)
+        guard language == locale else { throw StorageError.InvalidTavernResource }
+        return json
+    }
+}
+
 public extension ProgressSession {
     func beginTavernTurn(_ library:SourceLibrary,endpoint:String,session:LocalTavernSession,snapshot:TavernConversation,mode:TavernTurnMode,input:String)async throws->TavernTurn{
         guard directory==session.directory,input.utf8.count<=256*1024 else{throw StorageError.Conflict}
@@ -61,10 +81,7 @@ public extension ProgressSession {
         let language=try await privacySettings().language
         let copy=try CopyCatalog(locale:language.flatMap{$0.isEmpty ? nil : $0} ?? Locale.preferredLanguages.first ?? "en",pluginJson:nil)
         let locale=copy.locale()
-        guard ["ar","en","es","ja","ko","ru","zh-Hans","zh-Hant"].contains(locale) else{throw StorageError.InvalidTavernResource}
-        let bytes=try Data(contentsOf:library.resources.appendingPathComponent("worldbook_terms").appendingPathComponent(locale+".json"))
-        guard let pack=try JSONSerialization.jsonObject(with:bytes) as? [String:Any],pack["locale"] as? String==locale,let words=pack["terms"] as? [String:Any] else{throw StorageError.InvalidTavernResource}
-        let termJSON=String(decoding:try JSONSerialization.data(withJSONObject:words),as:UTF8.self)
+        let termJSON = try WorldbookTerms.read(resources: library.resources, locale: locale)
         let config:[String:Any]=["systemPrompt":s.prompt.isEmpty ? copy.text(key:"生成的所有内容请使用简体中文回复。",params:[:]) : s.prompt,"maxTokens":s.maxTokens,"contextTokens":s.contextTokens]
         let configJSON=String(decoding:try JSONSerialization.data(withJSONObject:config),as:UTF8.self)
         return try await AuthorPlaylistFiles.shared.beginTurn(session,snapshot:snapshot,mode:mode,input:input,config:configJSON,terms:termJSON,model:s.model,endpoint:endpoint)

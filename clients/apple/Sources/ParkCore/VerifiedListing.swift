@@ -213,6 +213,52 @@ public struct VerifiedDetail: Sendable {
     try await VerifiedListing.projection(in: view, address: address, script: documentScript, choicesOnly: true)
   }
 
+  struct Playing91: Decodable {
+    struct Opening: Decodable, Equatable {
+      let markup: String
+      let duration: Double
+    }
+    let markup: String
+    let offsetMS: Int64
+    let running: Bool
+    let duration: Double
+    var opening: Opening? = nil
+    var atStart: Bool? = nil
+    var upcoming: Opening? = nil
+
+    // Automatic switching needs a moving, full-length source. A genuinely
+    // short clip remains available for a user-initiated handoff.
+    func progressing(after previous: Self) -> Bool {
+      running && previous.running && duration > 30 && previous.duration > 30 &&
+        markup == previous.markup && offsetMS > previous.offsetMS && offsetMS - previous.offsetMS < 5000
+    }
+  }
+
+  @MainActor func playing91(in view: WKWebView, prepared: Bool = false, lead: Bool = false) async throws -> Playing91? {
+    guard source == "porn91", let url = URL(string: address), view.url == url, !view.isLoading,
+          !view.configuration.websiteDataStore.isPersistent else { return nil }
+    try await Rendered91Player.sample(in: view, url: url)
+    let script = lead ? VerifiedVideoPage.runningOpening91 :
+      (prepared ? VerifiedVideoPage.prepared91 : VerifiedVideoPage.playing91)
+    guard let result = try await VerifiedListing.projection(in: view, address: address, script: script),
+          let media = try? JSONDecoder().decode(Playing91.self, from: Data(result.utf8)),
+          (0..<315576000000).contains(media.offsetMS), media.markup.utf8.count <= 16384 else { return nil }
+    if lead {
+      guard !prepared, media.running, media.opening == nil, media.duration > 0, media.duration <= 30,
+            Double(media.offsetMS) < media.duration * 1000 else { return nil }
+    }
+    if let upcoming = media.upcoming {
+      guard lead, upcoming.duration > 30, upcoming.duration > 2 * media.duration,
+            upcoming.markup != media.markup, upcoming.markup.utf8.count <= 16384 else { return nil }
+    }
+    if let opening = media.opening {
+      guard prepared, !media.running, media.offsetMS == 0, media.duration > 30,
+            opening.duration > 0, opening.duration <= 30, media.duration > 2 * opening.duration,
+            opening.markup != media.markup, opening.markup.utf8.count <= 16384 else { return nil }
+    }
+    return media
+  }
+
   private var documentScript: String {
     source == "supjav" ? Self.script : VerifiedVideoPage.script(source: source, detail: true)
   }

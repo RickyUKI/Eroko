@@ -17,6 +17,7 @@ await build({
     sourcefile: 'runtime-polyfills.js',
   },
   bundle: true,
+  minify: true,
   platform: 'browser',
   format: 'iife',
   outfile: output,

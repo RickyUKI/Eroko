@@ -3,6 +3,25 @@ import XCTest
 @testable import ParkCore
 
 final class DiscoveryTests: XCTestCase {
+  func testSectionListingKeepsOriginalFieldsAndTypedSearchMetadata() throws {
+    struct Section: Decodable { let items: [SiteWork.Listing] }
+    struct Page: Decodable { let sections: [Section] }
+    let data = Data(#"""
+      {"sections":[{"items":[{"id":"1","title":"Other"},
+        {"id":"2","title":"Demo","code":"AB-2","rank":3,"date":1700012345000,
+         "presentation":"post","media":[{"previewOnly":true}],"extension":{"id":"002"}}]}]}
+      """#.utf8)
+    let page = try JSONDecoder().decode(Page.self, from: data)
+    let seed = SiteWork.ListingSeed(bytes: data, section: 0, index: 1)
+    let work = page.sections[0].items[1].work(source: "demo", ranking: true, seed: seed)
+    XCTAssertEqual(work.listingCode, "AB-2")
+    XCTAssertEqual(work.listingTimestamp, 1700012345000)
+    XCTAssertEqual(work.rankingPosition, 3)
+    XCTAssertTrue(work.isListingPost && work.onlyPreviews && work.hasListingSeed)
+    XCTAssertEqual((try seed.fields()["extension"] as? [String: String])?["id"], "002")
+    XCTAssertThrowsError(try SiteWork.ListingSeed(bytes: data, section: 1, index: 1).fields())
+  }
+
   func testBundleRenamesOnlyOlderOfficialScriptsWithMatchingDigest() throws {
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -188,6 +207,34 @@ final class DiscoveryTests: XCTestCase {
   }
 
   @MainActor
+  func testMixedCatalogSelectsReaderAndActionsPerWork() throws {
+    let novel = try SiteWork.listing([
+      "id": "novel:42", "title": "Story", "mediaKind": "novel",
+      "interactionAvailable": false, "relatedAvailable": false
+    ], source: "pixiv")
+    let art = try SiteWork.listing(["id": "42", "title": "Painting"], source: "pixiv")
+    XCTAssertNotEqual(art.id, novel.id)
+    XCTAssertEqual(novel.readerMedia(siteMedia: "comic", textChapter: true), "novel")
+    XCTAssertEqual(novel.readerMedia(siteMedia: "comic", textChapter: false), "comic")
+    XCTAssertEqual(novel.readerMedia(siteMedia: "video", textChapter: true), "video")
+    XCTAssertEqual(art.readerMedia(siteMedia: "comic", textChapter: true), "comic")
+    XCTAssertEqual(novel.interactionAvailable, false)
+    XCTAssertEqual(novel.relatedAvailable, false)
+    XCTAssertNil(art.interactionAvailable)
+    XCTAssertNil(art.relatedAvailable)
+  }
+
+  func testAlbumVisibilityFollowsTheCurrentTabOrSearch() throws {
+    let manifest = """
+      {"key":"pixiv","feeds":[{"key":"recommended"},{"key":"newNovels","album":false}]}
+      """
+    let catalog = try SiteBrowseOptions(manifest: manifest, locale: "zh-Hans")
+    XCTAssertTrue(catalog.allowsAlbum(feed: "recommended", searching: false, filters: [:]))
+    XCTAssertFalse(catalog.allowsAlbum(feed: "newNovels", searching: false, filters: [:]))
+    XCTAssertTrue(catalog.allowsAlbum(feed: "newNovels", searching: true, filters: ["content": .text("illust")]))
+    XCTAssertFalse(catalog.allowsAlbum(feed: "recommended", searching: true, filters: ["content": .text("novel")]))
+  }
+
   func testYandereDefaultsIncludeAllRatingsAndKeepExplicitPreset() async throws {
     let manifest = """
       {"key":"yandere","feeds":[{"key":"popular","label":"最新上传","options":[
@@ -342,6 +389,100 @@ final class SiteWebLoginTests: XCTestCase {
     XCTAssertFalse(try form(["type": "password"]).canOpenWebLogin)
     XCTAssertFalse(try form(["type": NSNull()]).canOpenWebLogin)
     XCTAssertFalse(try form(["localStorageKeys": ["placeholder"]]).canOpenWebLogin)
+  }
+
+  func testTelegramUsesOnlyItsOwnWebLoginEvenWithAnOlderPlugin() throws {
+    let home = TelegramWeb.home.absoluteString
+    for legacy in [false, true] {
+      let login = try form([
+        "type": "session", "loginUrl": home, "cookieUrl": NSNull(),
+        "localStorageKeys": legacy ? ["session"] : [],
+        "fields": legacy ? [["key": "session", "secret": true] as [String: Any]] : []
+      ])
+      let site = try InstalledSite(["key": "telegram", "accountStatus": true, "login": [
+        "type": "session", "loginUrl": home, "hasFields": legacy, "usesStorage": legacy
+      ] as [String: Any]])
+      XCTAssertEqual(login.method, .telegramWeb)
+      XCTAssertEqual(site.loginMethod, login.method)
+      XCTAssertTrue(site.canSignIn)
+      XCTAssertFalse(login.method.usesForm)
+      XCTAssertFalse(login.canOpenWebLogin)
+    }
+  }
+
+  func testTelegramWebOnlyOpensOfficialPagesAndPlainChannelNames() throws {
+    for channel in ["public_demo", "@public_demo"] {
+      let url = TelegramWeb.page(channel: channel)
+      XCTAssertEqual(url.absoluteString, "https://web.telegram.org/k/#@public_demo")
+      XCTAssertTrue(TelegramWeb.allows(url))
+    }
+    for channel in ["", "@", "../name", "abc?query", "@name#other", "https://example.org", String(repeating: "a", count: 33)] {
+      XCTAssertEqual(TelegramWeb.page(channel: channel), TelegramWeb.home)
+    }
+    for address in ["http://web.telegram.org/k/", "https://web.telegram.org.example.org/k/",
+                    "https://user@web.telegram.org/k/", "https://web.telegram.org:444/k/",
+                    "https://web.telegram.org/elsewhere", "https://web.telegram.org@other.example/k/"] {
+      XCTAssertFalse(TelegramWeb.allows(try XCTUnwrap(URL(string: address))))
+    }
+  }
+
+  @MainActor func testTelegramWebProfileIsSeparateFromPluginCookies() throws {
+    let store = try TelegramWeb.store(proxy: nil)
+    XCTAssertNotNil(store.identifier)
+    XCTAssertNotEqual(store.identifier, SiteBrowserCookies.store(for: "telegram").identifier)
+    XCTAssertEqual(store.identifier, try TelegramWeb.store(proxy: nil).identifier)
+    XCTAssertThrowsError(try TelegramWeb.store(proxy: "ftp://example.invalid"))
+  }
+
+  func testAccountEntryAndSheetOfferExactlyOneSupportedMethod() throws {
+    let fields = [["key": "secret", "secret": true] as [String: Any]]
+    let cases: [(String, Bool, Bool, SiteLoginMethod)] = [
+      ("cookies", false, true, .web), ("cookies", false, false, .web),
+      ("cookies", true, true, .unavailable), ("password", false, true, .password),
+      ("session", true, true, .session), ("password", false, false, .unavailable)
+    ]
+    for (type, storage, hasFields, expected) in cases {
+      let login = try form(["type": type, "localStorageKeys": storage ? ["session"] : [],
+                            "fields": hasFields ? fields : []])
+      let site = try InstalledSite(["key": "demo", "accountStatus": true, "login": [
+        "type": type, "usesStorage": storage, "hasFields": hasFields,
+        "loginUrl": "https://login.example.invalid/start", "cookieUrl": "https://example.invalid:443/account"
+      ] as [String: Any]])
+      XCTAssertEqual(site.loginMethod, expected)
+      XCTAssertEqual(login.method, expected)
+      XCTAssertEqual(site.canSignIn, login.canOpenWebLogin || login.method.usesForm)
+      XCTAssertFalse(login.canOpenWebLogin && login.method.usesForm)
+    }
+    XCTAssertFalse(try InstalledSite(["key": "public"]).canSignIn)
+    XCTAssertEqual(try form(["fields": fields, "loginUrl": "http://example.invalid"]).method, .unavailable)
+  }
+
+  func testManagementSharesLoginAndNeverExposesManualCookieInput() throws {
+    let manifest = #"""
+      {"name":"demo","capabilities":{"status":true},
+       "account":{"type":"cookies","loginUrl":"https://example.invalid/login","cookieUrl":"https://example.invalid/"},
+       "settings":[{"key":"siteCookieImport"},{"key":"managedAccount"},{"key":"key","secret":true},
+                   {"key":"private","type":"password"},{"key":"sort"}]}
+      """#
+    for management in [true, false] {
+      let settings = try SiteSettings(manifest: manifest, locale: "en", state: .init(values: [:], configured: []),
+                                      management: management)
+      XCTAssertEqual(settings.login?.method, .web)
+      XCTAssertTrue(settings.checksAccount)
+      XCTAssertEqual(settings.options.map(\.key), management ? ["sort"] : ["key", "private", "sort"])
+    }
+  }
+
+  func testAccountStatesDistinguishExpiredFromAnonymous() {
+    let guest = SiteAccount(loggedIn: false, name: "", configured: false)
+    let expired = SiteAccount(loggedIn: false, name: "", configured: true)
+    let active = SiteAccount(loggedIn: true, name: "", configured: false)
+    XCTAssertEqual(SiteAccountState.unchecked.checked(guest), .signedOut)
+    XCTAssertEqual(SiteAccountState.unchecked.checked(expired), .expired)
+    XCTAssertEqual(SiteAccountState.signedIn.checked(guest), .expired)
+    XCTAssertEqual(SiteAccountState.expired.checked(guest), .expired)
+    XCTAssertEqual(SiteAccountState.expired.checked(active), .signedIn)
+    XCTAssertEqual(SiteAccountState.signedOut.checked(guest), .signedOut)
   }
 
   func testBothLoginAndCookieEndpointsRequirePlainHTTPSAuthority() throws {

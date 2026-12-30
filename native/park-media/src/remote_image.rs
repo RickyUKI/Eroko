@@ -141,6 +141,31 @@ impl ImageNetworkSpec {
     }
 }
 
+pub enum ImageTarget {
+    Chapter { pages: usize },
+    Cover(crate::image_disk::ImageCacheEntry),
+    Attachment,
+}
+
+impl ImageTarget {
+    fn response_limit(&self) -> usize {
+        // A single illustration can exceed the ordinary transfer budget. Use the
+        // actual chapter length, never a plugin-supplied byte limit. All images
+        // still go through prepare() with the same pixel and allocation limits.
+        match self {
+            Self::Chapter { pages: 1 } => 24 * 1024 * 1024,
+            _ => 20 * 1024 * 1024,
+        }
+    }
+
+    fn disk(&self) -> Option<&crate::image_disk::ImageCacheEntry> {
+        match self {
+            Self::Cover(entry) => Some(entry),
+            _ => None,
+        }
+    }
+}
+
 pub struct RemoteImages {
     pool: Arc<ImagePool>,
     transport: Arc<Transport>,
@@ -244,17 +269,6 @@ impl RemoteImages {
             .is_ok_and(|routes| routes.contains(&(self.source.clone(), host.to_owned())));
         remembered.then(|| self.source.clone())
     }
-    pub fn load(
-        self: &Arc<Self>,
-        identity: &str,
-        strips: u32,
-        crop: bool,
-        route: Route,
-        priority: Priority,
-        resolve: impl Fn(u8, &CancellationToken) -> Result<ResolvedImage, Error> + Send + 'static,
-    ) -> ImageTicket {
-        self.schedule(identity, strips, crop, route, priority, None, resolve)
-    }
     pub fn load_url(
         self: &Arc<Self>,
         address: &str,
@@ -268,7 +282,7 @@ impl RemoteImages {
         let host = url.host_str().ok_or(Error::Unavailable)?.to_owned();
         let browser_session = self.browser_session_for(address);
         let asset = serde_json::json!({"url":address});
-        Ok(self.schedule(
+        Ok(self.load(
             address,
             0,
             false,
@@ -277,18 +291,19 @@ impl RemoteImages {
                 browser_session,
             },
             Priority::Visible,
-            Some(entry),
+            ImageTarget::Cover(entry),
             move |_, _| ResolvedImage::from_page(&asset, &[&headers]),
         ))
     }
-    fn schedule(
+    #[allow(clippy::too_many_arguments)]
+    pub fn load(
         self: &Arc<Self>,
         identity: &str,
         strips: u32,
         crop: bool,
         route: Route,
         priority: Priority,
-        disk: Option<crate::image_disk::ImageCacheEntry>,
+        target: ImageTarget,
         resolve: impl Fn(u8, &CancellationToken) -> Result<ResolvedImage, Error> + Send + 'static,
     ) -> ImageTicket {
         let loader = self.clone();
@@ -299,15 +314,12 @@ impl RemoteImages {
             crop,
         };
         self.pool.request(key, route, priority, move |token| {
-            if let Some(ref disk) = disk {
+            if let Some(disk) = target.disk() {
                 if let Some(asset) = disk.read(&loader.cache, token)? {
                     return Ok(asset);
                 }
             }
-            let io = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .map_err(|_| Error::Unavailable)?;
+            let io = park_net::shared_runtime().map_err(|_| Error::Unavailable)?;
             let mut last = Error::Unavailable;
             for retry in 0..3 {
                 if token.is_cancelled() {
@@ -378,14 +390,7 @@ impl RemoteImages {
                         });
                     if !prefer_browser {
                         match Self::fetch_native(
-                            &loader,
-                            &io,
-                            &url,
-                            &headers,
-                            strips,
-                            crop,
-                            disk.as_ref(),
-                            token,
+                            &loader, &io, &url, &headers, strips, crop, &target, token,
                         ) {
                             Ok(asset) => return Ok(asset),
                             Err(Error::Cancelled) => return Err(Error::Cancelled),
@@ -401,15 +406,7 @@ impl RemoteImages {
                             return Err(Error::Cancelled);
                         }
                         match Self::fetch_browser(
-                            &loader,
-                            browser,
-                            spec,
-                            &url,
-                            &headers,
-                            strips,
-                            crop,
-                            disk.as_ref(),
-                            token,
+                            &loader, browser, spec, &url, &headers, strips, crop, &target, token,
                         ) {
                             Ok(asset) => {
                                 if let Ok(mut routes) = loader.browser_routes.lock() {
@@ -442,7 +439,7 @@ impl RemoteImages {
         headers: &HeaderMap,
         strips: u32,
         crop: bool,
-        disk: Option<&crate::image_disk::ImageCacheEntry>,
+        target: &ImageTarget,
         token: &CancellationToken,
     ) -> Result<ImageAsset, Error> {
         let req = Request {
@@ -457,7 +454,7 @@ impl RemoteImages {
             &loader.session,
             &loader.domains,
             req,
-            20 * 1024 * 1024,
+            target.response_limit(),
             Duration::from_secs(30),
             token,
         ));
@@ -475,7 +472,14 @@ impl RemoteImages {
             Err(park_net::Error::FirewallBlocked) => return Err(Error::FirewallBlocked),
             _ => return Err(Error::Unavailable),
         };
-        Self::prepare_bytes(loader, response.body.as_ref(), strips, crop, disk, token)
+        Self::prepare_bytes(
+            loader,
+            response.body.as_ref(),
+            strips,
+            crop,
+            target.disk(),
+            token,
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -487,7 +491,7 @@ impl RemoteImages {
         headers: &HeaderMap,
         strips: u32,
         crop: bool,
-        disk: Option<&crate::image_disk::ImageCacheEntry>,
+        target: &ImageTarget,
         token: &CancellationToken,
     ) -> Result<ImageAsset, Error> {
         let header_pairs: Vec<(String, String)> = headers
@@ -505,7 +509,7 @@ impl RemoteImages {
             &spec.domains,
             url,
             &header_pairs,
-            20 * 1024 * 1024,
+            target.response_limit(),
             spec.include_credentials,
             token,
         ) {
@@ -515,7 +519,7 @@ impl RemoteImages {
             Err(park_net::Error::FirewallBlocked) => return Err(Error::FirewallBlocked),
             _ => return Err(Error::Unavailable),
         };
-        Self::prepare_bytes(loader, &response.body, strips, crop, disk, token)
+        Self::prepare_bytes(loader, &response.body, strips, crop, target.disk(), token)
     }
 
     fn prepare_bytes(
@@ -544,7 +548,7 @@ impl RemoteImages {
             token,
         )?;
         if let Some(disk) = disk {
-            disk.store(data, token);
+            disk.store_image(data, token, (strips <= 1 && !crop).then_some(&asset));
         }
         Ok(asset)
     }
@@ -582,17 +586,32 @@ mod tests {
             _: &[String],
             url: &Url,
             _: &[(String, String)],
-            _: usize,
+            limit: usize,
             include_credentials: bool,
             _: &CancellationToken,
         ) -> std::result::Result<crate::BrowserResponse, park_net::Error> {
             self.calls.fetch_add(1, Ordering::Relaxed);
             *self.last_credentials.lock().unwrap() = Some(include_credentials);
+            let bytes = match url.path() {
+                "/large.png" => 21_378_474,
+                "/oversize.png" => 24 * 1024 * 1024 + 1,
+                _ => 0,
+            };
+            if bytes > limit {
+                return Err(park_net::Error::Limit);
+            }
             if url.path() == "/challenge" {
                 return Err(park_net::Error::ConfirmationRequired);
             }
             if url.path() == "/blocked" {
                 return Err(park_net::Error::FirewallBlocked);
+            }
+            if url.path() == "/corrupt.png" {
+                return Ok(crate::BrowserResponse {
+                    status: 200,
+                    url: url.clone(),
+                    body: b"not an image".to_vec(),
+                });
             }
             let mut png = Vec::new();
             let img = image::DynamicImage::new_rgba8(2, 2);
@@ -679,7 +698,7 @@ mod tests {
                             &HeaderMap::new(),
                             0,
                             false,
-                            None,
+                            &ImageTarget::Attachment,
                             token,
                         )
                     }
@@ -730,7 +749,7 @@ mod tests {
             &HeaderMap::new(),
             0,
             false,
-            None,
+            &ImageTarget::Attachment,
             &token,
         )
         .unwrap();
@@ -738,7 +757,7 @@ mod tests {
     }
 
     #[test]
-    fn image_challenges_stop_retries_but_allow_an_alternate_url() {
+    fn image_challenges_and_transfer_limits_allow_an_alternate_url() {
         let dir = tempfile::tempdir().unwrap();
         let sessions = park_net::Sessions::new(dir.path());
         let browser = Arc::new(StubImageBrowser {
@@ -758,11 +777,13 @@ mod tests {
             &serde_json::json!({"mode":"browser","origin":"https://example.org","domains":["example.org"]}),
             Arc::new(Mutex::new(HashSet::from([("demo".into(), "example.org".into())]))),
         ).unwrap();
-        let fetch = |id: &str, paths: &[&str]| {
-            let urls: Vec<_> = paths
-                .iter()
-                .map(|p| Url::parse(&format!("https://example.org/{p}")).unwrap())
-                .collect();
+        let fetch = |id: &str, paths: &[&str], target: ImageTarget| {
+            let mut urls = paths.iter().map(|p| format!("https://example.org/{p}"));
+            let page = serde_json::json!({
+                "url": urls.next().unwrap(),
+                "fallbacks": urls.collect::<Vec<_>>(),
+            });
+            browser.calls.store(0, Ordering::Relaxed);
             loader
                 .load(
                     id,
@@ -773,25 +794,47 @@ mod tests {
                         browser_session: Some("demo".into()),
                     },
                     Priority::Visible,
-                    move |_, _| {
-                        Ok(ResolvedImage {
-                            urls: urls.clone(),
-                            headers: HeaderMap::new(),
-                        })
-                    },
+                    target,
+                    move |_, _| ResolvedImage::from_page(&page, &[]),
                 )
                 .wait(|| false)
         };
         assert!(matches!(
-            fetch("a", &["challenge"]),
+            fetch("a", &["challenge"], ImageTarget::Attachment),
             Err(Error::ConfirmationRequired)
         ));
+        assert_eq!(browser.calls.load(Ordering::Relaxed), 1);
         assert!(matches!(
-            fetch("b", &["blocked"]),
+            fetch("b", &["blocked"], ImageTarget::Attachment),
             Err(Error::FirewallBlocked)
         ));
+        assert_eq!(browser.calls.load(Ordering::Relaxed), 1);
+        assert_eq!(
+            fetch("c", &["challenge", "ok.png"], ImageTarget::Attachment)
+                .unwrap()
+                .width,
+            2
+        );
         assert_eq!(browser.calls.load(Ordering::Relaxed), 2);
-        assert_eq!(fetch("c", &["challenge", "ok.png"]).unwrap().width, 2);
-        assert_eq!(browser.calls.load(Ordering::Relaxed), 4);
+
+        let single = || ImageTarget::Chapter { pages: 1 };
+        let variants = ["large.png", "alternate.jpg"];
+        fetch("single", &variants, single()).unwrap();
+        assert_eq!(browser.calls.load(Ordering::Relaxed), 1);
+        fetch("multi", &variants, ImageTarget::Chapter { pages: 2 }).unwrap();
+        assert_eq!(browser.calls.load(Ordering::Relaxed), 2);
+        fetch("oversize", &["oversize.png", "alternate.jpg"], single()).unwrap();
+        assert_eq!(browser.calls.load(Ordering::Relaxed), 2);
+        fetch("corrupt", &["corrupt.png", "alternate.jpg"], single()).unwrap();
+        assert_eq!(browser.calls.load(Ordering::Relaxed), 2);
+        let cover = crate::image_disk::ImageCacheEntry::new(
+            dir.path(),
+            "demo",
+            "https://example.org/large.png",
+            &serde_json::Value::Null,
+            4096,
+        );
+        assert_eq!(ImageTarget::Cover(cover).response_limit(), 20 * 1024 * 1024);
+        assert_eq!(ImageTarget::Attachment.response_limit(), 20 * 1024 * 1024);
     }
 }

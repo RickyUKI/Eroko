@@ -1,6 +1,6 @@
 use super::tavern::InvalidResource;
 use serde_json::{json, Value};
-use std::collections::HashSet;
+use std::{cell::OnceCell, collections::BTreeMap};
 type Result<T> = std::result::Result<T, InvalidResource>;
 
 fn text<'a>(v: &'a Value, k: &str) -> &'a str {
@@ -59,20 +59,32 @@ fn unsupported(e: &Value) -> bool {
 fn word(c: Option<char>) -> bool {
     c.is_some_and(|c| c == '_' || c.is_alphanumeric())
 }
-fn keyword(context: &str, key: &str, whole: bool, case: bool) -> bool {
+struct Context {
+    raw: String,
+    folded: OnceCell<String>,
+}
+fn keyword(context: &Context, key: &str, whole: bool, case: bool) -> bool {
+    let lower;
     let (hay, needle) = if case {
-        (context.to_owned(), key.trim().to_owned())
+        (context.raw.as_str(), key.trim())
     } else {
-        (context.to_lowercase(), key.trim().to_lowercase())
+        lower = key.trim().to_lowercase();
+        (
+            context
+                .folded
+                .get_or_init(|| context.raw.to_lowercase())
+                .as_str(),
+            lower.as_str(),
+        )
     };
     !needle.is_empty()
-        && hay.match_indices(&needle).any(|(i, _)| {
+        && hay.match_indices(needle).any(|(i, _)| {
             !whole
                 || !word(hay[..i].chars().next_back())
                     && !word(hay[i + needle.len()..].chars().next())
         })
 }
-fn matches<'a>(e: &'a Value, context: &str, terms: &Value) -> (&'static str, &'a str) {
+fn matches<'a>(e: &'a Value, context: &Context, terms: &Value) -> (&'static str, &'a str) {
     if e["enabled"] == false || e["disable"] == true {
         return ("disabled", "");
     }
@@ -85,11 +97,19 @@ fn matches<'a>(e: &'a Value, context: &str, terms: &Value) -> (&'static str, &'a
     let whole = opts(e, "matchWholeWords") == true || opts(e, "match_whole_words") == true;
     let sensitive = opts(e, "caseSensitive") == true || opts(e, "case_sensitive") == true;
     let found = |k: &str| {
-        let term = &terms[k.trim().to_lowercase()];
-        std::iter::once(k)
-            .chain(strings(&term["aliases"]))
-            .chain(term["translation"].as_str())
-            .any(|s| keyword(context, s, whole, sensitive))
+        if keyword(context, k, whole, sensitive) {
+            return true;
+        }
+        let canonical = k.trim().to_lowercase();
+        let term = &terms[&canonical];
+        let translation = term["translation"].as_str();
+        // Aliases may already include the original key and its translation.
+        // Check each spelling without changing the imported dictionary.
+        let alias_match = strings(&term["aliases"])
+            .filter(|s| *s != k.trim() && Some(*s) != translation)
+            .any(|s| keyword(context, s, whole, sensitive));
+        alias_match
+            || translation.is_some_and(|s| s != k.trim() && keyword(context, s, whole, sensitive))
     };
     let Some(primary) = strings(keys(e)).find(|k| found(k)) else {
         return ("miss", "");
@@ -140,8 +160,27 @@ impl Lore {
         let limit = num(book, "token_budget", 2048).clamp(0, (max / 2) as i64) as usize;
         let mut used = 0;
         let mut selected = Vec::<usize>::new();
-        let mut decided = HashSet::new();
+        let mut decided = vec![false; entries.len()];
         let mut reasons = vec![("miss", "", 0usize); entries.len()];
+        // Group before scanning. Only one joined history and its folded copy
+        // are live at a time, even if every entry requests a different depth.
+        let mut by_depth = BTreeMap::<usize, Vec<usize>>::new();
+        for (i, &entry) in entries.iter().enumerate() {
+            if unsupported(entry) {
+                reasons[i] = ("unsupported", "", 1);
+                continue;
+            }
+            let depth = num(
+                entry,
+                "scanDepth",
+                num(entry, "scan_depth", num(book, "scan_depth", 4)),
+            )
+            .clamp(0, 1000) as usize;
+            by_depth
+                .entry(depth.min(history.len()))
+                .or_default()
+                .push(i);
+        }
         let mut recurse = String::new();
         for round in 1..=if book["recursive_scanning"] == true {
             32
@@ -149,37 +188,33 @@ impl Lore {
             1
         } {
             let mut ready = Vec::new();
-            for (i, &entry) in entries.iter().enumerate() {
-                if decided.contains(&i) {
-                    continue;
-                }
-                if unsupported(entry) {
-                    reasons[i] = ("unsupported", "", round);
-                    decided.insert(i);
-                    continue;
-                }
-                if round > 1 && opts(entry, "excludeRecursion") == true {
-                    continue;
-                }
-                let depth = num(
-                    entry,
-                    "scanDepth",
-                    num(entry, "scan_depth", num(book, "scan_depth", 4)),
-                )
-                .clamp(0, 1000) as usize;
-                let mut context = history[history.len().saturating_sub(depth)..]
-                    .iter()
-                    .map(|m| text(m, "content"))
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                if !recurse.is_empty() {
-                    context.push('\n');
-                    context.push_str(&recurse)
-                }
-                let (reason, key) = matches(entry, &context, terms);
-                reasons[i] = (reason, key, round);
-                if matches!(reason, "constant" | "keyword") {
-                    ready.push(i)
+            for (&depth, indices) in &by_depth {
+                let context = OnceCell::new();
+                for &i in indices {
+                    let entry = entries[i];
+                    if decided[i] || (round > 1 && opts(entry, "excludeRecursion") == true) {
+                        continue;
+                    }
+                    let context = context.get_or_init(|| {
+                        let mut raw = history[history.len() - depth..]
+                            .iter()
+                            .map(|m| text(m, "content"))
+                            .collect::<Vec<_>>()
+                            .join("\n");
+                        if !recurse.is_empty() {
+                            raw.push('\n');
+                            raw.push_str(&recurse);
+                        }
+                        Context {
+                            raw,
+                            folded: OnceCell::new(),
+                        }
+                    });
+                    let (reason, key) = matches(entry, context, terms);
+                    reasons[i] = (reason, key, round);
+                    if matches!(reason, "constant" | "keyword") {
+                        ready.push(i)
+                    }
                 }
             }
             if ready.is_empty() {
@@ -191,11 +226,12 @@ impl Lore {
                     e["constant"] != true,
                     std::cmp::Reverse(num(e, "priority", 0)),
                     order(e),
+                    *i, // preserve source order for ties across depths
                 )
             });
             for i in ready {
                 let e = entries[i];
-                decided.insert(i);
+                decided[i] = true;
                 if opts(e, "useProbability") == true
                     && roll() * 100.0 >= num(e, "probability", 100).clamp(0, 100) as f64
                 {
@@ -590,4 +626,38 @@ pub fn prompt(
     messages.extend(selected);
     messages.extend(tail);
     Ok(json!({"messages":messages,"explanations":lore.explanations,"trimmed":trimmed}))
+}
+
+#[test]
+fn scan_depth_preserves_priority_and_rebuilds_after_recursion() {
+    let book = json!({"recursive_scanning":true,"entries":[
+      {"keys":["FIRST"],"scanDepth":2,"content":"one"},
+      {"keys":["last"],"scanDepth":1,"content":"two"},
+      {"keys":["one"],"scanDepth":1,"content":"three"},
+      {"keys":["First"],"scanDepth":1,"content":"outside"},
+      {"keys":["first"],"caseSensitive":true,"content":"wrong case"}
+    ]});
+    let mut lore = Lore::default();
+    lore.scan(
+        &book,
+        &[json!({"content":"First"}), json!({"content":"Last"})],
+        4096,
+        &Value::Null,
+        &mut || 0.0,
+    );
+    assert_eq!(lore.after, ["one", "two", "three"]);
+}
+
+#[test]
+fn translated_title_and_custom_alias_still_activate_the_same_entry() {
+    let terms =
+        json!({"example": {"translation":"示例作品","aliases":["example","示例作品","Legacy"]}});
+    let entry = json!({"keys":["Example"],"caseSensitive":true,"content":"lore"});
+    for text in ["Example", "example", "示例作品", "Legacy"] {
+        let context = Context {
+            raw: text.into(),
+            folded: OnceCell::new(),
+        };
+        assert_eq!(matches(&entry, &context, &terms).1, "Example");
+    }
 }

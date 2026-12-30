@@ -3,6 +3,7 @@ import Foundation
 public enum SitePagePolicy: Sendable {
   case login(SiteLoginWindow)
   case verification(URL)
+  case original91(URL)
   case confirmation(URL)
   case game(OnlineGame)
   case video(WebPlayback)
@@ -23,7 +24,7 @@ public enum SitePagePolicy: Sendable {
   public var url: URL? {
     switch self {
     case .login(let window): return window.start
-    case .verification(let url), .confirmation(let url): return url
+    case .verification(let url), .original91(let url), .confirmation(let url): return url
     case .game(let game): return URL(string: game.url())
     case .video(let video): return URL(string: video.url())
     }
@@ -34,6 +35,12 @@ public enum SitePagePolicy: Sendable {
     switch self {
     case .login(let window):
       return window.permits(address, subframe: subframe)
+    case .original91(let work):
+      guard VerifiedVideoPage.work(source: "porn91", address: work.absoluteString) != nil else { return false }
+      if !subframe { return address.absoluteString == work.absoluteString }
+      if Self.isInlineFrame(address) { return true }
+      guard let host = address.host?.lowercased(), Self.widgetPaths[host] != nil else { return false }
+      return SitePagePolicy.verification(work).permits(address, subframe: true)
     case .verification(let origin):
       if subframe && Self.isInlineFrame(address) { return true }
       if subframe, address.scheme == "https", let host = address.host?.lowercased(),
@@ -52,12 +59,34 @@ public enum SitePagePolicy: Sendable {
 
   public func resourceRules() throws -> String {
     guard let url, permits(url), let host = url.host else { throw SiteReadError.malformed }
-    func rule(_ pattern: String, _ action: String) -> [String: [String: String]] {
-      ["trigger": ["url-filter": pattern], "action": ["type": action]]
+    func rule(_ pattern: String, _ action: String, types: [String]? = nil) -> [String: [String: Any]] {
+      var trigger: [String: Any] = ["url-filter": pattern]
+      if let types { trigger["resource-type"] = types }
+      return ["trigger": trigger, "action": ["type": action]]
     }
     var rules = [rule(".*", "block")]
+    if case .original91 = self {
+      // A video element requests media directly. HLS players can also fetch
+      // manifests and chunks via XHR. Neither needs a CDN script or frame.
+      let domain = #"^https://([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+"#
+      let publicHost = domain + "[a-z][a-z]+(:443)?/"
+      rules.append(rule(publicHost, "ignore-previous-rules", types: ["media"]))
+      for ext in ["m3u8", "ts", "m4s", "mp4", "m4a", "m4v", "aac"] {
+        let path = publicHost + #"[^?#]*\."# + ext + #"(\?[^#]*)?$"#
+        rules.append(rule(path, "ignore-previous-rules", types: ["raw"]))
+      }
+      // Only the original host and the existing verification exceptions
+      // below retain their normal cookie handling in this temporary view.
+      rules.append(rule(publicHost, "block-cookies", types: ["media", "raw"]))
+      for suffix in ["internal", "test", "invalid", "localhost", "local", "arpa", "lan", "onion"] {
+        rules.append(rule(domain + suffix + "(:443)?/", "block"))
+      }
+      for key in ["__cf_", "cf_clearance", "auth", "password", "cookie", "csrf", "session", "access_token", "refresh_token"] {
+        rules.append(rule(publicHost + ".*[?&]" + key, "block"))
+      }
+    }
     switch self {
-    case .verification, .login:
+    case .verification, .original91, .login:
       // Keep inline documents and origin-bound worker scripts usable. The
       // navigation delegate still denies blob URLs as main or child frames.
       for pattern in ["^about:blank$", "^about:srcdoc$"] {
@@ -70,16 +99,16 @@ public enum SitePagePolicy: Sendable {
     default: break
     }
     switch self {
-    case .confirmation, .verification:
-      if case .verification = self {
-        var resources = Self.widgetPaths
-        resources["www.gstatic.com"] = "/recaptcha/"
-        resources["js.hcaptcha.com"] = "/"
-        for (domain, path) in resources.sorted(by: { $0.key < $1.key }) {
-          let pattern = "^https://" + NSRegularExpression.escapedPattern(for: domain) + "(:443)?" + path
-          rules.append(rule(pattern, "ignore-previous-rules"))
-        }
+    case .verification, .original91:
+      var resources = Self.widgetPaths
+      resources["www.gstatic.com"] = "/recaptcha/"
+      resources["js.hcaptcha.com"] = "/"
+      for (domain, path) in resources.sorted(by: { $0.key < $1.key }) {
+        let pattern = "^https://" + NSRegularExpression.escapedPattern(for: domain) + "(:443)?" + path
+        rules.append(rule(pattern, "ignore-previous-rules"))
       }
+      fallthrough
+    case .confirmation:
       rules.append(
         rule(
           "^https://" + NSRegularExpression.escapedPattern(for: host) + "(:443)?/",

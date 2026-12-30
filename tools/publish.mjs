@@ -3,7 +3,7 @@ import {execFileSync} from 'node:child_process';
 import {readFileSync} from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {generateIndex} from './publish_sources.mjs';
+import {generateIndexes} from './publish_sources.mjs';
 import {isCommit, sha256} from './publish_common.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
@@ -60,12 +60,16 @@ export async function planIndexes({directory = root, commit, previous = new Map(
   check(!previous.size || (previous.size === channels.length && channels.every(c => previous.has(c))),
     '远端缺少部分频道，停止发布');
   const inventory = JSON.parse(readFileSync(path.join(directory, 'assets/sources/index.json'), 'utf8'));
-  const indexes = new Map();
-  const keys = new Set();
+  const history = new Map();
   for (const channel of channels) {
     const old = previous.get(channel)?.data;
     if (previous.size) check(Array.isArray(old?.sources) && old.sources.length, '旧频道索引无效 ' + channel);
-    const index = await generateIndex({root: directory, commit, previousIndex: old, channel});
+    history.set(channel, old);
+  }
+  const indexes = await generateIndexes({root: directory, commit, previous: history});
+  const keys = new Set();
+  for (const [channel, index] of indexes) {
+    const old = history.get(channel);
     check(index.sources.length, '频道为空 ' + channel);
     const prior = new Map(old?.sources.map(row => [row.key, row]));
     for (const row of index.sources) {
@@ -82,7 +86,6 @@ export async function planIndexes({directory = root, commit, previous = new Map(
       }
     }
     check(!prior.size, '拒绝自动移除或迁移插件 ' + [...prior.keys()].join(', '));
-    indexes.set(channel, index);
   }
   check(keys.size === inventory.sources.length, '站点清单覆盖不完整');
   return indexes;

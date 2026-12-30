@@ -1,3 +1,4 @@
+import AVKit
 import ParkCore
 import SwiftUI
 import WebKit
@@ -20,11 +21,28 @@ func siteMessage(_ error: Error) -> String {
   case SourceFailure.Configuration: return "请求参数无效"
   case SourceFailure.NotFound: return "内容不存在或已被删除"
   case SourceFailure.LoginRequired: return "这个站点需要登录后才能浏览"
+  case SourceFailure.LoginUnavailable: return "此站点暂不支持在应用内登录，请在原站查看受限内容"
+  case SourceFailure.SubscriptionRequired: return "此内容需要原站认证或订阅"
+  case SourceFailure.UnlockRequired: return "此内容需要在原站解锁"
+  case SourceFailure.DirectoryLocked: return "目录需要登录或密码"
   case SourceFailure.ConfirmationRequired, SiteReadError.confirmation: return "站点需要在浏览器中确认后访问"
   case SourceFailure.Cancelled, is CancellationError: return "请求已取消"
   case SourceFailure.Storage: return "无法读取文件，请重试"
   case SourceFailure.Parse, SiteReadError.malformed, is DecodingError: return "站点返回了无效结果"
   default: return "站点加载失败，请重试"
+  }
+}
+
+extension InstalledSite {
+  func offersLogin(for message: String) -> Bool {
+    canSignIn && message == siteMessage(SourceFailure.LoginRequired)
+  }
+
+  func accessMessage(_ message: String) -> String {
+    if !canSignIn, message == siteMessage(SourceFailure.LoginRequired) {
+      return siteMessage(SourceFailure.LoginUnavailable)
+    }
+    return message
   }
 }
 
@@ -181,6 +199,8 @@ extension View {
   private let read: ManualRead?
   private let playback: PlaybackConfirmation?
   private let imageHost: ImageHostVisit?
+  private var inspection: SiteDocumentSession?
+  private(set) var launched91: Detail91Player?
   private var session: SiteDocumentSession?
   private weak var view: WKWebView?
   private var initialRequest: URLRequest?
@@ -191,6 +211,7 @@ extension View {
   private var initialClearance = Set<String>()
   private var generation = 0
   private var successfulResponse = false
+  private var movieHTML = false
   private(set) var awaitingListing = false
   private(set) var awaitingDetail = false
   private var finished = false
@@ -198,8 +219,22 @@ extension View {
   init(_ read: ManualRead) { self.read = read; playback = nil; imageHost = nil }
   init(playback: PlaybackConfirmation) { read = nil; self.playback = playback; imageHost = nil }
   init(image: ImageHostVisit) { read = nil; playback = nil; imageHost = image }
+  init(inspection: SiteDocumentSession) {
+    read = nil; playback = nil; imageHost = nil; self.inspection = inspection
+  }
+  func adopt(_ ticket: Detail91Player) -> Bool {
+    guard !finished, view == nil, canResume, ticket.started, ticket.valid,
+          inspection === ticket.session, let page = ticket.view,
+          !page.configuration.websiteDataStore.isPersistent else { return false }
+    launched91 = ticket
+    session = ticket.session
+    view = page
+    successfulResponse = true
+    movieHTML = true
+    return true
+  }
   var address: String { read?.url() ?? playback?.url ?? imageHost?.url.absoluteString ?? "" }
-  var canResume: Bool { read?.canReadAgain() ?? playback?.session.active() ?? imageHost?.active ?? false }
+  var canResume: Bool { read?.canReadAgain() ?? playback?.session.active() ?? imageHost?.active ?? inspection?.active() ?? false }
 
   func prepare(_ view: WKWebView, url: URL) async throws -> URLRequest {
     guard !finished else { throw CancellationError() }
@@ -217,7 +252,7 @@ extension View {
       initialRequest = request
       return request
     }
-    guard let grant = try read?.session(request: Request()) ?? playback?.session else { throw CancellationError() }
+    guard let grant = try read?.session(request: Request()) ?? playback?.session ?? inspection else { throw CancellationError() }
     guard grant.allows(address: url.absoluteString) else { throw SiteReadError.malformed }
     try SiteWindowCookies.configureProxy(grant.proxyUrl(), in: view)
     view.customUserAgent = grant.userAgent()
@@ -256,6 +291,7 @@ extension View {
     generation += 1
     stepTitle = "正在加载验证页"
     successfulResponse = false
+    movieHTML = false
     pendingPosts = nil
     awaitingListing = false
     awaitingDetail = false
@@ -271,6 +307,7 @@ extension View {
     // verification pages interactive. The exact URL, DOM and JSON schema
     // are checked again before a single result can leave the window.
     let mime = mimeType?.split(separator: ";").first?.trimmingCharacters(in: .whitespaces).lowercased()
+    movieHTML = inspection != nil && successfulResponse && (mime == "text/html" || mime == "application/xhtml+xml")
     if status == 200, !challenge, let read, mime != "text/html", mime != "application/xhtml+xml" {
       pendingPosts = VerifiedPostResponse(source: read.sourceKey(), address: read.url())
     }
@@ -290,6 +327,8 @@ extension View {
 
   func close(_ view: WKWebView) {
     guard self.view === view else { return }
+    launched91?.close()
+    launched91 = nil
     navigating(view)
     self.view = nil
     session = nil
@@ -297,7 +336,110 @@ extension View {
     initialClearance.removeAll()
   }
 
+  private var mediaTransition = 0
+  private var mediaReady = true
+  func setMediaSuspended91(_ suspended: Bool, in view: WKWebView) {
+    mediaTransition += 1
+    let ticket = mediaTransition
+    mediaReady = false
+    view.setAllMediaPlaybackSuspended(suspended) { [weak self, weak view] in
+      guard let self, let view, self.view === view, self.mediaTransition == ticket, !self.finished else { return }
+      self.mediaReady = !suspended
+    }
+  }
+
+  func stage91(work: String, start: Bool) async -> VerifiedSiteSession.Stage91 {
+    guard let inspection, let view, session === inspection, movieHTML, canResume, !finished else { return .blocked }
+    if start && !mediaReady { return .ready }
+    let version = generation
+    let ticket = mediaTransition
+    return (try? await VerifiedSiteSession.stage91(in: view, session: inspection, work: work, start: start, cinema: true) {
+      self.view === view && self.generation == version && self.movieHTML && !self.finished && self.canResume &&
+        (!start || (self.mediaReady && self.mediaTransition == ticket))
+    }) ?? .blocked
+  }
+
+  func transport91(work: String, pause: Bool? = nil) async -> VerifiedSiteSession.Transport91? {
+    guard let inspection, let view, session === inspection, movieHTML, mediaReady, canResume, !finished else { return nil }
+    let version = generation
+    let result = try? await VerifiedSiteSession.transport91(in: view, session: inspection, work: work, pause: pause)
+    guard self.view === view, generation == version, mediaReady, !finished, canResume else { return nil }
+    return result
+  }
+
+  func restore91(work: String) async -> Bool {
+    guard let inspection, let view, session === inspection, !finished, canResume else { return false }
+    // Interstitials are never styled. Only show them at the user's request.
+    guard movieHTML else { return true }
+    let version = generation
+    let result = try? await VerifiedSiteSession.stage91(in: view, session: inspection, work: work,
+                                                       start: false, original: true) {
+      self.view === view && self.generation == version && !self.finished && self.canResume
+    }
+    return result == .ready
+  }
+
+  func mirror91(work: String, _ action: VerifiedSiteSession.OpeningAction91) async -> VerifiedSiteSession.OpeningState91 {
+    guard let view, let inspection, !finished, movieHTML, canResume else { return .blocked }
+    let version = generation
+    let state = try? await VerifiedSiteSession.mirror91(in: view, session: inspection, work: work, action: action)
+    guard self.view === view, generation == version, !finished, canResume else { return .blocked }
+    return state ?? .blocked
+  }
+
+  func upcoming91(_ lead: VerifiedSiteSession.Selection91) async -> VerifiedSiteSession.Selection91? {
+    guard let view, !finished, movieHTML, canResume else { return nil }
+    let version = generation
+    let result = try? await lead.upcoming(in: view)
+    guard self.view === view, generation == version, !finished, movieHTML, canResume else {
+      result?.cancel()
+      return nil
+    }
+    return result
+  }
+
+  func matchesStart91(_ movie: VerifiedSiteSession.Selection91) async -> Bool {
+    guard let view, !finished, movieHTML, canResume else { return false }
+    let version = generation
+    let match = try? await movie.matchesStart(in: view)
+    return match == true && self.view === view && generation == version && !finished && movieHTML && canResume
+  }
+
+  func selectPlaying91(work: String, automatic: Bool, prepared: Bool = false, lead: Bool = false) async -> VerifiedSiteSession.Selection91? {
+    guard let inspection, let view, session === inspection, successfulResponse, !finished else { return nil }
+    let version = generation
+    return try? await VerifiedSiteSession.selectPlaying91(in: view, session: inspection, work: work,
+                                                         automatic: automatic, prepared: prepared, lead: lead) {
+      self.view === view && self.generation == version && self.successfulResponse && !self.finished && self.canResume
+    }
+  }
+
+  func position91(_ selection: VerifiedSiteSession.Selection91) async -> Int64? {
+    guard let view, !finished, successfulResponse, canResume else { return nil }
+    let version = generation
+    let position = try? await selection.position(in: view)
+    guard self.view === view, generation == version, !finished, successfulResponse, canResume else { return nil }
+    return position
+  }
+
+  func opening91(_ selection: VerifiedSiteSession.Selection91) async -> VerifiedSiteSession.Selection91? {
+    guard let view, !finished, movieHTML, canResume else { return nil }
+    let version = generation
+    let opening = try? await selection.opening(in: view)
+    guard self.view === view, version == generation, !finished, movieHTML, canResume else {
+      opening?.cancel()
+      return nil
+    }
+    return opening
+  }
+
+  func pauseForNative91() {
+    guard let view, !finished, movieHTML, canResume else { return }
+    view.pauseAllMediaPlayback(completionHandler: nil)
+  }
+
   func commitIfReady(automatic: Bool) async throws -> Bool {
+    guard inspection == nil else { throw CancellationError() }
     if let imageHost {
       // An HTML challenge, redirect or error page cannot complete an image visit.
       try Task.checkCancellation()
@@ -406,6 +548,442 @@ extension View {
     VerifiedSiteSession.remember(session: session, in: view, source: source, address: address, detail: detail,
                                  allowReplay: read != nil && listing == nil && detail == nil)
     finished = true
+    return true
+  }
+}
+
+/// The detail inspector never starts playback or completes verification.
+/// The reader can keep this page alive while it prepares the native player.
+#if os(iOS)
+/// The two opening paths share the same native transport, with no scrubbing
+/// or progress writes until the actual movie takes over.
+@MainActor private struct OpeningPicture91: UIViewRepresentable {
+  final class Picture: UIView {
+    override class var layerClass: AnyClass { AVPlayerLayer.self }
+    var video: AVPlayerLayer { layer as! AVPlayerLayer }
+  }
+  let player: AVPlayer
+  func makeUIView(context: Context) -> Picture {
+    let view = Picture()
+    view.backgroundColor = .black
+    view.video.videoGravity = .resizeAspect
+    view.video.player = player
+    return view
+  }
+  func updateUIView(_ view: Picture, context: Context) { view.video.player = player }
+  static func dismantleUIView(_ view: Picture, coordinator: ()) { view.video.player = nil }
+}
+#endif
+
+@MainActor struct Original91Page: View {
+  let session: ProgressSession
+  let library: SourceLibrary
+  let work: String
+  let tr: (String) -> String
+  var inline = false
+  var autoSwitch = false
+  var launched91: Detail91Player? = nil
+  var onNative: (@MainActor (VerifiedSiteSession.Selection91, VerificationWindow, @MainActor (AVPlayer, Bool) async -> Bool) async -> Bool)? = nil
+  @State private var triedLead = false
+  @State private var useStagedPlayer = false
+  @State private var opening: AVPlayer?
+  @State private var openingEnded = false
+  @State private var openingStarted = false
+  @State private var openingFailed = false
+  @State private var openingSuspended = false
+  @State private var holding = false
+  @State private var transport: VerifiedSiteSession.Transport91?
+  @State private var controlBusy = false
+  @State private var switching = false
+  @State private var needsContent = false
+  @State private var manual = false
+  @State private var autoTried = false
+  private enum Layout { case preparing, video, unavailable, original }
+  @State private var layout = Layout.preparing
+  @State private var showOriginal = false
+  private struct Watch: Equatable {
+    let id: ObjectIdentifier
+    let manual: Bool
+    let original: Bool
+  }
+  private var watch: Watch? {
+    guard ready, !failed, (opening != nil || (!obscured && phase == .active)), let window, onNative != nil else { return nil }
+    return Watch(id: ObjectIdentifier(window), manual: manual, original: showOriginal)
+  }
+  private var masked: Bool {
+    inline && (!ready || holding || layout == .preparing || layout == .unavailable)
+  }
+  // Hiding the WebKit surface must not suspend the site's real source
+  // changes. Only a verified clip with Eroko transport can show through.
+  private var cinema: Bool { inline && autoSwitch && layout != .original && !useStagedPlayer }
+  private var coverPage: Bool { masked || (cinema && (transport == nil || opening != nil)) }
+  @Environment(\.dismiss) private var dismiss
+  @Environment(\.privacyObscured) private var obscured
+  @Environment(\.scenePhase) private var phase
+  @State private var window: VerificationWindow?
+  @State private var ready = false
+  @State private var failed = false
+  @State private var attempt = 0
+
+  var body: some View {
+    if inline {
+      page
+    } else {
+      ErokoSheet(title: "91porn.com", closeTitle: tr("关闭"), close: { dismiss() }) {
+        Button { attempt += 1 } label: {
+          Label(tr("刷新"), systemImage: "arrow.clockwise").labelStyle(.iconOnly)
+        }
+      } content: { page }
+    }
+  }
+
+  private var page: some View {
+      ZStack {
+        if failed {
+          ParkEmptyState(icon: "wifi.exclamationmark", title: tr("无法打开原站，请稍后重试"),
+                         actionTitle: tr("重试"), action: { attempt += 1 })
+        } else if let window, let url = URL(string: "https://91porn.com/view_video.php?viewkey=" + work) {
+          IsolatedSitePage(policy: .original91(url), verification: window,
+                           inline91Playback: inline && autoSwitch,
+                           suspended: masked || obscured || phase != .active, ready: $ready, failed: $failed)
+            .id(ObjectIdentifier(window))
+            .allowsHitTesting(!masked && !cinema).accessibilityHidden(masked || cinema)
+          if coverPage { Color.black }
+          if let opening {
+            Group {
+              #if os(iOS)
+              OpeningPicture91(player: opening)
+              #else
+              VideoPlayer(player: opening)
+              #endif
+            }
+            .onReceive(NotificationCenter.default.publisher(for: AVPlayerItem.didPlayToEndTimeNotification,
+                                                            object: opening.currentItem)) { _ in openingEnded = true }
+            .onReceive(NotificationCenter.default.publisher(for: AVPlayerItem.failedToPlayToEndTimeNotification,
+                                                            object: opening.currentItem)) { _ in openingFailed = true }
+          } else if inline && ready && layout == .unavailable {
+            VStack(spacing: 14) {
+              Text(tr("此影片暂无可用播放地址")).multilineTextAlignment(.center)
+              Button { showOriginal = true } label: {
+                Label(tr("在应用内查看原页"), systemImage: "globe").frame(maxWidth: .infinity)
+              }.parkPrimary()
+              Button(tr("重试")) { attempt += 1 }
+            }.padding().frame(maxWidth: 440)
+          } else if inline && ready && layout == .video && !holding && !cinema {
+            Button { showOriginal = true } label: { ParkControlIcon(symbol: "globe") }
+              .parkRoundButton().accessibilityLabel(Text(tr("在应用内查看原页")))
+              .disabled(switching).padding(12)
+              .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+          }
+          if let transport, opening != nil || (!masked && layout == .video && !showOriginal) {
+            openingControls(transport, window: window)
+          }
+        }
+        if opening == nil && !failed && (!ready || (inline && (layout == .preparing || holding ||
+            (cinema && layout == .video && transport == nil)))) {
+          ProgressView().allowsHitTesting(false)
+        }
+      }
+      .background(inline ? Color.black : Color.clear)
+      .safeAreaInset(edge: .bottom, spacing: 0) {
+        if ready, !failed, onNative != nil, !inline || layout == .original {
+          VStack(spacing: 8) {
+            if !switching {
+              Text(tr(needsContent ? "请在正片开始后再试，或继续在网页播放。" : "请在网页中播放。正片开始后，可切换到原生播放。"))
+                .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
+            }
+            Button { manual = true } label: {
+              if switching { ProgressView().frame(maxWidth: .infinity) }
+              else { Label(tr("切换到原生播放"), systemImage: "play.rectangle.fill").frame(maxWidth: .infinity) }
+            }.parkPrimary().disabled(manual || switching || phase != .active || obscured)
+          }.padding(.horizontal).padding(.vertical, 8)
+        }
+      }
+      .privacySensitive().opacity(obscured ? 0 : 1).accessibilityHidden(obscured)
+      .onChange(of: ready) { _, loaded in
+        if !loaded { layout = .preparing; transport = nil }
+      }
+      .onChange(of: obscured || phase != .active) { _, suspended in
+        openingSuspended = suspended
+        if suspended { opening?.pause() }
+      }
+      .task(id: watch) {
+        guard let watch, let window else { return }
+        if watch.manual {
+          defer { manual = false }
+          _ = await transfer(window, automatic: false)
+        } else if inline {
+          await presentPlayer(window, original: watch.original)
+        }
+      }
+      .task(id: attempt) {
+        needsContent = false
+        transport = nil
+        layout = .preparing
+        showOriginal = false
+        autoTried = false
+        triedLead = false
+        useStagedPlayer = false
+        manual = false
+        window?.cancel()
+        window = nil
+        failed = false
+        ready = false
+        if attempt == 0, inline, autoSwitch, let launched91, launched91.work == work {
+          let existing = VerificationWindow(inspection: launched91.session)
+          guard existing.adopt(launched91) else { failed = true; return }
+          layout = .video
+          window = existing
+          ready = true
+          return
+        }
+        do {
+          let document = try await session.original91Page(library, work: work)
+          try Task.checkCancellation()
+          window = VerificationWindow(inspection: document)
+        } catch { if !Task.isCancelled { failed = true } }
+      }
+      .onDisappear { opening?.pause(); window?.cancel() }
+  }
+
+  private func openingControls(_ state: VerifiedSiteSession.Transport91, window: VerificationWindow) -> some View {
+    HStack(spacing: 14) {
+      Button {
+        guard phase == .active, !obscured else { return }
+        if let opening {
+          if state.paused { opening.play() } else { opening.pause() }
+        } else {
+          controlBusy = true
+          Task { @MainActor in
+            defer { controlBusy = false }
+            guard self.window === window, phase == .active, !obscured, !masked, !showOriginal else { return }
+            let result = await window.transport91(work: work, pause: !state.paused)
+            if self.window === window && !masked { transport = result }
+          }
+        }
+      } label: {
+        ParkControlIcon(symbol: state.paused ? "play.fill" : "pause.fill")
+      }.parkRoundButton().disabled(controlBusy)
+        .accessibilityLabel(Text(tr(state.paused ? "播放" : "暂停")))
+      ProgressView(value: state.elapsed, total: state.duration)
+        .progressViewStyle(.linear).tint(.white)
+      Text(verbatim: String(format: "0:%02d", Int(ceil(state.duration - state.elapsed))))
+        .font(.subheadline.monospacedDigit().weight(.semibold))
+    }
+    .foregroundStyle(.white).padding(18)
+    .background(LinearGradient(colors: [.clear,.black.opacity(0.8)], startPoint: .top, endPoint: .bottom))
+    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+    .accessibilityIdentifier("movie-opening-transport")
+  }
+
+  private func playOpening(_ player: AVPlayer, mirrored: Bool) async -> Bool {
+    guard let item = player.currentItem, let window, item.status == .readyToPlay, !Task.isCancelled,
+          phase == .active, !obscured, !openingSuspended, holding || mirrored else { return false }
+    if mirrored {
+      guard await window.mirror91(work: work, .begin) == .running, !Task.isCancelled, !obscured,
+            phase == .active, self.window === window else {
+        _ = await window.mirror91(work: work, .end)
+        return false
+      }
+    }
+    let completed = await runOpening(player, item: item, window: window, mirrored: mirrored)
+    // A successful lead can finish just before the page switches sources.
+    // Leave its audio muted through native preparation. restore91 releases
+    // the mute if the user explicitly chooses to open this same page.
+    if mirrored && !completed { _ = await window.mirror91(work: work, .end) }
+    return completed
+  }
+
+  private func runOpening(_ player: AVPlayer, item: AVPlayerItem, window: VerificationWindow,
+                          mirrored: Bool) async -> Bool {
+    openingStarted = true
+    opening = player
+    defer { player.pause(); opening = nil; transport = nil }
+    #if os(iOS)
+    MovieAudioMix.apply(to: player)
+    #endif
+    player.play()
+    var waitingSince: ContinuousClock.Instant?
+    var pausedSite = false
+    var replaced = false
+    while !Task.isCancelled, self.window === window, window.canResume, ready, !failed,
+          !openingFailed, player.currentItem === item, item.status == .readyToPlay {
+      if openingSuspended || obscured || phase != .active {
+        player.pause()
+        waitingSince = nil
+      } else if openingEnded {
+        if mirrored && pausedSite { _ = await window.mirror91(work: work, .play) }
+        return true
+      } else {
+        if player.timeControlStatus == .waitingToPlayAtSpecifiedRate {
+          if let waitingSince, ContinuousClock.now - waitingSince > .seconds(20) { return false }
+          if waitingSince == nil { waitingSince = .now }
+        } else { waitingSince = nil }
+        let seconds = item.duration.seconds
+        guard seconds.isFinite, seconds > 0, seconds <= 30 else { return false }
+        let time = player.currentTime().seconds
+        transport = .init(elapsed: time.isFinite ? min(max(time, 0), seconds) : 0,
+                          duration: seconds, paused: player.timeControlStatus == .paused)
+        if mirrored && !replaced {
+          // Initial AV buffering is not a user pause. Suspending the site
+          // here could leave both players waiting on the first frame.
+          let pause = player.timeControlStatus == .paused
+          let action: VerifiedSiteSession.OpeningAction91 = pause == pausedSite ? .poll : (pause ? .pause : .play)
+          switch await window.mirror91(work: work, action) {
+          case .changed: replaced = true
+          case .paused:
+            if !pause { player.pause() }
+            pausedSite = true
+          case .running: pausedSite = false
+          case .blocked, .missing, .closed: return false
+          }
+        }
+      }
+      do { try await Task.sleep(for: .milliseconds(80)) } catch { return false }
+    }
+    return false
+  }
+
+  // Keep the same verified player if a native switch isn't possible. The
+  // page remains cropped to the media surface, with no navigation/reload.
+  private func continueStaged(_ window: VerificationWindow) async {
+    guard cinema, self.window === window, !Task.isCancelled else { return }
+    if triedLead { _ = await window.mirror91(work: work, .end) }
+    guard self.window === window, !Task.isCancelled, !showOriginal else { return }
+    useStagedPlayer = true
+  }
+
+  private func presentPlayer(_ window: VerificationWindow, original: Bool) async {
+    func current() -> Bool {
+      !Task.isCancelled && self.window === window && ready && !failed && !obscured && phase == .active
+    }
+    if original {
+      transport = nil
+      let restored = await window.restore91(work: work)
+      guard current() else { return }
+      guard restored else { failed = true; return }
+      layout = .original
+    }
+    var missingSince: ContinuousClock.Instant?
+    let started = ContinuousClock.now
+    var samples = 0
+    var initialPolls = 0
+    var lastLeadTime: Double?
+    var checkedBeforeLoad = false
+    while current() {
+      if !original {
+        // The media stays suspended behind black until the same document's
+        // player fills the viewport. Never start while loading or obscured.
+        let result = await window.stage91(work: work, start: layout == .video && autoSwitch)
+        guard current() else { return }
+        switch result {
+        case .blocked:
+          layout = .unavailable
+          return
+        case .waiting:
+          transport = nil
+          lastLeadTime = nil
+          let now = ContinuousClock.now
+          if let missingSince {
+            if now - missingSince >= .seconds(10) { layout = .unavailable; return }
+          } else { missingSince = now }
+          let earlyTap = window.launched91 != nil && now - started < .seconds(1)
+          try? await Task.sleep(for: .milliseconds(earlyTap ? 60 : 250))
+          continue
+        case .nativeCandidate:
+          // A second, visible load can resolve the full movie before
+          // playback starts. Try the native path at zero while still masked.
+          checkedBeforeLoad = true
+          if autoSwitch, !autoTried, await transfer(window, automatic: true, prepared: true) { return }
+          continue
+        case .ready, .playing:
+          missingSince = nil
+          if layout != .video {
+            // A preload=none player can expose the feature through the site's
+            // public API before its video element has selected a currentSrc.
+            // Check while still masked. AVFoundation must verify its duration.
+            if autoSwitch, !autoTried, !checkedBeforeLoad, result == .ready {
+              checkedBeforeLoad = true
+              if await transfer(window, automatic: true, prepared: true) { return }
+              guard current() else { return }
+            }
+            layout = .video
+            await Task.yield()
+            continue
+          }
+          if autoSwitch && !controlBusy {
+            let status = await window.transport91(work: work)
+            guard current() else { return }
+            if !controlBusy { transport = status }
+          }
+          if let transport {
+            initialPolls = 0
+            let moving = lastLeadTime.map { transport.elapsed > $0 } == true
+            lastLeadTime = transport.paused ? nil : transport.elapsed
+            if moving && !triedLead && !controlBusy && !transport.paused && !useStagedPlayer {
+              triedLead = true
+              if await transfer(window, automatic: false, lead: true) { return }
+              continue
+            }
+            try? await Task.sleep(for: .milliseconds(200))
+            continue
+          }
+          lastLeadTime = nil
+          if result == .ready {
+            initialPolls += 1
+            if initialPolls >= 7 { await continueStaged(window) }
+            try? await Task.sleep(for: .milliseconds(initialPolls <= 20 ? 200 : 700))
+            continue
+          }
+        }
+      }
+      guard autoSwitch, !autoTried, samples < 60 else {
+        await continueStaged(window)
+        return
+      }
+      samples += 1
+      if await transfer(window, automatic: true) { return }
+      if samples >= 7 { await continueStaged(window) }
+      // At a source change Video.js briefly reports time zero or unknown
+      // duration. Recheck promptly while the first frames arrive.
+      try? await Task.sleep(for: .milliseconds(samples < 8 ? 150 : 1000))
+    }
+  }
+
+  private func transfer(_ window: VerificationWindow, automatic: Bool, prepared: Bool = false, lead: Bool = false) async -> Bool {
+    guard let onNative, !switching, !obscured, phase == .active, !Task.isCancelled else { return false }
+    guard let selection = await window.selectPlaying91(work: work, automatic: automatic, prepared: prepared, lead: lead) else {
+      if !automatic && !lead && !Task.isCancelled { needsContent = true }
+      return false
+    }
+    defer { selection.cancel() }
+    guard self.window === window, !Task.isCancelled, !obscured, phase == .active else { return false }
+    if !prepared && !lead { autoTried = true }
+    switching = true
+    holding = selection.fromBeginning
+    if holding { transport = nil }
+    openingStarted = false
+    openingFailed = false
+    openingEnded = false
+    defer { switching = false }
+    if await onNative(selection, window, playOpening) { return true }
+    holding = false
+    if lead {
+      // No early declaration, or the verified stream changed. Follow the
+      // original handoff on this same document without restarting the ad.
+      if openingStarted { transport = nil }
+      return false
+    }
+    if openingStarted {
+      // Once playback has begun, never replay the clip in WebKit on failure.
+      if self.window === window && !Task.isCancelled { layout = .unavailable }
+      return true
+    }
+    if prepared { return false }
+    if self.window === window, !Task.isCancelled {
+      needsContent = true
+      await continueStaged(window)
+    }
     return true
   }
 }

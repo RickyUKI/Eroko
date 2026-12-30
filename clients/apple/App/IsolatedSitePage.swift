@@ -4,6 +4,78 @@ import WebKit
 
 #if os(iOS)
   typealias PlatformWebView = UIViewRepresentable
+
+  /// Keep the real Play control interactive. The rest of the document is
+  /// never a touch target on this screen. Only the isolated world can signal
+  /// the transfer, and only after a tap in this view while it is on screen.
+  @MainActor struct Detail91Button: UIViewRepresentable {
+    let ticket: Detail91Player
+    let onPlay: () -> Void
+    let onFailure: () -> Void
+
+    final class Coordinator: NSObject, WKScriptMessageHandler {
+      weak var web: WKWebView?
+      weak var host: UIView?
+      var action: Detail91Button?
+      func detach() {
+        web?.configuration.userContentController.removeScriptMessageHandler(
+          forName: "erokoPlay91", contentWorld: .defaultClient)
+        web = nil
+        action = nil
+      }
+      func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard message.frameInfo.isMainFrame, message.body as? Int == 1,
+              let action, let web, message.webView === web, web === action.ticket.view,
+              let host, host.window != nil, host.isUserInteractionEnabled, web.superview === host else { return }
+        Task { @MainActor in
+          // The site restores the full player on activation. Keep it out
+          // of the button until the reader has taken ownership of the view.
+          let cover = UIView(frame: host.bounds)
+          cover.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+          cover.backgroundColor = UIColor(red: 83/255, green: 72/255, blue: 203/255, alpha: 1)
+          let spinner = UIActivityIndicatorView(style: .medium)
+          spinner.color = .white
+          spinner.center = CGPoint(x: cover.bounds.midX, y: cover.bounds.midY)
+          spinner.startAnimating()
+          cover.addSubview(spinner)
+          cover.isUserInteractionEnabled = false
+          host.addSubview(cover)
+          let accepted = await action.ticket.acceptTap()
+          if !accepted { cover.removeFromSuperview() }
+          guard self.web === web, web.superview === host, host.window != nil else { return }
+          detach()
+          if accepted && host.isUserInteractionEnabled { action.onPlay() }
+          else { action.onFailure() }
+        }
+      }
+    }
+    func makeCoordinator() -> Coordinator { Coordinator() }
+    func makeUIView(context: Context) -> UIView {
+      let host = UIView()
+      host.clipsToBounds = true
+      if let web = ticket.view, !ticket.started {
+        web.isOpaque = false
+        web.backgroundColor = .clear
+        web.scrollView.bounces = false
+        web.scrollView.isScrollEnabled = false
+        web.scrollView.contentInsetAdjustmentBehavior = .never
+        web.frame = host.bounds
+        web.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        host.addSubview(web)
+        context.coordinator.web = web
+        context.coordinator.host = host
+        web.configuration.userContentController.add(context.coordinator, contentWorld: .defaultClient, name: "erokoPlay91")
+      }
+      return host
+    }
+    func updateUIView(_ host: UIView, context: Context) {
+      host.isUserInteractionEnabled = context.environment.isEnabled && !ticket.started
+      if context.coordinator.web != nil { context.coordinator.action = self }
+    }
+    static func dismantleUIView(_ host: UIView, coordinator: Coordinator) {
+      coordinator.detach()
+    }
+  }
 #else
   typealias PlatformWebView = NSViewRepresentable
 #endif
@@ -37,6 +109,7 @@ import WebKit
   var verification: VerificationWindow? = nil
   var controls: GamePageControls? = nil
   var navigation: OriginalNavigation? = nil
+  var inline91Playback = false
   var suspended = false
   @Binding var ready: Bool
   @Binding var failed: Bool
@@ -46,6 +119,7 @@ import WebKit
       failed = error
     }
     delegate.originalNavigation = navigation
+    if case .original91 = policy, verification != nil { delegate.inline91Playback = inline91Playback }
     return delegate
   }
   #if os(iOS)
@@ -68,6 +142,7 @@ import WebKit
 
   @MainActor final class Delegate: NSObject, WKNavigationDelegate {
     weak var originalNavigation: OriginalNavigation?
+    var inline91Playback = false
     let policy: SitePagePolicy
     let originalSite: String?
     let controls: GamePageControls?
@@ -85,7 +160,11 @@ import WebKit
       guard active, value != suspended else { return }
       suspended = value
       if value { controls?.releaseKeys() }
-      view.setAllMediaPlaybackSuspended(value, completionHandler: nil)
+      if inline91Playback, let verification {
+        verification.setMediaSuspended91(value, in: view)
+      } else {
+        view.setAllMediaPlaybackSuspended(value, completionHandler: nil)
+      }
     }
     init(policy: SitePagePolicy, originalSite: String?, controls: GamePageControls?, verification: VerificationWindow?, state: @escaping (Bool, Bool) -> Void)
     {
@@ -96,6 +175,23 @@ import WebKit
       self.state = state
     }
     func open() -> WKWebView {
+      #if os(iOS)
+      if let ticket = verification?.launched91 {
+        guard inline91Playback, case .original91(let url) = policy, ticket.valid,
+              let view = ticket.view, view.url == url else {
+          Task { @MainActor in if active { state(false, true) } }
+          let empty = WKWebViewConfiguration()
+          empty.websiteDataStore = .nonPersistent()
+          return WKWebView(frame: .zero, configuration: empty)
+        }
+        view.removeFromSuperview()
+        view.autoresizingMask = []
+        view.scrollView.isScrollEnabled = true
+        view.backgroundColor = .black
+        view.navigationDelegate = self
+        return view
+      }
+      #endif
       let config = WKWebViewConfiguration()
       if case .game(let game) = policy, #available(iOS 17, macOS 14, *),
         let id = game.websiteDataIdentifier
@@ -111,8 +207,21 @@ import WebKit
         config.allowsInlineMediaPlayback = true
       #endif
       config.preferences.javaScriptCanOpenWindowsAutomatically = false
-      config.mediaTypesRequiringUserActionForPlayback = .all
+      // Only the reader's explicit Play request may start the inline movie.
+      // Verification, login and the original-page inspector retain tap-to-play.
+      config.mediaTypesRequiringUserActionForPlayback = inline91Playback ? [] : .all
+      if inline91Playback, case .original91(let url) = policy {
+        VerifiedSiteSession.installPlayback91(in: config, address: url.absoluteString)
+      }
       let view = WKWebView(frame: .zero, configuration: config)
+      if inline91Playback {
+        setSuspended(true, view)
+        #if os(iOS)
+          view.isOpaque = false
+          view.backgroundColor = .black
+          view.scrollView.bounces = false
+        #endif
+      }
       view.navigationDelegate = self
       Task { await prepare(view) }
       return view
@@ -185,6 +294,11 @@ import WebKit
         return
       }
       let allowed = policy.permits(action.request.url, subframe: !frame.isMainFrame)
+      if inline91Playback, frame.isMainFrame, !allowed, action.navigationType == .linkActivated,
+         !view.isLoading, policy.permits(view.url) {
+        decisionHandler(.cancel)
+        return
+      }
       if frame.isMainFrame, !allowed, (verification != nil || originalNavigation != nil) { state(false, true) }
       decisionHandler(allowed ? .allow : .cancel)
     }

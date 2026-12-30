@@ -24,7 +24,7 @@ pub(super) struct OpenSpec {
     pub(super) transport: Arc<Transport>,
     pub(super) generation: Option<String>,
     pub(super) browser: Option<Arc<dyn BrowserTransport>>,
-    pub(super) polyfills: String,
+    pub(super) polyfills: Arc<str>,
     pub(super) script: String,
 }
 
@@ -60,27 +60,29 @@ pub(super) struct WarmPool {
 impl WarmPool {
     pub(super) fn invoke(
         &self,
+        key: &str,
         spec: WarmSpec,
-        open: &OpenSpec,
+        open: impl FnOnce() -> OpenSpec,
         method: &str,
         args: &[Value],
         require_account: bool,
         call: &Invocation,
     ) -> Result<Value, Error> {
-        if let Some(tx) = self.checkout_existing(&open.key, &spec) {
+        if let Some(tx) = self.checkout_existing(key, &spec) {
             match Self::dispatch(tx.1, method, args, require_account, call) {
                 Ok(outcome) => {
-                    self.finish_existing(&open.key, tx.0, outcome.is_ok());
+                    self.finish_existing(key, tx.0, outcome.is_ok());
                     return outcome;
                 }
                 Err(()) => {
                     // 工作线程可能在签出瞬间因闲置超时退出；清理旧槽位后重建即可。
-                    self.remove_and_join(&open.key, Some(tx.0));
+                    self.remove_and_join(key, Some(tx.0));
                 }
             }
         }
 
-        if let Some((id, tx)) = self.spawn_worker(spec, open) {
+        let open = open();
+        if let Some((id, tx)) = self.spawn_worker(spec, &open) {
             match Self::dispatch(tx, method, args, require_account, call) {
                 Ok(outcome) => {
                     self.finish_existing(&open.key, id, outcome.is_ok());
@@ -287,6 +289,7 @@ impl WarmPool {
         let key = open.key.clone();
         let thread = thread::Builder::new()
             .name(format!("park-src-{}", open.key))
+            .stack_size(SOURCE_STACK_BYTES)
             .spawn(move || worker_main(pool, key, id, open_owned, rx))
             .ok()?;
         guard.entries.insert(

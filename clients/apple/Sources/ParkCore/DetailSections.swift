@@ -60,7 +60,7 @@ extension ProgressSession {
       if let parent { options["parentId"] = parent }
       if let address = work.commentURL { options["context"] = ["url": address] }
     case .related:
-      guard site.related else { throw SiteReadError.malformed }
+      guard site.related, work.relatedAvailable != false else { throw SiteReadError.malformed }
       method = .related
     }
     let arguments = try JSONSerialization.data(withJSONObject: [work.id, options] as [Any])

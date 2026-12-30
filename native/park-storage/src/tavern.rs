@@ -585,11 +585,16 @@ fn visit(tx: &Connection, id: &str, data: &Value, now: i64) -> Result<()> {
     Ok(())
 }
 pub fn resource(db: &Connection, id: &str, kind: &str) -> Result<Value> {
-    let saved = asset(db, id)?;
-    if saved.kind != kind {
+    // The original image is needed for export, not for prompt generation.
+    let (stored_kind, card): (String, String) = db
+        .prepare_cached("SELECT kind,card_json FROM tavern_resources WHERE uid=?1")?
+        .query_row([id], |row| Ok((row.get(0)?, row.get(1)?)))
+        .optional()?
+        .ok_or(Error::Missing)?;
+    if stored_kind != kind {
         return Err(Error::Invalid);
     }
-    serde_json::from_str(&saved.card).map_err(|_| Error::Invalid)
+    serde_json::from_str(&card).map_err(|_| Error::Invalid)
 }
 pub fn updated_session(
     db: &mut Connection,

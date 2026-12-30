@@ -18,7 +18,7 @@ public struct AppleRuntimeReport: Sendable {
     }
 }
 /// 诊断只接收封闭枚举，不接收地址、搜索词、会话、文件名或底层错误文本。
-enum AppleReadStage: String, Sendable { case read, retry, chat }
+enum AppleReadStage: String, Sendable { case read, retry, chat, detailRead, detailDecode, detailOpen }
 enum AppleReadOutcome: String, Sendable {
     case started, success, network, timeout, blocked, parse, storage, unavailable, confirmation, login, cancelled, configuration
     case dns, limit
@@ -29,12 +29,13 @@ enum AppleReadOutcome: String, Sendable {
         case SourceFailure.Dns: self = .dns
         case SourceFailure.Limit: self = .limit
         case SourceFailure.Timeout, SourceFailure.ReceiveTimeout: self = .timeout
-        case SourceFailure.AddressRejected, SourceFailure.FirewallBlocked, SourceFailure.AccessDenied: self = .blocked
-        case SourceFailure.Parse, SiteReadError.malformed: self = .parse
+        case SourceFailure.AddressRejected, SourceFailure.FirewallBlocked, SourceFailure.AccessDenied,
+             SourceFailure.SubscriptionRequired, SourceFailure.UnlockRequired, SourceFailure.DirectoryLocked: self = .blocked
+        case SourceFailure.Parse, SiteReadError.malformed, is DecodingError: self = .parse
         case SourceFailure.Storage: self = .storage
         case SourceFailure.Configuration: self = .configuration
         case SourceFailure.ConfirmationRequired, SiteReadError.confirmation: self = .confirmation
-        case SourceFailure.LoginRequired: self = .login
+        case SourceFailure.LoginRequired, SourceFailure.LoginUnavailable: self = .login
         default: self = .unavailable
         }
     }

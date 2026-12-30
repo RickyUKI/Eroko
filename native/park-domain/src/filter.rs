@@ -1,7 +1,10 @@
 use regress::Regex;
 use serde::Deserialize;
 use serde_json::Value;
-use std::{collections::HashSet, sync::LazyLock};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::LazyLock,
+};
 
 #[derive(Deserialize)]
 struct Vocabulary {
@@ -118,7 +121,18 @@ struct Pattern {
     pattern: Regex,
 }
 
+struct ExactTag {
+    scope: String,
+    label: String,
+    // Number of non-indexed rules preceding this literal. The original
+    // order determines the winning label, not the work's tag order.
+    preceding: usize,
+    order: usize,
+}
+
 pub struct BlockFilter {
+    exact: HashMap<String, Vec<ExactTag>>,
+    exact_count: usize,
     titles: Vec<Pattern>,
     rules: Vec<Pattern>,
     works: HashSet<String>,
@@ -150,6 +164,8 @@ impl BlockFilter {
     }
     pub fn from_settings(settings: &Value) -> Self {
         let mut filter = Self {
+            exact: HashMap::new(),
+            exact_count: 0,
             titles: vec![],
             rules: vec![],
             works: settings["blockedWorks"]
@@ -243,6 +259,26 @@ impl BlockFilter {
             if preset.is_some() && rule.scope == "title" {
                 continue;
             }
+            // ASCII literals have the same case mapping in the legacy JS
+            // non-Unicode regexp mode. Keep non-ASCII and title rules intact.
+            if rule.scope != "title"
+                && !rule.text.is_empty()
+                && rule.text.is_ascii()
+                && !rule.glob
+                && !rule.regex
+            {
+                self.exact
+                    .entry(rule.text.to_ascii_lowercase())
+                    .or_default()
+                    .push(ExactTag {
+                        scope: rule.scope,
+                        label: entry.to_lowercase(),
+                        preceding: self.rules.len(),
+                        order: self.exact_count,
+                    });
+                self.exact_count += 1;
+                continue;
+            }
             if let Some(pattern) = rule.compile(rule.scope == "title", false) {
                 let label = if rule.regex {
                     entry.clone()
@@ -282,31 +318,70 @@ impl BlockFilter {
     }
 
     pub fn first_match(&self, title: &str, tags: &[String]) -> Option<String> {
-        let title: Vec<_> = title.encode_utf16().collect();
+        let mut hit: Option<&ExactTag> = None;
         let tags: Vec<_> = tags
             .iter()
             .map(|tag| {
                 let (namespace, text) = tag.trim().split_once(':').unwrap_or(("", tag));
-                (
-                    namespace.trim().to_lowercase(),
-                    text.trim().encode_utf16().collect::<Vec<_>>(),
-                )
+                let namespace = namespace.trim().to_lowercase();
+                let text = text.trim();
+                if !self.exact.is_empty() && text.is_ascii() {
+                    if let Some(rules) = self.exact.get(&text.to_ascii_lowercase()) {
+                        for rule in rules {
+                            if rule.scope.is_empty()
+                                || rule.scope == "tag"
+                                || rule.scope == namespace
+                            {
+                                if hit.is_none_or(|best| rule.order < best.order) {
+                                    hit = Some(rule);
+                                }
+                                break;
+                            }
+                        }
+                    }
+                }
+                (namespace, text, std::cell::OnceCell::<Vec<u16>>::new())
             })
             .collect();
-        for item in self.titles.iter().chain(&self.rules) {
+        let title_bytes = std::cell::OnceCell::<Vec<u16>>::new();
+        let end = hit.map_or(self.rules.len(), |r| r.preceding);
+        for item in self.titles.iter().chain(&self.rules[..end]) {
             let matches = |value: &[u16]| item.pattern.find_from_ucs2(value, 0).next().is_some();
             let found = if item.scope == "title" {
-                matches(&title)
+                matches(title_bytes.get_or_init(|| title.encode_utf16().collect()))
             } else {
-                tags.iter().any(|(namespace, value)| {
+                tags.iter().any(|(namespace, text, bytes)| {
                     (item.scope.is_empty() || item.scope == "tag" || item.scope == *namespace)
-                        && matches(value)
+                        && matches(bytes.get_or_init(|| text.encode_utf16().collect()))
                 })
             };
             if found {
                 return Some(item.label.clone());
             }
         }
-        None
+        hit.map(|rule| rule.label.clone())
     }
+}
+
+#[test]
+fn indexed_tag_rules_keep_namespace_alias_and_priority() {
+    let filter = BlockFilter::from_settings(&serde_json::json!({
+      "blockedTags":["type:bird", "f*sh", "lake", "title:mountain","sky","蓝色"],
+      "blockedTagAliases":{"type:bird":["swan"]}
+    }));
+    let hit = |title: &str, tags: &[&str]| {
+        filter.first_match(
+            title,
+            &tags.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
+        )
+    };
+    assert_eq!(
+        hit("", &["LAKE", "fish", "type:SWAN"]).as_deref(),
+        Some("type:swan")
+    );
+    assert_eq!(hit("", &["lake", "Fish"]).as_deref(), Some("f*sh"));
+    assert_eq!(hit("mountain", &["sky"]).as_deref(), Some("title:mountain"));
+    assert_eq!(hit("mountain", &["foo:lake"]).as_deref(), Some("lake"));
+    assert_eq!(hit("", &["foo:swan", "bluebird"]), None);
+    assert_eq!(hit("", &["蓝色"]).as_deref(), Some("蓝色"));
 }

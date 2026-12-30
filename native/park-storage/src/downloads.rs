@@ -1,7 +1,7 @@
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 #[cfg(any(target_os = "ios", test))]
@@ -134,6 +134,23 @@ pub fn enqueue_chapters(
 
 /// 基线在每条任务记录内保存所选卷。只在能够确认卷、站点和作品归属后操作文件。
 pub fn owned_directory(db: &Connection, source: &str, work: &str, dir: &Path) -> Result<PathBuf> {
+    let real = resolve_directory(source, work, dir)?;
+    let mut other = db.prepare_cached("SELECT dir FROM download_tasks WHERE uid != ?1")?;
+    for path in other.query_map([format!("{source}:{work}")], |r| r.get::<_, String>(0))? {
+        let path = PathBuf::from(path?);
+        if dir.starts_with(&path) || path.starts_with(dir) {
+            return Err(Error::Invalid);
+        }
+        if let Ok(path) = path.canonicalize() {
+            if real.starts_with(&path) || path.starts_with(&real) {
+                return Err(Error::Invalid);
+            }
+        }
+    }
+    Ok(real)
+}
+
+fn resolve_directory(source: &str, work: &str, dir: &Path) -> Result<PathBuf> {
     let base = dir.parent().and_then(Path::parent).ok_or(Error::Invalid)?;
     let source_dir = hash(source);
     let work_dir = hash(work);
@@ -148,18 +165,6 @@ pub fn owned_directory(db: &Connection, source: &str, work: &str, dir: &Path) ->
         return Err(Error::Unavailable);
     }
     let real = base.join(source_dir).join(work_dir);
-    let mut other = db.prepare_cached("SELECT dir FROM download_tasks WHERE uid != ?1")?;
-    for path in other.query_map([format!("{source}:{work}")], |r| r.get::<_, String>(0))? {
-        let path = PathBuf::from(path?);
-        if dir.starts_with(&path) || path.starts_with(dir) {
-            return Err(Error::Invalid);
-        }
-        if let Ok(path) = path.canonicalize() {
-            if real.starts_with(&path) || path.starts_with(&real) {
-                return Err(Error::Invalid);
-            }
-        }
-    }
     for path in [real.parent().ok_or(Error::Invalid)?, &real] {
         match fs::symlink_metadata(path) {
             Ok(meta) if meta.is_dir() && path.canonicalize().ok().as_deref() == Some(path) => (),
@@ -169,6 +174,62 @@ pub fn owned_directory(db: &Connection, source: &str, work: &str, dir: &Path) ->
         }
     }
     Ok(real)
+}
+
+/// Read-only usage snapshot. Keep even malformed rows in the conflict index.
+/// Writes and deletions always use a fresh ownership check in their transaction.
+pub struct DirectorySnapshot(Vec<(String, String, PathBuf)>);
+
+impl DirectorySnapshot {
+    pub fn read(db: &Connection) -> rusqlite::Result<Self> {
+        let mut query = db.prepare("SELECT uid,source,dir FROM download_tasks")?;
+        let rows = query.query_map([], |row| {
+            Ok((
+                row.get(0)?,
+                row.get(1)?,
+                PathBuf::from(row.get::<_, String>(2)?),
+            ))
+        })?;
+        Ok(Self(rows.collect::<rusqlite::Result<_>>()?))
+    }
+
+    pub fn for_usage(self) -> Vec<(String, Option<PathBuf>)> {
+        let mut paths = BTreeMap::new();
+        let mut canonical = BTreeMap::new();
+        let mut resolved = Vec::with_capacity(self.0.len());
+        for (_, _, dir) in &self.0 {
+            *paths.entry(dir.clone()).or_default() += 1;
+            let real = dir.canonicalize().ok();
+            if let Some(path) = &real {
+                *canonical.entry(path.clone()).or_default() += 1;
+            }
+            resolved.push(real);
+        }
+        self.0
+            .into_iter()
+            .zip(resolved)
+            .filter_map(|((uid, source, dir), own)| {
+                let id = uid.strip_prefix(&source)?.strip_prefix(':')?;
+                let real = resolve_directory(&source, id, &dir).ok().filter(|real| {
+                    !overlaps(&paths, &dir, true)
+                        && !overlaps(&canonical, real, own.as_ref() == Some(real))
+                });
+                Some((source, real))
+            })
+            .collect()
+    }
+}
+
+// Paths sort by components. Any descendant must occur immediately after
+// the prefix before an unrelated path can appear.
+fn overlaps(index: &BTreeMap<PathBuf, usize>, path: &Path, included: bool) -> bool {
+    use std::ops::Bound::{Excluded, Unbounded};
+    index.get(path).copied().unwrap_or(0) > usize::from(included)
+        || path.ancestors().skip(1).any(|a| index.contains_key(a))
+        || index
+            .range::<Path, _>((Excluded(path), Unbounded))
+            .next()
+            .is_some_and(|(next, _)| next.starts_with(path))
 }
 
 fn task(db: &Connection, uid: &str, source: &str, work: &str) -> Result<(PathBuf, Value)> {
@@ -443,4 +504,59 @@ fn delete_selected(
     }
     tx.commit()?;
     Ok((scope.is_empty(), count))
+}
+
+#[cfg(test)]
+mod usage_tests {
+    use super::*;
+
+    #[test]
+    fn usage_snapshot_matches_live_ownership_even_for_invalid_rows_and_aliases() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path().canonicalize().unwrap();
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(crate::SCHEMA).unwrap();
+        let item = |work: &str| base.join(hash("site")).join(hash(work));
+        let insert = |uid: &str, dir: &Path| {
+            db.execute(
+                "INSERT INTO download_tasks VALUES(?1,'site','{}',?2,1)",
+                params![uid, dir.to_str().unwrap()],
+            )
+            .unwrap();
+        };
+        for work in ["book", "duplicate", "nested", "missing", "alias", "good"] {
+            let dir = item(work);
+            if work != "missing" {
+                fs::create_dir_all(&dir).unwrap();
+            }
+            insert(&format!("site:{work}"), &dir);
+        }
+        insert("malformed", &item("duplicate"));
+        insert("also-malformed", &item("nested").join("inside"));
+        #[cfg(unix)]
+        {
+            let link = base.join("alias");
+            std::os::unix::fs::symlink(item("alias"), &link).unwrap();
+            insert("alias-row", &link);
+        }
+        let mut actual = DirectorySnapshot::read(&db).unwrap().for_usage();
+        let mut expected =
+            ["book", "duplicate", "nested", "missing", "alias", "good"].map(|work| {
+                (
+                    "site".to_owned(),
+                    owned_directory(&db, "site", work, &item(work)).ok(),
+                )
+            });
+        actual.sort();
+        expected.sort();
+        assert_eq!(actual, expected);
+        assert!(actual.contains(&("site".into(), Some(item("good")))));
+        assert!(actual.contains(&("site".into(), Some(item("missing")))));
+        insert("parent", &base.join(hash("site")));
+        assert!(DirectorySnapshot::read(&db)
+            .unwrap()
+            .for_usage()
+            .iter()
+            .all(|(_, path)| path.is_none()));
+    }
 }

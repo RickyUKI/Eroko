@@ -1,5 +1,5 @@
 use super::*;
-use park_media::{ResolvedImage, Route};
+use park_media::{ImageTarget, ResolvedImage, Route};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 
@@ -415,6 +415,7 @@ impl ChapterJob<'_> {
                         browser_session: None,
                     },
                     Priority::Background,
+                    ImageTarget::Attachment,
                     move |_, _| ResolvedImage::from_page(&asset, &[&defaults, &asset["headers"]]),
                 )
                 .wait(|| self.request.cancelled.is_cancelled())?;

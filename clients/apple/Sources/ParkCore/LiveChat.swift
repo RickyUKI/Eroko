@@ -79,7 +79,8 @@ public struct LiveChatReconnect: Sendable {
     public mutating func nextDelay(connectedFor seconds: TimeInterval, failure: SourceFailure?) -> Int? {
         switch failure {
         case .Cancelled, .AccessDenied, .AddressRejected, .ConfirmationRequired, .FirewallBlocked,
-             .LoginRequired, .NotFound, .Unsupported, .Configuration, .Limit:
+             .LoginRequired, .LoginUnavailable, .SubscriptionRequired, .UnlockRequired, .DirectoryLocked,
+             .NotFound, .Unsupported, .Configuration, .Limit:
             return nil
         default: break
         }

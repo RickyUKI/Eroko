@@ -13,6 +13,7 @@ final class LiveChatReconnectTests: XCTestCase {
 
     func testNoAutomaticRetryWhenAccessNeedsUserAction() {
         for failure: SourceFailure in [.AccessDenied, .ConfirmationRequired, .LoginRequired,
+                                        .LoginUnavailable, .SubscriptionRequired, .UnlockRequired, .DirectoryLocked,
                                         .FirewallBlocked, .Cancelled, .Unsupported, .Limit] {
             var policy = LiveChatReconnect()
             XCTAssertNil(policy.nextDelay(connectedFor: 120, failure: failure))

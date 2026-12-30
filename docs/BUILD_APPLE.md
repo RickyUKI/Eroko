@@ -82,7 +82,11 @@ DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcrun swift test --pack
 python3 -B tests/check_eroko_models.py
 python3 -B -m unittest discover -s tests -p 'test_*.py'
 npm ci --prefix tools/source-runner
-node --test tests/*.mjs
+node --test tests/*.test.mjs
+node tools/platform_build.mjs metadata
+for kind in catalog feed gallery rouvideo; do
+  node "tools/build_${kind}_sources.mjs" --check
+done
 node tools/publish.mjs
 node tools/check_localizations.mjs
 ```

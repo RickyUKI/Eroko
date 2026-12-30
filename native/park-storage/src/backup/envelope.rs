@@ -94,7 +94,8 @@ pub(super) fn open(
     if file.fill_buf()?.starts_with(&[0x1f, 0x8b]) {
         return Ok(Box::new(file));
     }
-    if file.get_ref().metadata()?.len() > MAX_FILE as u64 {
+    let size = file.get_ref().metadata()?.len();
+    if size < (HEADER + 16) as u64 || size > MAX_FILE as u64 {
         return Err(Error::Invalid);
     }
     let mut header = [0u8; HEADER];
@@ -110,6 +111,11 @@ pub(super) fn open(
     }
     let secret = key(&header, password)?;
     let mut packed = Vec::new();
+    // Authenticate the existing envelope as a whole, without temporarily
+    // holding two large allocations as the ciphertext buffer grows.
+    packed
+        .try_reserve_exact(size as usize - HEADER)
+        .map_err(|_| Error::Invalid)?;
     loop {
         if cancelled() {
             return Err(Error::Cancelled);

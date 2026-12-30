@@ -23,7 +23,7 @@ pub struct ImageAsset {
     pub width: u32,
     pub height: u32,
     pub format: ImageFormat,
-    temporary_bytes: u64,
+    pub(crate) temporary_bytes: u64,
 }
 impl ImageAsset {
     pub(crate) fn temporary_bytes(&self) -> u64 {
@@ -52,54 +52,57 @@ pub fn prepare(
     call: &CancellationToken,
 ) -> Result<ImageAsset, Error> {
     checked(call)?;
-    let stream = reader(input.path())?;
-    let format = stream.format().ok_or(Error::InvalidImage)?;
-    let (width, height) = stream.into_dimensions().map_err(|_| Error::InvalidImage)?;
-    let pixels = u64::from(width) * u64::from(height);
-    if pixels == 0 || pixels > 40_000_000 {
-        return Err(Error::Limit);
-    }
     let mut stream = reader(input.path())?;
     let mut limits = image::Limits::default();
     limits.max_alloc = Some(192 * 1024 * 1024);
     stream.limits(limits);
+    let format = stream.format().ok_or(Error::InvalidImage)?;
     let mut decoder = stream.into_decoder().map_err(|_| Error::InvalidImage)?;
     use image::ImageDecoder;
-    let animated = match format {
-        ImageFormat::Gif => {
-            use image::AnimationDecoder;
-            let file = BufReader::new(File::open(input.path()).map_err(|_| Error::Unavailable)?);
-            let mut frames = image::codecs::gif::GifDecoder::new(file)
-                .map_err(|_| Error::InvalidImage)?
-                .into_frames();
-            frames
-                .next()
-                .transpose()
-                .map_err(|_| Error::InvalidImage)?
-                .ok_or(Error::InvalidImage)?;
-            frames
-                .next()
-                .transpose()
-                .map_err(|_| Error::InvalidImage)?
-                .is_some()
-        }
-        ImageFormat::WebP => image::codecs::webp::WebPDecoder::new(BufReader::new(
-            File::open(input.path()).map_err(|_| Error::Unavailable)?,
-        ))
-        .map_err(|_| Error::InvalidImage)?
-        .has_animation(),
-        ImageFormat::Png => image::codecs::png::PngDecoder::new(BufReader::new(
-            File::open(input.path()).map_err(|_| Error::Unavailable)?,
-        ))
-        .map_err(|_| Error::InvalidImage)?
-        .is_apng()
-        .map_err(|_| Error::InvalidImage)?,
-        _ => false,
-    };
+    let (width, height) = decoder.dimensions();
+    let pixels = u64::from(width) * u64::from(height);
+    if pixels == 0 || pixels > 40_000_000 {
+        return Err(Error::Limit);
+    }
+    // Detect animation only if a requested transform would discard it.
+    let transform = strips > 1 || crop;
+    let animated = transform
+        && match format {
+            ImageFormat::Gif => {
+                use image::AnimationDecoder;
+                let file =
+                    BufReader::new(File::open(input.path()).map_err(|_| Error::Unavailable)?);
+                let mut frames = image::codecs::gif::GifDecoder::new(file)
+                    .map_err(|_| Error::InvalidImage)?
+                    .into_frames();
+                frames
+                    .next()
+                    .transpose()
+                    .map_err(|_| Error::InvalidImage)?
+                    .ok_or(Error::InvalidImage)?;
+                frames
+                    .next()
+                    .transpose()
+                    .map_err(|_| Error::InvalidImage)?
+                    .is_some()
+            }
+            ImageFormat::WebP => image::codecs::webp::WebPDecoder::new(BufReader::new(
+                File::open(input.path()).map_err(|_| Error::Unavailable)?,
+            ))
+            .map_err(|_| Error::InvalidImage)?
+            .has_animation(),
+            ImageFormat::Png => image::codecs::png::PngDecoder::new(BufReader::new(
+                File::open(input.path()).map_err(|_| Error::Unavailable)?,
+            ))
+            .map_err(|_| Error::InvalidImage)?
+            .is_apng()
+            .map_err(|_| Error::InvalidImage)?,
+            _ => false,
+        };
     let orientation = decoder.orientation().map_err(|_| Error::InvalidImage)?;
     let mut image = image::DynamicImage::from_decoder(decoder).map_err(|_| Error::InvalidImage)?;
     checked(call)?;
-    if animated || (strips <= 1 && !crop) {
+    if animated || !transform {
         let temporary_bytes = if matches!(input, PageFile::Temporary(_)) {
             std::fs::metadata(input.path())
                 .map_err(|_| Error::Storage)?

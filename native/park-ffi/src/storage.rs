@@ -188,7 +188,12 @@ impl ProgressStore {
         }
         let _gate = park_storage::recovery::gate(&root, true)?;
         let mut db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        db.busy_timeout(std::time::Duration::from_secs(5))?;
         park_storage::desktop::upgrade(&mut db).map_err(map_desktop_error)?;
+        // Use the same journal as the desktop library. Keep SQLite's full
+        // durability for the restore checkpoint and committed reading state.
+        db.pragma_update(None, "journal_mode", "wal")?;
+        db.pragma_update(None, "synchronous", "full")?;
         Self::from_root(root, db, browser)
     }
     fn from_root(
@@ -292,5 +297,107 @@ impl ProgressStore {
         Ok(self
             .ledger
             .save_position(position, &|| request.cancelled.is_cancelled())?)
+    }
+}
+
+#[cfg(test)]
+mod storage_open_tests {
+    use super::*;
+
+    #[test]
+    fn previous_schema_gets_indexes_and_restorable_wal_with_full_sync() {
+        park_storage::privacy::install(vec![7; 32]).unwrap();
+        let support = tempfile::tempdir().unwrap();
+        let root = support.path().join("park");
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("park.db");
+        let old = Connection::open(&path).unwrap();
+        old.execute_batch(include_str!("../../park-storage/src/schema.sql"))
+            .unwrap();
+        old.execute(
+            "INSERT INTO works(source,id,title,favorite) VALUES ('a','1','Old',1)",
+            [],
+        )
+        .unwrap();
+        drop(old);
+        let open = || ProgressStore::open(support.path().to_string_lossy().into_owned()).unwrap();
+        let store = open();
+        {
+            let _gate = park_storage::recovery::gate(&root, true).unwrap();
+            let mut db = store.lock().unwrap();
+            for (name, expected) in [
+                ("user_version", 10),
+                ("busy_timeout", 5000),
+                ("synchronous", 2),
+                ("foreign_keys", 1),
+            ] {
+                assert_eq!(
+                    db.pragma_query_value(None, name, |r| r.get::<_, i32>(0))
+                        .unwrap(),
+                    expected
+                );
+            }
+            assert_eq!(
+                db.pragma_query_value(None, "journal_mode", |r| r.get::<_, String>(0))
+                    .unwrap(),
+                "wal"
+            );
+            for name in [
+                "idx_work_categories_category",
+                "idx_tavern_sessions_resource",
+                "idx_history_recent",
+                "idx_subscription_events_recent",
+                "idx_subscription_targets_identity",
+                "idx_chapters_order",
+            ] {
+                let present: bool = db
+                    .query_row(
+                        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='index' AND name=?1)",
+                        [name],
+                        |r| r.get(0),
+                    )
+                    .unwrap();
+                assert!(present, "missing index {name}");
+            }
+            let reader =
+                Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+            reader.execute_batch("BEGIN; SELECT * FROM works;").unwrap();
+            park_storage::recovery::apply(
+                &root,
+                &mut db,
+                Default::default(),
+                Default::default(),
+                None,
+                |tx| {
+                    tx.execute("UPDATE works SET title='Committed'", [])?;
+                    Ok(())
+                },
+            )
+            .unwrap();
+            let prior: String = reader
+                .query_row("SELECT title FROM works", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(prior, "Old");
+            let marker = park_storage::recovery::checkpoint(&root).unwrap();
+            assert!(marker.is_some());
+            reader.execute_batch("COMMIT;").unwrap();
+            let result = park_storage::recovery::apply(
+                &root,
+                &mut db,
+                Default::default(),
+                Default::default(),
+                None,
+                |tx| {
+                    tx.execute("UPDATE works SET title='Rolled back'", [])?;
+                    Err(park_storage::backup::Error::Invalid)
+                },
+            );
+            assert!(result.is_err());
+            assert_eq!(park_storage::recovery::checkpoint(&root).unwrap(), marker);
+            assert!(!root.join("backup_restore.json").exists());
+        }
+        assert_eq!(open().library_works().unwrap()[0].title, "Committed");
+        drop(store);
+        assert_eq!(open().library_works().unwrap()[0].title, "Committed");
     }
 }

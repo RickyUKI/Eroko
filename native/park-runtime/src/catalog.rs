@@ -3,6 +3,9 @@ mod index;
 mod install;
 mod settings;
 mod warm;
+
+// Leave room for Rust / native frames around the 2 MiB QuickJS stack limit.
+const SOURCE_STACK_BYTES: usize = 4 * 1024 * 1024;
 pub use install::{release, PluginPreview};
 use park_net::{Sessions, Transport};
 use serde::Deserialize;
@@ -36,7 +39,7 @@ struct Registry {
 }
 pub struct SourceCatalog {
     root: PathBuf,
-    polyfills: String,
+    polyfills: Arc<str>,
     sessions: Arc<Sessions>,
     transport: Arc<Transport>,
     browser: Option<Arc<dyn BrowserTransport>>,
@@ -116,7 +119,7 @@ impl SourceCatalog {
     ) -> Self {
         Self {
             root: root.to_owned(),
-            polyfills,
+            polyfills: polyfills.into(),
             sessions,
             transport,
             browser: None,
@@ -135,7 +138,7 @@ impl SourceCatalog {
     ) -> Self {
         Self {
             root: root.to_owned(),
-            polyfills,
+            polyfills: polyfills.into(),
             sessions,
             transport,
             browser: Some(browser),
@@ -388,7 +391,6 @@ impl SourceCatalog {
                 ));
             }
         }
-        let domains = park_storage::cookies::declared_domains(&manifest);
         let generation = source
             .install_generation
             .clone()
@@ -398,10 +400,10 @@ impl SourceCatalog {
             generation: generation.clone(),
             has_browser: self.browser.is_some(),
         };
-        let open = warm::OpenSpec {
+        let open = || warm::OpenSpec {
             root: self.root.clone(),
             key: key.to_owned(),
-            domains,
+            domains: park_storage::cookies::declared_domains(&manifest),
             chat_domains: manifest["chat"]["domains"].clone(),
             confirmation: manifest["network"]["confirmation"].clone(),
             sessions: self.sessions.clone(),
@@ -419,7 +421,7 @@ impl SourceCatalog {
         }
         let result = self
             .warm
-            .invoke(spec, &open, method, args, require_account, &call)?;
+            .invoke(key, spec, open, method, args, require_account, &call)?;
         if result["ok"] == true {
             let partition = || self.sessions.partition(key, park_net::Purpose::Source);
             match method {
@@ -486,7 +488,7 @@ fn ordered_discovery<T: Send + Sync>(
             .filter_map(|_| {
                 thread::Builder::new()
                     .name("park-discovery".into())
-                    .stack_size(4 * 1024 * 1024)
+                    .stack_size(SOURCE_STACK_BYTES)
                     .spawn_scoped(scope, &drain)
                     .ok()
             })

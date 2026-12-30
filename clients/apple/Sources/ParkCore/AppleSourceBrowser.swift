@@ -48,7 +48,7 @@ public struct SiteVerificationProgress {
 }
 
 public enum SiteWindowCookies {
-  fileprivate static func proxyURL(_ raw: String) throws -> URL {
+  static func proxyURL(_ raw: String) throws -> URL {
     guard #available(iOS 17, macOS 14, *),
           let url = URL(string: raw.contains("://") ? raw : "http://" + raw),
           let scheme = url.scheme?.lowercased(), ["http", "https"].contains(scheme),
@@ -81,6 +81,14 @@ public enum SiteWindowCookies {
   /// The isolated content world returns one status string. No form values,
   /// page content, script state, or third-party frame contents leave WebKit.
   @MainActor public static func verificationState(in view: WKWebView) async throws -> SiteVerificationState {
+    try await inspectDocument(in: view, loginSource: nil).state
+  }
+
+  /// Only an explicit login submission may recognize an account. Normal
+  /// verification windows always use the original whole-document gate checks.
+  @MainActor static func inspectDocument(in view: WKWebView, loginSource: String?) async throws
+    -> (state: SiteVerificationState, signedIn: Bool, name: String) {
+    let proof = loginSource == "porn91" ? SiteLoginWindow.account91Proof : "false"
     let script = #"""
       (() => {
         if (document.readyState !== 'complete' || !document.body ||
@@ -98,9 +106,19 @@ public enum SiteWindowCookies {
         if (location.pathname.startsWith('/cdn-cgi/challenge-platform/') ||
             /^(Just a moment|Checking your browser|Verify you are human|请稍候|請稍候|请稍等|請稍等|しばらくお待ちください|잠시만 기다리세요|Un momento|Einen Moment|Один момент|لحظة واحدة)[\s.…!！]*$/i.test(title) ||
             /^Attention Required!?\s*\|\s*Cloudflare/i.test(title) ||
-            shown('#challenge-form, #cf-challenge-running, #challenge-running, #challenge-stage, .cf-turnstile, iframe[src^="https://challenges.cloudflare.com/"], iframe[src*="/recaptcha/api2/anchor"], iframe[src^="https://newassets.hcaptcha.com/"]'))
+            shown('#challenge-form, #cf-challenge-running, #challenge-running, #challenge-stage'))
           return 'pending';
-        if (shown('input[type="password"], input[autocomplete="one-time-code"]')) return 'login';
+        const login = shown('input[type="password"], input[autocomplete="one-time-code"]');
+        const account = !login && (\#(proof));
+        const widgets = '.cf-turnstile, iframe[src^="https://challenges.cloudflare.com/"], iframe[src*="/recaptcha/api2/anchor"], iframe[src^="https://newassets.hcaptcha.com/"]';
+        for (const el of document.querySelectorAll(account ? widgets + ', .g-recaptcha, .h-captcha' : widgets)) {
+          if (!visible(el)) continue;
+          const r = el.getBoundingClientRect();
+          if (!account || el.closest('dialog, [role="dialog"], [aria-modal="true"]') ||
+              (r.bottom > 0 && r.top < innerHeight && r.left < innerWidth && r.right > 0)) return 'pending';
+        }
+        if (login) return 'login';
+        if (account) return 'signedIn:' + account.name;
         return document.body.childElementCount || document.body.textContent.trim() ? 'ready' : 'unavailable';
       })()
       """#
@@ -108,7 +126,12 @@ public enum SiteWindowCookies {
       view.evaluateJavaScript(script, in: nil, in: .defaultClient) { result in
         switch result {
         case .success(let value):
-          continuation.resume(returning: SiteVerificationState(rawValue: value as? String ?? "") ?? .unavailable)
+          let status = value as? String ?? ""
+          if loginSource == "porn91", status.hasPrefix("signedIn:") {
+            continuation.resume(returning: (.ready, true, String(status.dropFirst("signedIn:".count))))
+          } else {
+            continuation.resume(returning: (SiteVerificationState(rawValue: status) ?? .unavailable, false, ""))
+          }
         case .failure(let error): continuation.resume(throwing: error)
         }
       }
@@ -290,7 +313,7 @@ final class AppleSourceBrowser: SourceBrowser, @unchecked Sendable {
   @MainActor private var mediaPages: [Session: BrowserPage] = [:]
   @MainActor private var cancelled: Set<String> = []
   @MainActor private var closed: Set<Session> = []
-  private let slots = DispatchSemaphore(value: 3)
+  private var availableSlots = 3
   private let admission = NSCondition()
   private var busy = Set<Session>()
   private var interrupted = Set<String>()
@@ -313,7 +336,16 @@ final class AppleSourceBrowser: SourceBrowser, @unchecked Sendable {
       center.addObserver(forName: UIApplication.didEnterBackgroundNotification,
                          object: nil, queue: .main) { [weak self] _ in self?.setBackground(true) },
       center.addObserver(forName: UIApplication.willEnterForegroundNotification,
-                         object: nil, queue: .main) { [weak self] _ in self?.setBackground(false) }
+                         object: nil, queue: .main) { [weak self] _ in self?.setBackground(false) },
+      center.addObserver(forName: UIApplication.didReceiveMemoryWarningNotification,
+                         object: nil, queue: .main) { [weak self] _ in
+        Task { @MainActor [weak self] in
+          guard let self else { return }
+          let previous = self.idle
+          self.idle.removeAll()
+          for entry in previous.values { entry.page.close(#"{"error":"CANCELLED"}"#) }
+        }
+      }
     ]
     #endif
   }
@@ -328,21 +360,32 @@ final class AppleSourceBrowser: SourceBrowser, @unchecked Sendable {
     return interrupted.contains(id)
   }
 
+  // All changes to admission (including cancellation) broadcast under the same lock.
+  private func waitUntil(_ deadline: DispatchTime) {
+    let now = DispatchTime.now()
+    guard now < deadline else { return }
+    let remaining = Double(deadline.uptimeNanoseconds - now.uptimeNanoseconds) / 1_000_000_000
+    _ = admission.wait(until: Date(timeIntervalSinceNow: remaining))
+  }
+
   // Waiting readers for an existing origin must not occupy all browser slots.
-  private func reserve(_ key: Session, id: String, until deadline: DispatchTime) -> Bool {
+  private func reserve(_ key: Session?, id: String, until deadline: DispatchTime) -> Bool {
     admission.lock()
     defer { admission.unlock() }
-    while busy.contains(key) {
+    while availableSlots == 0 || key.map(busy.contains) == true {
       if interrupted.contains(id) || DispatchTime.now() >= deadline { return false }
-      _ = admission.wait(until: Date(timeIntervalSinceNow: 0.1))
+      waitUntil(deadline)
     }
-    busy.insert(key)
+    guard !interrupted.contains(id), DispatchTime.now() < deadline else { return false }
+    availableSlots -= 1
+    if let key { busy.insert(key) }
     return true
   }
 
-  private func release(_ key: Session) {
+  private func release(_ key: Session?) {
     admission.lock()
-    busy.remove(key)
+    availableSlots += 1
+    if let key { busy.remove(key) }
     admission.broadcast()
     admission.unlock()
   }
@@ -410,7 +453,7 @@ final class AppleSourceBrowser: SourceBrowser, @unchecked Sendable {
     admission.lock()
     let crossedBackground = startedHidden || originalEpoch != epoch
     while background && !interrupted.contains(id) && DispatchTime.now() < limit {
-      _ = admission.wait(until: Date(timeIntervalSinceNow: 0.1))
+      waitUntil(limit)
     }
     admission.unlock()
     guard crossedBackground, DispatchTime.now() < limit else { return raw }
@@ -424,15 +467,11 @@ final class AppleSourceBrowser: SourceBrowser, @unchecked Sendable {
     let reusable = session == nil && input["documentDomains"] == nil &&
       input["allowDocument"] as? Bool != false && input["redirect"] as? String != "error"
     let key = Session(source: source, id: origin)
-    if reusable && !reserve(key, id: id, until: deadline) {
+    let exclusive = reusable ? key : nil
+    guard reserve(exclusive, id: id, until: deadline) else {
       return isInterrupted(id) ? #"{"error":"CANCELLED"}"# : #"{"error":"TIMEOUT"}"#
     }
-    defer { if reusable { release(key) } }
-    while slots.wait(timeout: min(deadline, .now() + 0.1)) != .success {
-      if isInterrupted(id) { return #"{"error":"CANCELLED"}"# }
-      if DispatchTime.now() >= deadline { return #"{"error":"TIMEOUT"}"# }
-    }
-    defer { slots.signal() }
+    defer { release(exclusive) }
     let context = BrowserContext(input, sourceKey: source)
     let verifiedRead = VerifiedSiteSession.Read(source: source, input: input)
     // Only an exact, approved external image origin may use a temporary
@@ -445,6 +484,9 @@ final class AppleSourceBrowser: SourceBrowser, @unchecked Sendable {
         return
       }
       if let verifiedRead, let result = VerifiedSiteSession.takePlayback(for: verifiedRead) {
+        if verifiedRead.source == "porn91" {
+          self.idle.removeValue(forKey: key)?.page.close(#"{"error":"CANCELLED"}"#)
+        }
         reply.send(result)
         return
       }
@@ -460,16 +502,23 @@ final class AppleSourceBrowser: SourceBrowser, @unchecked Sendable {
         page = existing
       } else {
         let previous = reusable ? self.idle.removeValue(forKey: key)?.page : nil
-        if let previous, verifiedStore == nil, previous.canReuse(context, domains: domains) {
+        let detailPlayer = reusable && imageStore == nil
+          ? Detail91Player.claim(verifiedRead) : nil
+        if let previous, detailPlayer == nil, verifiedStore == nil, previous.canReuse(context, domains: domains) {
+          if let verifiedRead, let result = previous.takeRendered91Choice(for: verifiedRead) {
+            previous.close(#"{"error":"CANCELLED"}"#)
+            reply.send(result)
+            return
+          }
           page = previous
         } else {
           previous?.close(#"{"error":"CANCELLED"}"#)
           page = BrowserPage(origin: url, domains: domains, media: session != nil, proxy: self.proxy,
                              imageStore: imageStore, verifiedStore: verifiedStore,
-                             verifiedRead: verifiedStore == nil ? nil : verifiedRead)
+                             verifiedRead: verifiedStore == nil ? nil : verifiedRead, detailPlayer: detailPlayer)
         }
         if let session { self.mediaPages[session] = page }
-        page.start(input: context, deadline: deadline)
+        page.start(input: context, deadline: deadline, read: verifiedRead)
       }
       self.pages[id] = page
       page.enqueue(id: id, payload: payload) { [weak self, weak page] value in
@@ -503,13 +552,13 @@ final class AppleSourceBrowser: SourceBrowser, @unchecked Sendable {
   @MainActor private func cancel(_ id: String) {
     if let page = pages[id] { page.cancel(id); return }
     cancelled.insert(id)
-    DispatchQueue.main.asyncAfter(deadline: .now() + 60) { self.cancelled.remove(id) }
+    DispatchQueue.main.asyncAfter(deadline: .now() + 60) { [weak self] in self?.cancelled.remove(id) }
   }
 
   @MainActor private func close(_ session: Session) {
     closed.insert(session)
     mediaPages.removeValue(forKey: session)?.close(#"{"error":"CANCELLED"}"#)
-    DispatchQueue.main.asyncAfter(deadline: .now() + 60) { self.closed.remove(session) }
+    DispatchQueue.main.asyncAfter(deadline: .now() + 60) { [weak self] in self?.closed.remove(session) }
   }
 }
 
@@ -549,21 +598,44 @@ final class AppleSourceBrowser: SourceBrowser, @unchecked Sendable {
 
   func canReuse(_ input: BrowserContext, domains: [String]) -> Bool {
     reusable && !closed && !view.isLoading && domains == self.domains &&
+      (!restricted91 || (rendered91 != nil && input.document == documentURL)) &&
       input.allowsReuse && view.customUserAgent == input.agent && seed == input.cookies
   }
 
   private let isolatedImage: Bool
   private let verifiedRead: VerifiedSiteSession.Read?
+  private var ordinary91: VerifiedSiteSession.Read?
+  private var rendered91: VerifiedSiteSession.Rendered91Choice?
+  private weak var detailPlayer: Detail91Player?
+  private let restricted91: Bool
+  private var isHTML91 = false
+
+  func takeRendered91Choice(for read: VerifiedSiteSession.Read) -> String? {
+    defer { rendered91 = nil }
+    return rendered91?.response(for: read, currentAddress: view.url?.absoluteString)
+  }
 
   init(origin: URL, domains: [String], media: Bool, proxy: URL?, imageStore: WKWebsiteDataStore? = nil,
-       verifiedStore: WKWebsiteDataStore? = nil, verifiedRead: VerifiedSiteSession.Read? = nil) {
+       verifiedStore: WKWebsiteDataStore? = nil, verifiedRead: VerifiedSiteSession.Read? = nil,
+       detailPlayer: Detail91Player? = nil) {
     let configuration = WKWebViewConfiguration()
     isolatedImage = imageStore != nil
     self.verifiedRead = verifiedRead
+    self.detailPlayer = detailPlayer
+    restricted91 = detailPlayer != nil
+    if let detailPlayer {
+      VerifiedSiteSession.installPlayback91(in: configuration, address: "https://91porn.com/view_video.php?viewkey=" + detailPlayer.work)
+      configuration.userContentController.add(detailPlayer.rules)
+      configuration.preferences.javaScriptCanOpenWindowsAutomatically = false
+      configuration.mediaTypesRequiringUserActionForPlayback = .all
+    }
     configuration.websiteDataStore = imageStore ?? verifiedStore ?? .nonPersistent()
     if imageStore == nil && verifiedStore == nil {
       SiteWindowCookies.configure(configuration.websiteDataStore, proxy: proxy)
     }
+    #if os(iOS)
+    if origin.host == "91porn.com", !media { configuration.allowsInlineMediaPlayback = true }
+    #endif
     view = WKWebView(frame: .zero, configuration: configuration)
     self.origin = origin
     self.domains = domains
@@ -572,7 +644,9 @@ final class AppleSourceBrowser: SourceBrowser, @unchecked Sendable {
     view.navigationDelegate = self
   }
 
-  func start(input: BrowserContext, deadline: DispatchTime) {
+  func start(input: BrowserContext, deadline: DispatchTime, read: VerifiedSiteSession.Read?) {
+    rendered91 = nil
+    ordinary91 = verifiedRead == nil && read?.source == "porn91" ? read : nil
     requestDeadline = deadline
     ready = false
     reusable = false
@@ -595,6 +669,11 @@ final class AppleSourceBrowser: SourceBrowser, @unchecked Sendable {
        (url.port ?? 443) == (origin.port ?? 443) {
       documentURL = url
       posts = input.posts
+    }
+    // A zero-size viewport can leave a responsive player uninitialized.
+    if origin.host == "91porn.com" {
+      let work = VerifiedVideoPage.work(source: "porn91", address: documentURL?.absoluteString ?? "")
+      view.frame = work == nil ? .zero : CGRect(x: 0, y: 0, width: 390, height: 844)
     }
     // The confirmed store already has WebKit's latest cookies. Re-seeding
     // it from an earlier request can overwrite a rotation by the website.
@@ -768,18 +847,34 @@ final class AppleSourceBrowser: SourceBrowser, @unchecked Sendable {
           return
         }
       }
-      if let read = verifiedRead, !read.playback, let page = read.detail, read.address == address,
+      var transferable: VerifiedSiteSession.Read?
+      if let read = verifiedRead ?? ordinary91, !read.playback, let page = read.detail, read.address == address,
          value["confirmationRequired"] as? Bool != true, !recovering, documentURL == url {
         let version = generation
         let choices = try? await page.captureChoices(in: view)
         guard !closed, current?.id == id else { return }
         if generation == version {
-          VerifiedSiteSession.rememberChoices(choices, for: read, in: view)
+          if ordinary91 != nil {
+            rendered91 = VerifiedSiteSession.Rendered91Choice(markup: choices, read: read, view: view)
+          } else {
+            VerifiedSiteSession.rememberChoices(choices, for: read, in: view)
+          }
+          // A verified foreground detail may use its own approved temporary
+          // store. Never adopt a replay, a superseded grant or a native choice.
+          if choices?.isEmpty ?? true, !read.replay, read.source == "porn91" { transferable = read }
         }
       }
       value["cookies"] = headers
       value["userAgent"] = agent
-      reusable = !recovering && posts == nil
+      // An interactive detail document is never returned to the idle pool.
+      // It may be adopted only when the standard native route has no URL.
+      reusable = !recovering && posts == nil && (!restricted91 || rendered91 != nil)
+      if let detailPlayer, let read = transferable, rendered91 == nil, !recovering,
+         !challengeRetried, !challenged, isHTML91, (200..<300).contains(self.status),
+         !view.isLoading, !closed, documentURL == url, view.url == url,
+         value["confirmationRequired"] as? Bool != true {
+        detailPlayer.receive(view, read: read, verified: verifiedRead != nil)
+      }
       let encoded = try? JSONSerialization.data(withJSONObject: value)
       complete(id, encoded.map { String(decoding: $0, as: UTF8.self) } ?? raw)
     }
@@ -882,6 +977,7 @@ final class AppleSourceBrowser: SourceBrowser, @unchecked Sendable {
     }
     let http = response.response as? HTTPURLResponse
     status = http?.statusCode ?? 200
+    isHTML91 = http?.mimeType == "text/html" || http?.mimeType == "application/xhtml+xml"
     challenged = http?.value(forHTTPHeaderField: "cf-mitigated")?.lowercased() == "challenge"
     decisionHandler(.allow)
   }
@@ -889,6 +985,7 @@ final class AppleSourceBrowser: SourceBrowser, @unchecked Sendable {
   func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
     activeNavigation = navigation
     generation += 1
+    isHTML91 = false
     ready = false
     status = 200
     challenged = false
@@ -899,7 +996,7 @@ final class AppleSourceBrowser: SourceBrowser, @unchecked Sendable {
   // for unrelated images and media to finish can exhaust the request deadline.
   // Preserve the full navigation lifecycle for verification, forms and media.
   func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
-    guard !closed, navigation === activeNavigation, !media, !recovering, !challengeRetried,
+    guard !closed, navigation === activeNavigation, !media, !recovering, !challengeRetried, !restricted91,
           documentURL != nil, posts == nil, (200..<300).contains(status), allowed(webView.url),
           let job = queue.first, let input = try? JSONSerialization.jsonObject(with: Data(job.payload.utf8)) as? [String:Any],
           input["confirmation"] as? [String:Any] == nil else { return }
@@ -990,9 +1087,25 @@ final class AppleSourceBrowser: SourceBrowser, @unchecked Sendable {
     }
   }
 
-  private func inspectDocument(_ job: Job, stable: Bool, challengeSince: DispatchTime? = nil) {
+  private func inspectDocument(_ job: Job, stable: Bool, challengeSince: DispatchTime? = nil,
+                               settleChecks: Int = 0, sampled: Bool = false) {
     guard !closed, queue.first?.id == job.id else { return }
     let version = generation
+    let document91 = stable && (200..<300).contains(status) &&
+      VerifiedVideoPage.work(source: "porn91", address: view.url?.absoluteString ?? "") != nil
+    let waitForPlayer = document91 && settleChecks < 12 && DispatchTime.now() + 1 < documentDeadline
+    // A preroll is often a perfectly valid MP4. Check the player's state
+    // before accepting the first URL, including when it already has a src.
+    if document91, !sampled, [0, 3, 8, 11, 12].contains(settleChecks),
+       let url = documentURL, view.url == url {
+      Task { @MainActor [weak self] in
+        guard let self, !self.closed, self.generation == version, self.queue.first?.id == job.id else { return }
+        try? await Rendered91Player.sample(in: self.view, url: url)
+        guard self.generation == version else { return }
+        self.inspectDocument(job, stable: stable, challengeSince: challengeSince, settleChecks: settleChecks, sampled: true)
+      }
+      return
+    }
     let script = #"""
       if (document.contentType !== 'text/html') return null;
       if (document.readyState === 'loading') return 'LOADING';
@@ -1045,7 +1158,12 @@ final class AppleSourceBrowser: SourceBrowser, @unchecked Sendable {
         }
       }
       catch { return JSON.stringify({error:'CONFIG'}); }
-      const bytes = new TextEncoder().encode(html);
+      // A page full of navigation links may still be waiting for its main player.
+      // Only sample the original document. Never refresh a counted video view.
+      const pageHTML = !confirmationRequired && location.href === JSON.parse(payload).url ?
+        \#(document91 ? VerifiedVideoPage.document91 : "html") : html;
+      if (pageHTML === 'SETTLING' || pageHTML === 'PREROLL') return pageHTML;
+      const bytes = new TextEncoder().encode(pageHTML);
       if (bytes.length > 16777216) return JSON.stringify({error:'LIMIT'});
       const chunks = [];
       for (let i = 0; i < bytes.length; i += 32768)
@@ -1053,7 +1171,7 @@ final class AppleSourceBrowser: SourceBrowser, @unchecked Sendable {
       return JSON.stringify({status, url:location.href, confirmationRequired, _hiddenGate,
         headers:{'content-type':'text/html; charset=utf-8'},bodyBase64:btoa(chunks.join(''))});
       """#
-    view.callAsyncJavaScript(script, arguments: ["status": status, "payload": job.payload],
+    view.callAsyncJavaScript(script, arguments: ["status": status, "payload": job.payload, "waitForPlayer": waitForPlayer],
                              in: nil, in: .defaultClient) { [weak self] result in
       guard let self, !self.closed, self.generation == version, self.queue.first?.id == job.id else { return }
       if let raw = try? result.get() as? String {
@@ -1073,6 +1191,17 @@ final class AppleSourceBrowser: SourceBrowser, @unchecked Sendable {
             return
           }
           self.rejectDocument(blocked: false, confirmation: true)
+          return
+        }
+        if raw == "SETTLING" || raw == "PREROLL" {
+          // Only extend the wait when the page itself is advancing. Keep
+          // the original request deadline and never start or seek the ad.
+          let playing = raw == "PREROLL"
+          let next = playing ? 11 : settleChecks + 1
+          DispatchQueue.main.asyncAfter(deadline: .now() + (playing ? 0.5 : 0.3)) { [weak self] in
+            guard let self, self.generation == version else { return }
+            self.inspectDocument(job, stable: true, challengeSince: challengeSince, settleChecks: next)
+          }
           return
         }
         let loading = raw == "LOADING"

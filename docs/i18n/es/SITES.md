@@ -28,6 +28,10 @@ En los ajustes del sitio puedes definir el User-Agent y las cabeceras de las sol
 
 Al iniciar sesión manualmente en PicACG (哔咔漫画), la aplicación conserva el token y descarta la contraseña. Cuando caduque el token, vuelve a iniciar sesión. Solo si activas la cuenta administrada se guardarán cifradas las credenciales de acceso automático.
 
+Abre un grupo de debate o un canal privado al que ya pertenezcas en la ventana web de Telegram de Eroko. Añade la suscripción y confirma el nombre. Las suscripciones locales usan esa sesión web. La comprobación manual abre cada chat y puede marcar mensajes como leídos. La lista compara los identificadores de los mensajes sin guardar su contenido. Al borrar la sesión web se eliminan las suscripciones locales. Los canales públicos se pueden seguir consultando en segundo plano.
+
+Tras iniciar sesión en 91porn, vuelve al inicio y pulsa Listo. Si falla una comprobación posterior, puede aparecer el último nombre de usuario confirmado como referencia. Si no hay una fuente de reproducción, abre la página original en la aplicación para consultar el aviso del sitio.
+
 ## Sitios compatibles
 
 | Categoría | Sitios / servicios |

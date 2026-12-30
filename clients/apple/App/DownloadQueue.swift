@@ -11,6 +11,7 @@ import UniformTypeIdentifiers
   let recordings = BroadcastRecorder()
   private(set) var revision = 0
   private(set) var failed = false
+  private(set) var activeWorks = Set<LibraryWorkID>()
   @ObservationIgnored private var windows = Set<UUID>()
   @ObservationIgnored private var monitor: NWPathMonitor?
   @ObservationIgnored private var wifi: Bool?
@@ -180,7 +181,9 @@ import UniformTypeIdentifiers
         try Task.checkCancellation()
         try await opened.processDownloads(library, wifi: wifi, gameGrant: { key in
           await self.takeGameGrant(key)
-        }, observeQueue: { await self.changesWhileDownloading() }) {
+        }, observeQueue: { await self.changesWhileDownloading() }, activity: { id, active in
+          await self.markActive(id, active: active)
+        }) {
           await self.downloadChanged()
         }
       } catch { if !Task.isCancelled { failed = true } }
@@ -195,6 +198,11 @@ import UniformTypeIdentifiers
       #endif
       startIfNeeded()
     }
+  }
+
+  private func markActive(_ id: LibraryWorkID, active: Bool) {
+    if active { activeWorks.insert(id) }
+    else { activeWorks.remove(id) }
   }
 
   // A burst of worker completions only needs one library refresh. Keep
@@ -1336,7 +1344,8 @@ import UniformTypeIdentifiers
     }
     .modifier(DownloadSelectionGesture(grid: grid, work: work, selection: selection, tr: tr))
     .task(id: ProgressKey(session: session.artworkID, id: work.libraryID, status: work.downloadStatus,
-                          chapters: work.chapters.count, active: phase == .active)) {
+                          chapters: work.chapters.count, active: phase == .active,
+                          running: queue.activeWorks.contains(work.libraryID))) {
       guard phase == .active else { return }
       await observeProgress()
     }
@@ -1353,10 +1362,11 @@ import UniformTypeIdentifiers
     let status: Int32?
     let chapters: Int
     let active: Bool
+    let running: Bool
   }
 
-  /// Only mounted, active rows poll. Other works completing no longer restart
-  /// these timers, and backgrounding a scene cancels the pending store read.
+  /// Display one snapshot for queued rows. Only the worker's active transfers
+  /// need live progress; finishing a transfer triggers a final snapshot.
   private func observeProgress() async {
     if info?.status != work.downloadStatus { info = nil }
     while !Task.isCancelled {
@@ -1365,10 +1375,11 @@ import UniformTypeIdentifiers
         try Task.checkCancellation()
         if result != info { info = result }
         let state = result.status
-        guard state == 0 || state == 1 else { return }
+        guard queue.activeWorks.contains(work.libraryID), state == 0 || state == 1 else { return }
         try await Task.sleep(nanoseconds: state == 0 ? 5_000_000_000 : 1_000_000_000)
       } catch {
-        guard !Task.isCancelled, work.downloadStatus == 0 || work.downloadStatus == 1 else { return }
+        guard !Task.isCancelled, queue.activeWorks.contains(work.libraryID),
+              work.downloadStatus == 0 || work.downloadStatus == 1 else { return }
         do { try await Task.sleep(nanoseconds: 5_000_000_000) } catch { return }
       }
     }

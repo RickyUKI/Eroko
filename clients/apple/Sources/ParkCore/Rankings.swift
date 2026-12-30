@@ -172,7 +172,7 @@ extension SiteWork {
     let titleKey = normalizedChartIdentity(title), query = normalizedChartIdentity(row.rankingKeyword)
     return (!titleKey.isEmpty && titleKey == normalizedChartIdentity(row.title)) ||
       (!query.isEmpty && (normalizedChartIdentity(id) == query ||
-        (listingField("code") as? String).map(normalizedChartIdentity) == query))
+        listingCode.map(normalizedChartIdentity) == query))
   }
 }
 

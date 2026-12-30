@@ -37,10 +37,12 @@ struct ParkImageKey: Hashable {
     let address: String
     let size: Int
     let revision: Int
+    var sprite = false
 
     // Share the largest available representation within a 2× range. Never
     // retain a detail-sized image for a small icon, or upscale a smaller one.
     fileprivate var cacheSlot: Self {
+        if sprite { return self }
         let edge: Int = switch size {
         case 80...160: 160
         case 161...320: 320
@@ -69,23 +71,27 @@ struct ParkImageKey: Hashable {
         override var hash: Int { value.hashValue }
         override func isEqual(_ object: Any?) -> Bool { (object as? CacheKey)?.value == value }
     }
+    private struct Bitmap: Sendable {
+        let pixels: CGImage
+        let original: CGSize?
+    }
     private final class CachedImage {
-        let image: CGImage
+        let image: Bitmap
         let requestedSize: Int
-        init(_ image: CGImage, size: Int) {
+        init(_ image: Bitmap, size: Int) {
             self.image = image
             requestedSize = size
         }
     }
     private final class Job {
         let key: ParkImageKey
-        let load: () async throws -> CGImage
-        var subscribers: [UUID: CheckedContinuation<CGImage, Error>] = [:]
+        let load: () async throws -> Bitmap
+        var subscribers: [UUID: CheckedContinuation<Bitmap, Error>] = [:]
         var task: Task<Void, Never>?
         weak var previous: Job?
         var next: Job?
 
-        init(key: ParkImageKey, load: @escaping () async throws -> CGImage) {
+        init(key: ParkImageKey, load: @escaping () async throws -> Bitmap) {
             self.key = key
             self.load = load
         }
@@ -138,7 +144,7 @@ struct ParkImageKey: Hashable {
         revision &+= 1
     }
 
-    private func cachedImage(_ key: ParkImageKey) -> CGImage? {
+    private func cachedImage(_ key: ParkImageKey) -> Bitmap? {
         guard let entry = cache.object(forKey: CacheKey(key.cacheSlot)),
               entry.requestedSize >= key.size else { return nil }
         return entry.image
@@ -151,12 +157,70 @@ struct ParkImageKey: Hashable {
         for edge in [1280, 640, 320, 160] where edge <= key.cacheSlot.size {
             let slot = ParkImageKey(session: key.session, source: key.source, address: key.address,
                                     size: edge, revision: key.revision)
-            if let entry = cache.object(forKey: CacheKey(slot)) { return entry.image }
+            if let entry = cache.object(forKey: CacheKey(slot)) { return entry.image.pixels }
         }
         return nil
     }
 
     func image(for key: ParkImageKey, load: @escaping () async throws -> CGImage) async throws -> CGImage {
+        try await bitmap(for: key) { Bitmap(pixels: try await load(), original: nil) }.pixels
+    }
+
+    // All cells of a contact sheet share one fetch, decode and cache entry.
+    // Keep the source dimensions so downsampling doesn't shift the crop.
+    func tile(for key: ParkImageKey, box: CGRect, load: @escaping () async throws -> PageImage) async throws -> CGImage {
+        var sheet = key
+        sheet.sprite = true
+        let result = try await bitmap(for: sheet) {
+            let asset = try await load()
+            // The scheduler halves this limit under pressure. Leave room for
+            // aligned scanlines below the per-entry admission ceiling (1/3).
+            let budget = Double(self.cache.totalCostLimit) / 4
+            let decode = Task.detached(priority: Task.currentPriority) {
+                try Task.checkCancellation()
+                return try withExtendedLifetime(asset) {
+                    let url = URL(fileURLWithPath: try asset.path())
+                    guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+                          let info = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+                          let width = info[kCGImagePropertyPixelWidth] as? Int, width > 0,
+                          let height = info[kCGImagePropertyPixelHeight] as? Int, height > 0 else {
+                        throw CocoaError(.fileReadCorruptFile)
+                    }
+                    let original = CGSize(width: width, height: height)
+                    let ratio = min(1, (budget / (Double(width) * Double(height) * 4)).squareRoot())
+                    let edge = max(1, Int(Double(max(width, height)) * ratio))
+                    // Source offsets are in unrotated pixels.
+                    let options: [CFString: Any] = [
+                        kCGImageSourceCreateThumbnailFromImageAlways: true,
+                        kCGImageSourceShouldCacheImmediately: true,
+                        kCGImageSourceThumbnailMaxPixelSize: edge
+                    ]
+                    guard let pixels = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
+                        throw CocoaError(.fileReadCorruptFile)
+                    }
+                    return Bitmap(pixels: pixels, original: original)
+                }
+            }
+            return try await withTaskCancellationHandler {
+                do { return try await decode.value }
+                catch let error as CocoaError where error.code == .fileReadCorruptFile {
+                    try Task.checkCancellation()
+                    asset.invalidate()
+                    throw error
+                }
+            } onCancel: { decode.cancel() }
+        }
+        guard let original = result.original else { throw CocoaError(.fileReadCorruptFile) }
+        let region = box.intersection(CGRect(origin: .zero, size: original))
+        guard !region.isEmpty else { throw CocoaError(.fileReadCorruptFile) }
+        let sx = CGFloat(result.pixels.width) / original.width
+        let sy = CGFloat(result.pixels.height) / original.height
+        let scaled = region.applying(CGAffineTransform(scaleX: sx, y: sy))
+        guard let tile = result.pixels.cropping(to: scaled) else { throw CocoaError(.fileReadCorruptFile) }
+        return tile
+    }
+
+    private func bitmap(for key: ParkImageKey, load: @escaping () async throws -> Bitmap) async throws -> Bitmap {
         try Task.checkCancellation()
         guard key.revision == revision else { throw CancellationError() }
         if let cached = cachedImage(key) { return cached }
@@ -168,7 +232,7 @@ struct ParkImageKey: Hashable {
         }
         let job = shared ?? Job(key: key, load: load)
         let taskKey = job.key
-        let image: CGImage = try await withTaskCancellationHandler {
+        let image: Bitmap = try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 job.subscribers[token] = continuation
                 if shared == nil {
@@ -209,7 +273,7 @@ struct ParkImageKey: Hashable {
         }
     }
 
-    private func finish(_ job: Job, _ result: Result<CGImage, Error>) {
+    private func finish(_ job: Job, _ result: Result<Bitmap, Error>) {
         jobs[job.key] = nil
         for waiter in job.subscribers.values { waiter.resume(with: result) }
         job.subscribers.removeAll()
@@ -238,7 +302,7 @@ struct ParkImageKey: Hashable {
                     job.task = nil
                     pump()
                 }
-                let result: Result<CGImage, Error>
+                let result: Result<Bitmap, Error>
                 do {
                     try Task.checkCancellation()
                     result = .success(try await job.load())
@@ -250,7 +314,7 @@ struct ParkImageKey: Hashable {
                 } catch { result = .failure(error) }
                 guard jobs[key] === job else { return }
                 if case .success(let image) = result {
-                    let bytes = image.bytesPerRow.multipliedReportingOverflow(by: image.height)
+                    let bytes = image.pixels.bytesPerRow.multipliedReportingOverflow(by: image.pixels.height)
                     if !bytes.overflow && bytes.partialValue <= cache.totalCostLimit / 3 && cachedImage(key) == nil {
                         cache.setObject(CachedImage(image, size: key.size),
                                         forKey: CacheKey(key.cacheSlot), cost: bytes.partialValue)

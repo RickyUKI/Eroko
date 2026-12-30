@@ -158,7 +158,7 @@ pub struct NativeHost {
     session: Session,
     transport: Arc<Transport>,
     browser: Option<Arc<dyn BrowserTransport>>,
-    io: tokio::runtime::Runtime,
+    io: Arc<tokio::runtime::Runtime>,
 }
 impl NativeHost {
     pub fn open(
@@ -202,10 +202,7 @@ impl NativeHost {
     ) -> Result<Self, Error> {
         let state = SourceState::open(root, owner)?;
         let session = source_session(root, owner, sessions, &state, generation)?;
-        let io = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .map_err(|_| Error::Network)?;
+        let io = park_net::shared_runtime().map_err(|_| Error::Network)?;
         Ok(Self {
             root: root.to_owned(),
             owner: owner.to_owned(),

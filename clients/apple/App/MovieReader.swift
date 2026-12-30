@@ -108,6 +108,9 @@ private final class MoviePlayback: PlaybackOwner {
   private(set) var player: AVPlayer?
   private(set) var web: WebPlayback?
   private(set) var originalPlayer: VideoLines?
+  private(set) var original91Work: String?
+  private(set) var loginSite: InstalledSite?
+  private(set) var loginLocale = "en"
   @ObservationIgnored private var webAlternative: VideoLines?
   private(set) var webPaused = true
   private(set) var failed = false
@@ -122,6 +125,9 @@ private final class MoviePlayback: PlaybackOwner {
   @ObservationIgnored private var preparingAsset: AVURLAsset?
   @ObservationIgnored private var preparingPlayer: AVPlayer?
   @ObservationIgnored private var readiness: AsyncStream<Void>.Continuation?
+  #if os(iOS)
+  @ObservationIgnored private(set) var start91: MovieStart91?
+  #endif
   @ObservationIgnored private var confirmationTask: Task<Void, Never>?
   @ObservationIgnored private var standby = false
   @ObservationIgnored private var statusObservation: NSKeyValueObservation?
@@ -145,7 +151,8 @@ private final class MoviePlayback: PlaybackOwner {
 
   func load(key: ChapterKey, title: String, incognito: Bool, library: SourceLibrary?, postAttachment: Data? = nil,
             bundle: ChapterKey?,
-            recording: RecordingVolume?, line: MovieLines.Choice?, playlistPermission: AuthorPlaylistPermission?, initialOffsetMS:Int64?=nil, liveStream: Bool = false)
+            recording: RecordingVolume?, line: MovieLines.Choice?, playlistPermission: AuthorPlaylistPermission?, initialOffsetMS:Int64?=nil,
+            liveStream: Bool = false, startedOnDetail91: Bool = false, playbackStore91: ProgressSession? = nil)
     async
   {
     guard !Task.isCancelled else { return }
@@ -164,11 +171,25 @@ private final class MoviePlayback: PlaybackOwner {
       await closed?.value
       try Task.checkCancellation()
       guard generation == identity else { throw CancellationError() }
-      let session = try await ProgressSession.openApplicationLibrary()
+      let session: ProgressSession
+      if key.source == "porn91", let playbackStore91 {
+        session = try await playbackStore91.playbackSession()
+      } else {
+        session = try await ProgressSession.openApplicationLibrary()
+      }
       opened = session
       // Attachments have no independent library chapter. Don't restore or
       // write a position against a synthetic episode identifier.
       let tracksPosition = !liveStream && recording == nil && postAttachment == nil
+      try Task.checkCancellation()
+      guard identity == generation else { throw CancellationError() }
+      // The detail document has already received the user's Play tap.
+      // Don't re-request the work while its opening clip is in progress.
+      if startedOnDetail91, key.source == "porn91", library != nil, tracksPosition, bundle == nil {
+        self.session = session
+        original91Work = key.workId
+        return
+      }
       let previous = tracksPosition ? try await session.read(key) : nil
       try Task.checkCancellation()
       guard identity == generation else { throw CancellationError() }
@@ -253,6 +274,11 @@ private final class MoviePlayback: PlaybackOwner {
       self.savedDuration = previous.flatMap { $0.durationSeconds > 0 ? $0.durationSeconds : nil }
       self.stamp = previous?.positionUpdatedMs ?? 0
       self.lastPosition = start
+      #if os(iOS)
+      if key.source == "porn91", library != nil, tracksPosition, bundle == nil {
+        start91 = MovieStart91()
+      }
+      #endif
       self.player = player
       itemObservation = item.observe(\.status, options: [.initial, .new]) { [weak self] current, _ in
         guard current.status == .failed else { return }
@@ -297,8 +323,21 @@ private final class MoviePlayback: PlaybackOwner {
         case .AccessDenied:
           originalPlayer = webAlternative
           failureMessage = siteMessage(failure)
+        case .LoginRequired:
+          if let opened, let library,
+             let site = try? await opened.installedSites(library).first(where: { $0.key == key.source }),
+             site.canSignIn {
+            let language = try? await opened.privacySettings().language
+            guard identity == generation, !Task.isCancelled else { await opened.close(); return }
+            loginLocale = language.flatMap { $0.isEmpty || $0 == "system" ? nil : $0 } ?? Locale.preferredLanguages.first ?? "en"
+            loginSite = site
+            failureMessage = siteMessage(failure)
+          } else if identity == generation {
+            failureMessage = siteMessage(SourceFailure.LoginUnavailable)
+          }
         case .Unsupported where library != nil && postAttachment == nil && bundle == nil && recording == nil:
           failureMessage = liveStream ? "直播间暂无可用播放地址" : "此影片暂无可用播放地址"
+          if key.source == "porn91", !liveStream, opened != nil { original91Work = key.workId }
         case .Unavailable where selectedLine != nil:
           failureMessage = "媒体播放失败"
         default:
@@ -312,7 +351,7 @@ private final class MoviePlayback: PlaybackOwner {
         let page = try? await opened.playbackConfirmation(library, source: key.source)
         if identity == generation && !Task.isCancelled { confirmation = page }
       }
-      if identity == generation && !Task.isCancelled && originalPlayer != nil {
+      if identity == generation && !Task.isCancelled && (originalPlayer != nil || original91Work != nil || loginSite != nil) {
         session = opened
       } else {
         await opened?.close()
@@ -411,6 +450,9 @@ private final class MoviePlayback: PlaybackOwner {
   }
 
   func interrupt() {
+    #if os(iOS)
+    start91?.cancel()
+    #endif
     VoiceRemoteControls.shared.end(self)
     holdSpeed(false)
     webPaused = true
@@ -477,6 +519,9 @@ private final class MoviePlayback: PlaybackOwner {
 
   @discardableResult func close() -> Task<Void, Never>? {
     interrupt()
+    #if os(iOS)
+    start91 = nil
+    #endif
     let saved = pending
     let opened = session
     identity = UUID()
@@ -495,6 +540,8 @@ private final class MoviePlayback: PlaybackOwner {
     web = nil
     webAlternative = nil
     originalPlayer = nil
+    original91Work = nil
+    loginSite = nil
     media?.streamSession?.revoke()
     media = nil
     session = nil
@@ -1294,6 +1341,8 @@ struct MovieReader: View {
   let back: () -> Void
   var library: SourceLibrary? = nil
   var liveStream = false
+  var launched91: Detail91Player? = nil
+  var playbackStore91: ProgressSession? = nil
   var postAttachment: Data? = nil
   var inMediaPager = false
   var bundle: ChapterKey? = nil
@@ -1341,6 +1390,163 @@ struct MovieReader: View {
   @State private var loadedRequest: LoadRequest?
   private var request: LoadRequest { LoadRequest(key: key, attachment: postAttachment, retry: retry) }
   private var voiceAudio: Bool { tracks.first(where: { $0.id == key.chapterId })?.type == "audio" }
+  private var playing91Work: String? {
+    guard key.source == "porn91", loadedRequest == request, library != nil,
+          !liveStream, !inMediaPager, postAttachment == nil, recording == nil, bundle == nil,
+          playback.session != nil, playback.player != nil, !playback.failed,
+          playback.confirmation == nil, playback.loginSite == nil,
+          key.workId.wholeMatch(of: /[a-zA-Z0-9]{5,64}/) != nil else { return nil }
+    return key.workId
+  }
+  private var inline91Work: String? {
+    guard key.source == "porn91", loadedRequest == request, key.workId == playback.original91Work,
+          playback.failed || (retry == 0 && launched91?.started == true),
+          playback.loginSite == nil, playback.confirmation == nil, !liveStream,
+          !inMediaPager, postAttachment == nil, recording == nil, bundle == nil else { return nil }
+    return key.workId
+  }
+
+  // The real Play tap has already started this clip. Match its playhead
+  // instead of replaying it, and keep the work slot private until the site
+  // confirms the exact same feature after its natural transition.
+  private func runningLead91(_ selection: VerifiedSiteSession.Selection91, window: VerificationWindow,
+                             library: SourceLibrary, next: MoviePlayback,
+                             current: @escaping @MainActor () -> Bool,
+                             play: @MainActor (AVPlayer, Bool) async -> Bool) async -> Bool {
+    let clip = MoviePlayback()
+    defer { clip.close() }
+    let deadline = Task { @MainActor in
+      do { try await Task.sleep(for: .seconds(2)) } catch { return }
+      clip.close()
+    }
+    defer { deadline.cancel() }
+    await clip.load(key: key, title: title, incognito: true, library: library, bundle: nil,
+                    recording: nil, line: nil, playlistPermission: nil, initialOffsetMS: 0, playbackStore91: playback.session)
+    guard current(), selection.wasResolved, !clip.failed, let player = clip.player,
+          let item = player.currentItem, item.status == .readyToPlay,
+          item.duration.seconds > 0, item.duration.seconds <= 30,
+          abs(item.duration.seconds - selection.duration) < 1,
+          let ms = await window.position91(selection), current(),
+          Double(ms) < (selection.duration - 1) * 1000,
+          await player.seek(to: CMTime(value: ms, timescale: 1000), toleranceBefore: .zero, toleranceAfter: .zero),
+          let now = await window.position91(selection), abs(now - ms) < 500, current(),
+          clip.player === player else { return false }
+    deadline.cancel()
+
+    // Do not request the detail page again. Poll only this player's public
+    // declaration while the lead is on screen. Some sites supply it late.
+    var buffered: VerifiedSiteSession.Selection91?
+    let warmup = Task { @MainActor in
+      while current(), !Task.isCancelled {
+        if let feature = await window.upcoming91(selection) {
+          defer { feature.cancel() }
+          guard current(), !Task.isCancelled else { return }
+          await next.load(key: key, title: title, incognito: true, library: library, bundle: nil,
+                          recording: nil, line: nil, playlistPermission: playlistPermission, playbackStore91: playback.session)
+          guard current(), !Task.isCancelled, feature.wasResolved, !next.failed,
+                let movie = next.player, let asset = movie.currentItem, asset.status == .readyToPlay,
+                abs(asset.duration.seconds - feature.duration) <= 2 else { return }
+          buffered = feature
+          movie.preroll(atRate: 1) { _ in }
+          return
+        }
+        do { try await Task.sleep(for: .milliseconds(450)) } catch { return }
+      }
+    }
+    let completed = await play(player, true)
+    warmup.cancel()
+    await warmup.value
+    next.player?.cancelPendingPrerolls()
+    guard completed, current(), let buffered, !next.failed else { return false }
+    for _ in 0..<6 {
+      if await window.matchesStart91(buffered), current(),
+         !next.failed, next.player?.currentItem?.status == .readyToPlay { return true }
+      guard current() else { break }
+      try? await Task.sleep(for: .milliseconds(80))
+    }
+    return false
+  }
+
+  private func original91(session: ProgressSession, library: SourceLibrary, work: String, inline: Bool) -> some View {
+    Original91Page(session: session, library: library, work: work, tr: tr,
+                   inline: inline, autoSwitch: inline && playOnOpen,
+                   launched91: inline && retry == 0 ? launched91 : nil) { selection, window, playOpening in
+      let previous = playback
+      let generation = previous.identity
+      @MainActor func current() -> Bool {
+        !Task.isCancelled && previous === playback && previous.identity == generation &&
+        previous.session === session && loadedRequest == request && key.source == "porn91" &&
+        key.workId == work && (inline ? inline91Work == work : showingOriginalPlayer) &&
+        !obscured && phase == .active && window.canResume
+      }
+      guard current() else { return false }
+      let next = MoviePlayback()
+      defer { if playback !== next { next.close() } }
+      @MainActor func install() {
+        if inline && !selection.fromBeginning { window.pauseForNative91() }
+        previous.close()
+        next.setIncognito(incognito)
+        line = nil
+        resumeAfterSwitch = true
+        showingOriginalPlayer = false
+        playback = next
+      }
+      if selection.runningOpening {
+        guard inline, await runningLead91(selection, window: window, library: library, next: next,
+                                          current: current, play: playOpening), current() else { return false }
+        install()
+        return true
+      }
+      // Do not dismiss the playing page or save any probe progress until
+      // AVFoundation actually accepts the matching movie.
+      await next.load(key: key, title: title, incognito: true, library: library, bundle: nil,
+                      recording: nil, line: nil, playlistPermission: playlistPermission,
+                      initialOffsetMS: selection.fromBeginning ? nil : 0, playbackStore91: session)
+      guard current(), !next.failed, let player = next.player, let item = player.currentItem,
+            item.status == .readyToPlay, let ms = await window.position91(selection), current() else { return false }
+      let duration = item.duration.seconds
+      if selection.fromBeginning {
+        guard duration.isFinite, abs(duration - selection.duration) <= 2 else { return false }
+      }
+      if duration.isFinite && duration > 0 {
+        guard (!selection.automatic || duration > 30), Double(ms) < duration * 1000 else { return false }
+      }
+      if let seconds = selection.openingDuration {
+        // Resolve both items independently. Never start a native lead-in if
+        // the movie is missing, or use the lead-in as progress for the work.
+        guard inline, selection.prepared, let opening = await window.opening91(selection) else { return false }
+        defer { opening.cancel() }
+        guard current() else { return false }
+        let clip = MoviePlayback()
+        defer { clip.close() }
+        await clip.load(key: key, title: title, incognito: true, library: library, bundle: nil,
+                        recording: nil, line: nil, playlistPermission: nil, initialOffsetMS: 0, playbackStore91: session)
+        guard current(), opening.wasResolved, !clip.failed, let lead = clip.player,
+              let leadItem = lead.currentItem, leadItem.status == .readyToPlay,
+              leadItem.duration.seconds > 0, leadItem.duration.seconds <= 30,
+              abs(leadItem.duration.seconds - seconds) <= 1, !next.failed,
+              await window.position91(selection) == 0, current() else { return false }
+        // Prebuffer the paused movie during actual foreground playback.
+        // Only the lead-in has an audio route until its end notification.
+        player.preroll(atRate: 1) { _ in }
+        defer { player.cancelPendingPrerolls() }
+        guard await playOpening(lead, false), current(), !next.failed else { return false }
+      }
+      if ms > 0 {
+        let timeout = Task { @MainActor [weak item] in
+          do { try await Task.sleep(for: .seconds(8)) } catch { return }
+          item?.cancelPendingSeeks()
+        }
+        defer { timeout.cancel() }
+        guard await player.seek(to: CMTime(value: ms, timescale: 1000),
+                                toleranceBefore: .zero, toleranceAfter: .zero) else { return false }
+      }
+      guard current(), !next.failed, item.status == .readyToPlay,
+            let now = await window.position91(selection), abs(now - ms) < 3000, current() else { return false }
+      install()
+      return true
+    }.id(work)
+  }
   private var allowsBackground: Bool { voiceAudio && voiceBackground && !incognito && !obscured }
   private var chatActive: Bool {
     phase == .active && !obscured && !changing && chatEnabled && chat.area != nil &&
@@ -1420,6 +1626,16 @@ struct MovieReader: View {
           Button { showingVoiceInfo = true } label: { ParkControlIcon(symbol: "info.circle") }
             .parkRoundButton().accessibilityLabel(Text(tr("作品详情")))
         }
+        if playing91Work != nil {
+          Button {
+            guard playing91Work != nil, !playback.presentingFullScreen else { return }
+            playback.interrupt()
+            showingOriginalPlayer = true
+          } label: { ParkControlIcon(symbol: "globe") }
+            .parkRoundButton().accessibilityLabel(Text(tr("在应用内查看原页")))
+            .accessibilityIdentifier("movie-open-original")
+            .disabled(changing || transitioned || obscured || phase != .active)
+        }
         if postAttachment == nil, chat.area != nil, chat.configuredKey == key,
            let session = playback.session, playback.player != nil, !playback.failed {
           MovieChatControls(chat: chat, session: session, enabled: $chatEnabled, tr: tr, retry: { chatRetry += 1 })
@@ -1470,7 +1686,9 @@ struct MovieReader: View {
     VStack(spacing: 0) {
       header
       if playlistPermission != nil { playlistStrip }
-      if playback.failed {
+      if let work = inline91Work, let library, let session = playback.session {
+        original91(session: session, library: library, work: work, inline: true)
+      } else if playback.failed {
         ScrollView {
           VStack(spacing: 18) {
             ParkGlyph(name: voiceAudio ? "headphones" : "play.slash.fill", tint: NextTheme.tint(scheme), size: 64)
@@ -1480,10 +1698,19 @@ struct MovieReader: View {
             } else {
               Text(tr(playback.failureMessage ?? "媒体播放失败")).font(.headline)
             }
-            if playback.originalPlayer != nil && playback.confirmation == nil {
+            if let site = playback.loginSite, let session = playback.session, let library {
+              ParkAdaptiveActions {
+                SiteLoginAction(session: session, library: library, site: site, locale: playback.loginLocale,
+                                tr: tr, resume: { retry += 1 })
+                Button(action: retryPlayback) {
+                  Label(tr("重试"), systemImage: "arrow.clockwise").frame(maxWidth: .infinity)
+                }.parkSecondary().controlSize(.large)
+              }
+            } else if (playback.originalPlayer != nil || playback.original91Work != nil) && playback.confirmation == nil {
               ParkAdaptiveActions {
                 Button { showingOriginalPlayer = true } label: {
-                  Label(tr("打开原站"), systemImage: "globe").frame(maxWidth: .infinity)
+                  Label(tr(playback.original91Work == nil ? "打开原站" : "在应用内查看原页"),
+                        systemImage: "globe").frame(maxWidth: .infinity)
                 }.parkPrimary().accessibilityIdentifier("movie-open-original")
                 Button(action: retryPlayback) {
                   Label(tr("重试"), systemImage: "arrow.clockwise").frame(maxWidth: .infinity)
@@ -1524,7 +1751,12 @@ struct MovieReader: View {
     .sheet(isPresented: $showingOriginalPlayer) {
       if let library, let session = playback.session, let choices = playback.originalPlayer {
         OriginalMoviePlayer(session: session, library: library, choices: choices, tr: tr) { showingOriginalPlayer = false }
+      } else if let library, let session = playback.session, let work = playback.original91Work ?? playing91Work {
+        original91(session: session, library: library, work: work, inline: false)
       }
+    }
+    .onChange(of: playing91Work) { previous, current in
+      if previous != nil && previous != current { showingOriginalPlayer = false }
     }
     .sheet(isPresented: $showingVoiceInfo) {
       if let voiceInfo {
@@ -1535,7 +1767,7 @@ struct MovieReader: View {
     .onChange(of: key) { _, _ in autoPrompted = false }
     .task(id: request) {
       guard !Task.isCancelled else { return }
-      if loadedRequest == request, playback.player != nil || playback.originalPlayer != nil { return }
+      if loadedRequest == request, playback.player != nil || playback.originalPlayer != nil || playback.original91Work != nil { return }
       loadedRequest = request
       webReady = false
       webFailed = false
@@ -1544,7 +1776,9 @@ struct MovieReader: View {
       await playback.load(
         key: key, title: title, incognito: incognito, library: library, postAttachment: postAttachment,
         bundle: bundle, recording: recording, line: line,
-        playlistPermission: playlistPermission,initialOffsetMS:requestedMS,liveStream:liveStream)
+        playlistPermission: playlistPermission, initialOffsetMS: requestedMS, liveStream: liveStream,
+        startedOnDetail91: retry == 0 && playOnOpen && launched91?.started == true && launched91?.work == key.workId,
+        playbackStore91: playbackStore91)
       guard !Task.isCancelled else{return}
       if let state=voiceTimeline, !tracks.isEmpty, let player=playback.player {
         if let seconds=player.currentItem?.duration.seconds {state.length(key.chapterId,seconds)}
@@ -1573,6 +1807,10 @@ struct MovieReader: View {
       }
       #if os(iOS)
       if !voiceAudio { MovieAudioMix.apply(to: player) }
+      if playing91Work != nil, let start = playback.start91 {
+        if shouldPlay && !obscured && phase == .active { start.start(player) }
+        return
+      }
       #endif
       if shouldPlay && !obscured && phase == .active { player.play() }
     }
@@ -1587,7 +1825,7 @@ struct MovieReader: View {
       if !voiceBackground && phase != .active { playback.interrupt() }
     }
     .onReceive(NotificationCenter.default.publisher(for: .AVPlayerItemDidPlayToEndTime)) { event in
-      guard playlistPermission != nil, phase == .active, !obscured,
+      guard playlistPermission != nil, phase == .active, !obscured, !showingOriginalPlayer,
             let item = event.object as? AVPlayerItem, playback.player?.currentItem === item else { return }
       leaveForPlaylistItem(playlistNext)
     }
@@ -1806,9 +2044,9 @@ struct MovieReader: View {
 
   @ViewBuilder private func movieSurface(_ player: AVPlayer) -> some View {
     #if os(iOS)
-      MovieTouchPlayer(player: player, enabled: phase == .active && !obscured && !changing && !transitioned,
-        automaticNowPlaying: !voiceAudio && !incognito && !obscured,
-        chat: chatActive ? chat : nil, tr: tr, inMediaPager: inMediaPager,
+      MovieTouchPlayer(player: player, enabled: phase == .active && !obscured && !changing && !transitioned && !showingOriginalPlayer,
+        automaticNowPlaying: !voiceAudio && !incognito && !obscured && !showingOriginalPlayer,
+        chat: chatActive ? chat : nil, tr: tr, inMediaPager: inMediaPager, startup: playback.start91,
         fullScreenChanged: { [weak playback] in playback?.presentingFullScreen = $0 })
         .accessibilityIdentifier("movie-player")
     #else
@@ -1854,6 +2092,7 @@ struct MovieReader: View {
   var tr: (String) -> String = { $0 }
   var short = false
   var inMediaPager = false
+  var startup: MovieStart91? = nil
   let fullScreenChanged: (Bool) -> Void
 
   func makeUIViewController(context: Context) -> MoviePlayerController {
@@ -1862,7 +2101,7 @@ struct MovieReader: View {
 
   func updateUIViewController(_ controller: MoviePlayerController, context: Context) {
     controller.configure(player: player, enabled: enabled, short: short, inMediaPager: inMediaPager, tr: tr,
-                         nowPlaying: automaticNowPlaying, fullScreenChanged: fullScreenChanged)
+                         nowPlaying: automaticNowPlaying, startup: startup, fullScreenChanged: fullScreenChanged)
     if let chat {
       if (controller.overlay as? UIHostingController<MovieChatCanvas>)?.rootView.chat !== chat {
         let canvas = UIHostingController(rootView: MovieChatCanvas(chat: chat))
@@ -1997,6 +2236,8 @@ struct MovieReader: View {
   let tr: (String) -> String
   let previous: (() -> Void)?
   let next: (() -> Void)?
+  @State private var current: Double = 0
+  @State private var paused = true
 
   private static let intervalDescription: String = {
     let formatter = DateComponentsFormatter()
@@ -2012,12 +2253,9 @@ struct MovieReader: View {
   }
 
   var body: some View {
-    TimelineView(.periodic(from: .now, by: 0.33)) { _ in
-      let length = player.currentItem?.duration.seconds ?? 0
-      let limit = length.isFinite && length > 0 && length < 315576000 ? length : 0
-      let current = player.currentTime().seconds
-      let paused = player.timeControlStatus == .paused
-      VStack(spacing: 10) {
+    let length = player.currentItem?.duration.seconds ?? 0
+    let limit = length.isFinite && length > 0 && length < 315576000 ? length : 0
+    VStack(spacing: 10) {
         NextTimeRail(current: current, duration: limit, title: tr("当前曲目"), remaining: true) { target in
           seek(target, limit: limit)
         }
@@ -2050,6 +2288,21 @@ struct MovieReader: View {
           Button { next?() } label: { ParkControlIcon(symbol: "forward.end.fill") }
             .parkRoundButton().disabled(next == nil).accessibilityLabel(Text(tr("下一集")))
         }.buttonStyle(.plain)
+    }
+    .onReceive(player.publisher(for: \.timeControlStatus).receive(on: DispatchQueue.main)) { status in
+      paused = status == .paused
+    }
+    .task(id: ObjectIdentifier(player)) {
+      // Follow media time, including seeks while paused, without a wall-clock timer.
+      current = player.currentTime().seconds
+      let (changes, sink) = AsyncStream<Double>.makeStream(bufferingPolicy: .bufferingNewest(1))
+      let observer = player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 3), queue: .main) {
+        sink.yield($0.seconds)
+      }
+      defer { player.removeTimeObserver(observer) }
+      for await position in changes {
+        guard !Task.isCancelled else { return }
+        current = position
       }
     }
   }

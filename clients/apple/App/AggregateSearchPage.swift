@@ -206,11 +206,15 @@ import UIKit
       } else if let error = row.error {
         if case SiteReadError.confirmation(let read) = error {
           verificationRow(source: row.id, read: read)
+        } else if case SourceFailure.LoginRequired = error, row.site.canSignIn, let library = InstalledSources.library {
+          SiteLoginAction(session: session, library: library, site: row.site, locale: locale, tr: tr) {
+            requestMore(row.id)
+          }.parkListRow()
         } else {
           LabeledContent {
             Button { requestMore(row.id) } label: { Label(tr("重试"), systemImage: "arrow.clockwise") }
               .labelStyle(.iconOnly).parkRoundButton().accessibilityLabel(tr("重试"))
-          } label: { Text(tr(siteMessage(error))).font(.callout).foregroundStyle(.secondary) }
+          } label: { Text(tr(row.site.accessMessage(siteMessage(error)))).font(.callout).foregroundStyle(.secondary) }
             .parkListRow()
         }
       } else if row.hasNext && !grouped && search.total > 1 {

@@ -76,7 +76,7 @@
   }
 
   const source = {
-    key: 'konachan', name: 'Konachan.com', version: '0.0.5', minAppVersion: '0.10.5',
+    key: 'konachan', name: 'Konachan.com', version: '0.0.6', minAppVersion: '0.10.5',
     type: 'comic', category: 'illustration', language: 'en', color: '#A33445',
     homepage: origin + '/', description: '动漫壁纸图库，支持标签搜索、评分排序与原图',
     domains, network: {mode: 'auto', origin, vpnHint: true},
@@ -213,12 +213,17 @@
     },
     async chapter(value) {
       const post = await this.post(value);
+      // Keep the original first. A valid URL can still fail during transfer or decoding.
       const original = imageUrl(post.file_url);
-      const url = original || imageUrl(post.jpeg_url);
+      const jpeg = imageUrl(post.jpeg_url);
+      const url = original || jpeg;
       if (!url) throw Park.error('PARSE', '媒体数据不完整');
       const width = original ? post.width : post.jpeg_width || post.width;
       const height = original ? post.height : post.jpeg_height || post.height;
-      return {pages: [{url, width: Number(width) || undefined, height: Number(height) || undefined}]};
+      const page = {url, width: Number(width) || undefined, height: Number(height) || undefined};
+      const fallbacks = [jpeg, imageUrl(post.sample_url)].filter(u => u && u !== url);
+      if (fallbacks.length) page.fallbacks = [...new Set(fallbacks)];
+      return {pages: [page]};
     },
     async comments(value, req = {}) {
       const id = validId(value);

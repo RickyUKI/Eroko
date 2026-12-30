@@ -63,6 +63,42 @@ public enum WebLoginIssue: Error {
   case pageChanged, incompleteSession
 }
 
+/// The catalog and the settings sheet use the same decision. Cookie fields
+/// describe the adapter's input, not an alternative form to show to the user.
+public enum SiteLoginMethod: String, Codable, Sendable {
+  case web, telegramWeb, password, session, unavailable
+
+  init(type: String?, loginUrl: String?, cookieUrl: String?, usesStorage: Bool, hasFields: Bool) {
+    if type == "cookies", !usesStorage, [loginUrl, cookieUrl].allSatisfy({
+      guard let text = $0, let url = URL(string: text) else { return false }
+      return SiteLoginForm.webHost(url) != nil
+    }) {
+      self = .web
+    } else if type == "session", loginUrl == TelegramWeb.home.absoluteString {
+      // Also handles upgrades where the old manifest still contains a session field.
+      self = .telegramWeb
+    } else if type == "password", hasFields {
+      self = .password
+    } else if type == "session", hasFields {
+      self = .session
+    } else {
+      self = .unavailable
+    }
+  }
+
+  public var usesForm: Bool { self == .password || self == .session }
+}
+
+/// No usernames, secrets or server responses are cached in the account list.
+public enum SiteAccountState: Equatable, Sendable {
+  case unchecked, signedOut, signedIn, expired, unverified, checkFailed
+
+  func checked(_ account: SiteAccount) -> Self {
+    if account.loggedIn { return .signedIn }
+    return account.configured || self == .signedIn || self == .expired ? .expired : .signedOut
+  }
+}
+
 public struct SiteLoginForm: Decodable, Sendable {
   public struct Field: Decodable, Identifiable, Sendable {
     public let key: String
@@ -76,13 +112,11 @@ public struct SiteLoginForm: Decodable, Sendable {
   fileprivate let loginUrl, cookieUrl: String?
   fileprivate let loginDomains, requiredCookies, localStorageKeys: [String]?
 
-  public var canOpenWebLogin: Bool {
-    guard type == "cookies", localStorageKeys?.isEmpty != false else { return false }
-    return [loginUrl, cookieUrl].allSatisfy {
-      guard let text = $0, let url = URL(string: text) else { return false }
-      return Self.webHost(url) != nil
-    }
+  public var method: SiteLoginMethod {
+    SiteLoginMethod(type: type, loginUrl: loginUrl, cookieUrl: cookieUrl,
+                    usesStorage: localStorageKeys?.isEmpty == false, hasFields: fields?.isEmpty == false)
   }
+  public var canOpenWebLogin: Bool { method == .web }
 
   fileprivate static func webHost(_ url: URL) -> String? {
     guard url.scheme?.lowercased() == "https", (url.port ?? 443) == 443,
@@ -178,7 +212,7 @@ public struct SiteSettings: Sendable {
   private let copy: CopyCatalog
   public func localized(_ key: String) -> String { copy.text(key: key, params: [:]) }
 
-  fileprivate init(manifest raw: String, locale: String, state: SiteOptionState, management: Bool) throws {
+  init(manifest raw: String, locale: String, state: SiteOptionState, management: Bool) throws {
     struct Manifest: Decodable {
       let name: String
       let account: SiteLoginForm?
@@ -190,9 +224,14 @@ public struct SiteSettings: Sendable {
     let words = try fields["i18n"].map { String(decoding: try JSONSerialization.data(withJSONObject: $0), as: UTF8.self) }
     copy = try CopyCatalog(locale: locale, pluginJson: words)
     version = fields["version"] as? String
-    name = manifest.name; login = management ? nil : manifest.account; options = manifest.settings ?? []
+    name = manifest.name; login = manifest.account
+    options = (manifest.settings ?? []).filter { option in
+      // No raw cookie paste or alternate account provisioning in settings.
+      guard option.key != "siteCookieImport", option.key != "managedAccount" else { return false }
+      return !management || (option.secret != true && option.type != "password")
+    }
     self.state = state
-    checksAccount = !management && (fields["capabilities"] as? [String: Any])?["status"] as? Bool == true
+    checksAccount = (fields["capabilities"] as? [String: Any])?["status"] as? Bool == true
   }
 }
 
@@ -219,10 +258,100 @@ extension ProgressSession {
     }
   }
 
-  public func currentSiteAccount(_ library: SourceLibrary, source: String) async throws -> SiteAccount {
+  public func accountState(_ source: String) -> SiteAccountState {
+    accountStates[source] ?? .unchecked
+  }
+
+  // A display hint only. Never restore authentication, skip an account check
+  // or send a request using this file. Sessions themselves belong to the core.
+  private var accountHint91: URL { directory.appendingPathComponent("local-account-91.json") }
+  private struct AccountHint91: Codable {
+    let name: String
+    let time: Date
+  }
+
+  private func remember91(_ name: String) {
+    guard name.isEmpty || name.wholeMatch(of: /[\p{L}\p{N}_-]{1,48}/) != nil else { return }
+    do {
+      let data = try JSONEncoder().encode(AccountHint91(name: name, time: Date()))
+      var url = accountHint91
+      #if os(iOS)
+      try data.write(to: url, options: [.atomic, .completeFileProtection])
+      #else
+      try data.write(to: url, options: .atomic)
+      #endif
+      var values = URLResourceValues()
+      values.isExcludedFromBackup = true
+      try url.setResourceValues(values)
+    } catch { try? FileManager.default.removeItem(at: accountHint91) }
+  }
+
+  private func last91Name() -> String? {
+    guard let data = try? Data(contentsOf: accountHint91), data.count < 1024,
+          let hint = try? JSONDecoder().decode(AccountHint91.self, from: data),
+          (0...86400).contains(-hint.time.timeIntervalSinceNow),
+          hint.name.isEmpty || hint.name.wholeMatch(of: /[\p{L}\p{N}_-]{1,48}/) != nil else { return nil }
+    return hint.name
+  }
+
+  func recordAccountState(_ state: SiteAccountState, source: String) {
+    if source == "porn91", state != .signedIn { try? FileManager.default.removeItem(at: accountHint91) }
+    accountChecks[source] = nil
+    webLoginConfirmedAt[source] = nil
+    webAccountNames[source] = nil
+    accountStates[source] = state
+  }
+
+  func confirmWebAccount(source: String, name: String) -> SiteAccount {
+    recordAccountState(.signedIn, source: source)
+    webLoginConfirmedAt[source] = .now
+    webAccountNames[source] = name
+    if source == "porn91" { remember91(name) }
+    return SiteAccount(loggedIn: true, name: name, configured: true)
+  }
+
+  /// A failed status probe is not evidence of logout. This hint is deliberately
+  /// separate from the authenticated result and is never used by content reads.
+  public func savedWebAccountName(_ source: String) -> String? {
+    guard accountState(source) == .checkFailed else { return nil }
+    return webAccountNames[source] ?? (source == "porn91" ? last91Name() : nil)
+  }
+
+  public func currentSiteAccount(_ library: SourceLibrary, source: String, automatic: Bool = false) async throws -> SiteAccount {
+    // Reopening settings immediately after Done must not repeat the very
+    // request that may return a separate verification page. Manual checks
+    // and sign-out invalidate the short-lived confirmation immediately.
+    if automatic, accountState(source) == .signedIn, let confirmed = webLoginConfirmedAt[source],
+       confirmed.duration(to: .now) < .seconds(600) {
+      return SiteAccount(loggedIn: true, name: webAccountNames[source] ?? "", configured: true)
+    }
+    webLoginConfirmedAt[source] = nil
     let root = directory
-    return try await run { _, request in
-      try library.service(directory: root, request: request).siteAccount(source: source, request: request)
+    let checking = UUID()
+    accountChecks[source] = checking
+    defer { if accountChecks[source] == checking { accountChecks[source] = nil } }
+    do {
+      let result = try await run { _, request in
+        try library.service(directory: root, request: request).siteAccount(source: source, request: request)
+      }
+      try Task.checkCancellation()
+      guard accountChecks[source] == checking else { throw CancellationError() }
+      if source == "porn91", result.loggedIn {
+        return confirmWebAccount(source: source, name: result.name)
+      }
+      recordAccountState(accountState(source).checked(result), source: source)
+      return result
+    } catch {
+      if accountChecks[source] == checking, !Task.isCancelled, !(error is CancellationError) {
+        if case SourceFailure.LoginRequired = error {
+          recordAccountState(accountState(source).checked(SiteAccount(loggedIn: false, name: "", configured: false)), source: source)
+        } else if case SourceFailure.Cancelled = error {
+          throw error
+        } else {
+          accountStates[source] = .checkFailed
+        }
+      }
+      throw error
     }
   }
 
@@ -242,6 +371,7 @@ extension ProgressSession {
       try library.service(directory: root, request: request).signIn(source: source, values: values, request: request)
     }
     guard account.loggedIn else { throw SourceFailure.LoginRequired }
+    recordAccountState(.signedIn, source: source)
     await MainActor.run { NotificationCenter.default.post(name: .parkSiteAccountChanged, object: source) }
     return account
   }
@@ -251,6 +381,8 @@ extension ProgressSession {
     try await run { _, request in
       try library.service(directory: root, request: request).signOut(source: source, request: request)
     }
+    recordAccountState(.signedOut, source: source)
+    try await SiteBrowserCookies.clear(source)
     await MainActor.run { NotificationCenter.default.post(name: .parkSiteAccountChanged, object: source) }
   }
 }
@@ -264,6 +396,47 @@ public struct SiteLoginWindow: Sendable {
   fileprivate let grant: SiteDocumentSession
   fileprivate let form: SiteLoginForm
   fileprivate let checksAccount: Bool
+
+  /// 91's mobile homepage renders the account bar above the main navigation.
+  /// Evaluate in WebKit's isolated world. Only an authenticated display name
+  /// may accompany the proof. No login history, mailbox or URLs are returned.
+  static let account91Proof = #"""
+    (() => {
+      if (location.origin !== 'https://91porn.com' || !/^\/(?:index\.php)?$/.test(location.pathname) ||
+          shown('form[action*="login.php"], [aria-modal="true"], dialog[open]')) return false;
+      let exit = false, mailbox = false;
+      const names = new Set();
+      for (const el of document.querySelectorAll('a, button, [role="button"]')) {
+        if (!el.innerText || el.closest('article, [role="article"], .comments, footer')) continue;
+        const label = el.innerText.replace(/\s+/g, '');
+        if (!label || label.length > 12 || !visible(el)) continue;
+        if (/^(登录|登錄|登入|login|signin)$/i.test(label)) return false;
+        if (!/^(退出(?:登录|登錄)?|登出|注销|註銷|logout|signout)$/i.test(label)) continue;
+        if (el.protocol && el.protocol !== 'javascript:' && el.origin !== location.origin) continue;
+        exit = true;
+        const bar = el.parentElement?.innerText ?? '';
+        if (bar.length < 160 && /[（(]\s*\d+\s*[）)]/.test(bar)) {
+          mailbox = true;
+          const found = /^([\p{L}\p{N}_-]{1,48})\s*(?:[✉📧📩]\uFE0F?)?\s*[（(]\s*\d+\s*[）)]\s*(?:退\s*出(?:登[录錄])?|登出|注销|註銷|log\s*out|sign\s*out)$/iu.exec(bar.trim());
+          if (found) names.add(found[1]);
+        }
+      }
+      if (!exit) return false;
+      const text = document.body.innerText.replace(/\s+/g, '');
+      if (/请确认您已满|請確認您已滿|atleast18years/i.test(text)) return false;
+      if (!(/最[后後]登[录錄入]本站的?[时時][间間]/.test(text) &&
+        /[帐账帳賬][号號]在其[它他][设設][备備]登[录錄入]情[况況]/.test(text) &&
+        (mailbox || /[您你]已[经經]?有\d+[个個条條]?新(?:消息|訊息)/.test(text)))) return false;
+      for (const node of document.querySelectorAll('h1,h2,h3,h4,h5,h6,.panel-heading,.panel-title,div')) {
+        if (node.matches('div:not(.panel-heading):not(.panel-title)') &&
+            !/用[户戶][状狀][态態]/.test(node.nextElementSibling?.textContent?.trim().slice(0,24) || '')) continue;
+        if (node.closest('article, [role=article], .comments, .comment-body, .video-item, #v_desc, .thumbnail, footer, aside, form, .modal') || !visible(node)) continue;
+        const heading = /^(?:欢迎|歡迎|welcome)\s*[,，]\s*([\p{L}\p{N}_-]{1,48})$/iu.exec(node.innerText.trim());
+        if (heading) names.add(heading[1]);
+      }
+      return {name: names.size === 1 ? [...names][0] : ''};
+    })()
+    """#
 
   func permits(_ address: URL, subframe: Bool) -> Bool {
     guard grant.active() else { return false }
@@ -313,8 +486,13 @@ public struct SiteLoginWindow: Sendable {
       view.url == page && !view.isLoading && canFinish(at: page)
     }
     let store = view.configuration.websiteDataStore.httpCookieStore
+    let loginSource = checksAccount && page.host?.lowercased() == host && host == "91porn.com" && target == start
+      ? source : nil
+    var verifiedName: String?
     let submission = try await form.readWebSubmission(at: target, validPage: validPage) {
-      switch try await SiteWindowCookies.verificationState(in: view) {
+      let inspection = try await SiteWindowCookies.inspectDocument(in: view, loginSource: loginSource)
+      verifiedName = inspection.signedIn ? inspection.name : nil
+      switch inspection.state {
       case .ready: break
       case .login where checksAccount: break
       case .pending: throw SourceFailure.ConfirmationRequired
@@ -335,17 +513,25 @@ public struct SiteLoginWindow: Sendable {
     try await session.run { _, _ in
       try grant.finishVerification(address: target.absoluteString, cookies: rows, userAgent: agent)
     }
+    // The next account or detail read must use the newly saved site cookies.
+    VerifiedSiteSession.discardPreLoginSession(source: source)
+    if source == "porn91" { await session.recordAccountState(.unchecked, source: source) }
+    try Task.checkCancellation()
+    guard validPage() else { throw WebLoginIssue.pageChanged }
     if let values = submission.fields {
       return try await session.signIn(library, source: source, values: values)
     }
     let account: SiteAccount?
-    if checksAccount {
+    if let verifiedName {
+      account = await session.confirmWebAccount(source: source, name: verifiedName)
+    } else if checksAccount {
       let result = try await session.currentSiteAccount(library, source: source)
       guard result.loggedIn else { throw SourceFailure.LoginRequired }
       account = result
     } else {
       // The source can use its session but has no endpoint for checking identity.
       account = nil
+      await session.recordAccountState(.unverified, source: source)
     }
     NotificationCenter.default.post(name: .parkSiteAccountChanged, object: source)
     return account

@@ -125,6 +125,9 @@ enum InstalledSources {
     } destination: {
       if managing, let library = InstalledSources.library {
         SiteOrderView(session: session, library: library, locale: locale, tr: tr, back: closeSite)
+      } else if chosen?.key == "telegram" {
+        SubscriptionPage(session: session, locale: locale, incognito: incognito, tr: tr,
+                         back: closeSite, telegramOnly: true)
       } else if let chosen, let library = InstalledSources.library {
         SourceResults(session: session, library: library, site: chosen, locale: locale, incognito: incognito,
                       tr: tr, startInSearch: searchOnly, close: closeSite).id(chosen.id)
@@ -160,7 +163,11 @@ enum InstalledSources {
         guard !showingSite else { return }
         do {
           guard let library = InstalledSources.library else { throw CocoaError(.fileNoSuchFile) }
-          let all = try await session.sites(library)
+          // Telegram has subscriptions but no global feed or search. Give it a
+          // directory destination without requesting a discovery preview.
+          let all = try await session.installedSites(library).filter {
+            $0.isBrowsableSite || ($0.key == "telegram" && $0.subscriptionUpdates && $0.unavailable != true)
+          }
           let excluded = try await session.privacySettings().homeHiddenSources ?? []
           try Task.checkCancellation()
           guard self.retry == retry else { return }
@@ -183,6 +190,7 @@ enum InstalledSources {
     let rows = displayOrder.ordered(sites).filter { site in
       (category == nil || category == site.category) &&
          (term.isEmpty || site.key.localizedCaseInsensitiveContains(term) ||
+          (site.key == "telegram" && tr("电报频道订阅").localizedCaseInsensitiveContains(term)) ||
           (site.name ?? "").localizedCaseInsensitiveContains(term))
     }
     return ScrollView {
@@ -215,9 +223,11 @@ enum InstalledSources {
         HStack(spacing: 12) {
           ParkSiteAvatar(key: site.key, name: site.name ?? site.key, brandColor: site.brandColor, size: 42)
           VStack(alignment: .leading, spacing: 4) {
-            Text(site.name ?? site.key).font(.headline).lineLimit(3)
+            Text(site.key == "telegram" ? "Telegram" : (site.name ?? site.key)).font(.headline).lineLimit(3)
             if site.unavailable == true {
               Text(tr("站点加载失败，请重试")).font(.footnote).foregroundStyle(.secondary)
+            } else if site.key == "telegram" {
+              Text(tr("电报频道订阅")).font(.footnote).foregroundStyle(.secondary)
             } else if let category = appleCategoryOptions.first(where: { $0.id == site.category }) {
               Text(tr(category.label)).font(.footnote).foregroundStyle(.secondary)
             }
@@ -236,15 +246,17 @@ enum InstalledSources {
     if site.search == true {
       Button { searchOnly = true; chosen = site } label: { Label(tr("搜索"), systemImage: "magnifyingglass") }
     }
-    Toggle(tr("显示该站点的作品并自动加载"), isOn: Binding(get: { !hidden.contains(site.key) }, set: { value in
-      guard !changingVisibility else { return }
-      changingVisibility = true
-      Task {
-        defer { changingVisibility = false }
-        do { hidden = Set(try await session.setHomeSite(site.key, visible: value)) }
-        catch { problem = "保存失败，请重试" }
-      }
-    })).disabled(changingVisibility)
+    if site.key != "telegram" {
+      Toggle(tr("显示该站点的作品并自动加载"), isOn: Binding(get: { !hidden.contains(site.key) }, set: { value in
+        guard !changingVisibility else { return }
+        changingVisibility = true
+        Task {
+          defer { changingVisibility = false }
+          do { hidden = Set(try await session.setHomeSite(site.key, visible: value)) }
+          catch { problem = "保存失败，请重试" }
+        }
+      })).disabled(changingVisibility)
+    }
   }
 }
 
@@ -341,7 +353,8 @@ struct DiscoveryTab: View {
                            locale: locale, incognito: incognito, tr: tr)
             .id([site.key, reference.id]).padding(.horizontal, ParkGap.page).padding(.vertical, 10)
         } else if let failure {
-          ParkEmptyState(icon: "wifi.exclamationmark", title: tr(failure), actionTitle: tr("重试"), action: { attempt += 1 })
+          SiteAccessIssue(session: session, library: library, site: site, locale: locale, tr: tr,
+                          message: failure, retry: { attempt += 1 }).padding(.horizontal, ParkGap.page)
         } else { ProgressView(tr("加载中…")).frame(maxWidth: .infinity, minHeight: 200) }
       }.parkScroll()
     }.parkCanvas(ParkTone.iris).task(id: attempt) {
@@ -418,7 +431,7 @@ struct DiscoveryTab: View {
         ReferenceDescription(content: ChartDescription(text)).erokoPanel()
       }
       if site.metadataMagnets {
-        ReferenceResources(session: session, library: library, site: site, item: item, tr: tr)
+        ReferenceResources(session: session, library: library, site: site, item: item, locale: locale, tr: tr)
       }
     }
   }
@@ -576,6 +589,7 @@ struct DiscoveryTab: View {
   let library:SourceLibrary
   let site:InstalledSite
   let item:ChartReference
+  let locale:String
   let tr:(String)->String
   @Environment(\.openURL) private var openURL
   @State private var expanded=false
@@ -591,8 +605,15 @@ struct DiscoveryTab: View {
       if site.metadataMagnets {
         DisclosureGroup(tr("磁链资源"),isExpanded:$expanded){
           if let failure {
-            Text(tr(failure))
-            Button(tr("重试")){self.failure=nil;attempt+=1}.accessibilityIdentifier("reference-retry-magnets")
+            Text(tr(site.accessMessage(failure)))
+            if site.offersLogin(for: failure) {
+              SiteLoginAction(session: session, library: library, site: site, locale: locale, tr: tr) {
+                self.failure = nil
+                attempt += 1
+              }
+            } else {
+              Button(tr("重试")){self.failure=nil;attempt+=1}.accessibilityIdentifier("reference-retry-magnets")
+            }
           } else if let rows {
             if rows.isEmpty { Text(tr("暂无磁链资源")).foregroundStyle(.secondary) }
             ForEach(rows){row in

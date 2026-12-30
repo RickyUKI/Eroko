@@ -11,7 +11,7 @@ mod loopback;
 pub use loopback::PlaybackRoute;
 mod remote_image;
 mod schedule;
-pub use remote_image::{RemoteImages, ResolvedImage};
+pub use remote_image::{ImageTarget, RemoteImages, ResolvedImage};
 
 pub use images::{prepare, ImageAsset, PageFile};
 pub use schedule::{ImageKey, ImagePool, ImageTicket, Priority, Route};

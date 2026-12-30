@@ -119,8 +119,18 @@ struct ErokoApp: App {
     @Published private(set) var failed = false
     @Published private(set) var busy = false
     private var authentication: LAContext?
-    private var copy = try? CopyCatalog(locale: Locale.preferredLanguages.first ?? "en", pluginJson: nil)
-    func tr(_ key: String) -> String { (copy?.text(key: key, params: [:]) ?? key).replacingOccurrences(of: "HentaiPark", with: "Eroko") }
+    private var translations: [String: String] = [:]
+    private var copy = try? CopyCatalog(locale: Locale.preferredLanguages.first ?? "en", pluginJson: nil) {
+        didSet { translations.removeAll(keepingCapacity: true) }
+    }
+    func tr(_ key: String) -> String {
+        if let hit = translations[key] { return hit }
+        let text = (copy?.text(key: key, params: [:]) ?? key)
+            .replacingOccurrences(of: "HentaiPark", with: "Eroko")
+        // Avoid retaining unknown runtime text or a growing list of dynamic keys.
+        if text != key && translations.count < 4096 { translations[key] = text }
+        return text
+    }
     var locale: String { copy?.locale() ?? "en" }
     var colorScheme: ColorScheme? {
         switch privacy?.themeMode { case 1: return .light; case 2: return .dark; default: return nil }

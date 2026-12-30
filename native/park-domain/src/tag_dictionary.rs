@@ -1,7 +1,7 @@
 use crate::normalized_search_text;
 use regex_lite::Regex;
 use serde_json::{json, Value};
-use std::{collections::HashSet, sync::LazyLock};
+use std::{collections::HashMap, sync::LazyLock};
 
 struct Tag {
     scope: String,
@@ -14,6 +14,7 @@ struct Tag {
 
 pub struct TagDictionary {
     entries: Vec<Tag>,
+    lookup: HashMap<String, HashMap<String, usize>>,
     version: [u64; 3],
 }
 
@@ -41,7 +42,7 @@ impl TagDictionary {
         }
         static PLACEHOLDER: LazyLock<Regex> =
             LazyLock::new(|| Regex::new(r"(?i)^(TODO|TBD|N/A|\?+|-+)$").unwrap());
-        let mut seen = HashSet::new();
+        let mut lookup: HashMap<String, HashMap<String, usize>> = HashMap::new();
         let mut entries = Vec::with_capacity(tags.len());
         for (key, value) in tags {
             let name = key.trim();
@@ -55,10 +56,11 @@ impl TagDictionary {
                 return None;
             }
             let key = name.to_lowercase();
-            if !seen.insert(key.clone()) {
+            let (scope, name) = key.split_once(':').unwrap_or(("", &key));
+            let names = lookup.entry(scope.to_owned()).or_default();
+            if names.insert(name.to_owned(), entries.len()).is_some() {
                 return None;
             }
-            let (scope, name) = key.split_once(':').unwrap_or(("", &key));
             entries.push(Tag {
                 scope: scope.into(),
                 name: name.into(),
@@ -70,6 +72,7 @@ impl TagDictionary {
         }
         Some(Self {
             entries,
+            lookup,
             version: [version.major, version.minor, version.patch],
         })
     }
@@ -81,18 +84,9 @@ impl TagDictionary {
     pub fn translation(&self, name: &str, namespace: &str) -> Option<&str> {
         let name = name.trim().to_lowercase();
         let namespace = namespace.trim().to_lowercase();
-        let mut unscoped = None;
-        for tag in &self.entries {
-            if tag.name == name {
-                if tag.scope == namespace {
-                    return Some(&tag.translation);
-                }
-                if tag.scope.is_empty() {
-                    unscoped = Some(tag.translation.as_str());
-                }
-            }
-        }
-        unscoped
+        let index = |scope: &str| self.lookup.get(scope)?.get(&name);
+        let &i = index(&namespace).or_else(|| index(""))?;
+        Some(&self.entries[i].translation)
     }
 
     pub fn suggestions(&self, query: &str) -> Value {
@@ -145,4 +139,15 @@ impl TagDictionary {
                 .collect(),
         )
     }
+}
+
+#[test]
+fn scoped_lookup_prefers_namespace_and_falls_back_to_plain_names() {
+    let pack = json!({"schema":1,"version":"1.0.0","source":"demo","locale":"es",
+        "tags":{"castle":"general","scene:castle":"specific","other:only":"scoped"}});
+    let d = TagDictionary::parse(pack.to_string().as_bytes(), "demo", "es").unwrap();
+    assert_eq!(d.translation(" Castle ", "SCENE"), Some("specific"));
+    assert_eq!(d.translation("castle", "area"), Some("general"));
+    assert_eq!(d.translation("only", ""), None);
+    assert_eq!(d.translation("scene:castle", ""), None);
 }

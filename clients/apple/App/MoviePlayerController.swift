@@ -25,6 +25,81 @@ import UIKit
   }
 }
 
+/// SwiftUI can deliver the autoplay request before the actual display layer
+/// is mounted. Keep the player paused until both ends of the handoff exist.
+@MainActor final class MovieStart91 {
+  private weak var requested: AVPlayer?
+  private weak var layer: AVPlayerLayer?
+  private var job: Task<Void, Never>?
+  private var update: (() -> Void)?
+  private var finished = false
+  var pending: Bool { requested != nil && !finished }
+
+  func bind(_ layer: AVPlayerLayer, update: @escaping () -> Void) {
+    guard !finished else { return }
+    self.layer = layer
+    self.update = update
+    prepare()
+  }
+
+  func start(_ player: AVPlayer) {
+    guard !finished else { return }
+    requested = player
+    prepare()
+  }
+
+  func cancel() {
+    guard !finished else { return }
+    finished = true
+    job?.cancel()
+    job = nil
+    requested?.cancelPendingPrerolls()
+    requested = nil
+    update?()
+    update = nil
+  }
+
+  private func prepare() {
+    guard job == nil, let player = requested, let layer, layer.player === player,
+          let item = player.currentItem else { return }
+    update?()
+    job = Task { @MainActor [weak self, weak layer, weak player, weak item] in
+      guard let self, let player, let item, let layer else { return }
+      defer { self.cancel() }
+      let start = ContinuousClock.now
+      var priming = false
+      while !Task.isCancelled && !finished && player.currentItem === item && layer.player === player &&
+              item.status == .readyToPlay && player.timeControlStatus == .paused {
+        let elapsed = ContinuousClock.now - start
+        let position = player.currentTime().seconds
+        let ahead = item.loadedTimeRanges.reduce(0.0) { seconds, value in
+          let range = value.timeRangeValue
+          guard range.start.seconds <= position + 0.02 else { return seconds }
+          return max(seconds, range.end.seconds - position)
+        }
+        let displayed = layer.isReadyForDisplay
+        let buffered = ahead >= 1 || item.isPlaybackBufferFull || item.isPlaybackLikelyToKeepUp
+        if (displayed && (buffered || elapsed >= .milliseconds(400))) || elapsed >= .milliseconds(1500) {
+          // Avoid a second automatic wait only when we have actual media
+          // at the requested position. Slow connections retain system pacing.
+          if priming { player.cancelPendingPrerolls() }
+          if displayed && ahead >= 1 && !item.isPlaybackBufferEmpty {
+            player.playImmediately(atRate: player.defaultRate)
+          } else {
+            player.play()
+          }
+          return
+        }
+        if !priming && player.status == .readyToPlay && player.rate == 0 {
+          priming = true
+          player.preroll(atRate: player.defaultRate) { _ in }
+        }
+        do { try await Task.sleep(for: .milliseconds(20)) } catch { return }
+      }
+    }
+  }
+}
+
 @MainActor private final class MoviePicture: UIView {
   override class var layerClass: AnyClass { AVPlayerLayer.self }
   var video: AVPlayerLayer { layer as! AVPlayerLayer }
@@ -339,7 +414,8 @@ import UIKit
   private var seekID = 0
   private var shown = true
   private var speed: Float = 0
-  private var playing: Bool { player.map { $0.timeControlStatus != .paused } ?? false }
+  private var startup: MovieStart91?
+  private var playing: Bool { startup?.pending == true || player.map { $0.timeControlStatus != .paused } == true }
   private var full: Bool { screen != nil }
   private let pan = UIPanGestureRecognizer()
   private var panStart: (time: Double, volume: Double)?
@@ -411,7 +487,7 @@ import UIKit
   }
 
   func configure(player: AVPlayer, enabled: Bool, short: Bool, inMediaPager: Bool, tr: @escaping (String) -> String,
-                 nowPlaying: Bool, fullScreenChanged: @escaping (Bool) -> Void) {
+                 nowPlaying: Bool, startup: MovieStart91? = nil, fullScreenChanged: @escaping (Bool) -> Void) {
     loadViewIfNeeded()
     self.fullScreenChanged = fullScreenChanged
     self.short = short
@@ -426,6 +502,8 @@ import UIKit
       picture.video.videoGravity = .resizeAspect
       MovieAudioMix.apply(to: player)
       observe(player)
+      self.startup = startup
+      startup?.bind(picture.video) { [weak self] in self?.refreshStatus() }
     }
     if nowPlaying, self.nowPlaying == nil {
       let session = MPNowPlayingSession(players: [player])
@@ -434,6 +512,7 @@ import UIKit
     } else if !nowPlaying { clearSession() }
 
     if !enabled {
+      self.startup?.cancel()
       cancelInteraction()
       if pip?.isPictureInPictureActive == true { pip?.stopPictureInPicture() }
     }
@@ -496,6 +575,8 @@ import UIKit
   }
 
   private func unbind() {
+    startup?.cancel()
+    startup = nil
     subscriptions.removeAll()
     itemStatus = nil
     cancelInteraction()
@@ -674,7 +755,7 @@ import UIKit
     guard let player else { return }
     controls.updatePlay(playing)
     controls.updateVolume(Double(player.volume), muted: player.isMuted)
-    if player.timeControlStatus == .waitingToPlayAtSpecifiedRate { feedback.spinner.startAnimating() }
+    if startup?.pending == true || player.timeControlStatus == .waitingToPlayAtSpecifiedRate { feedback.spinner.startAnimating() }
     else { feedback.spinner.stopAnimating() }
     if speed != player.defaultRate {
       speed = player.defaultRate
@@ -687,7 +768,7 @@ import UIKit
           guard let self, self.enabled, let player = self.player else { return }
           self.endHold()
           player.defaultRate = rate
-          if self.playing { player.rate = rate }
+          if self.playing && self.startup?.pending != true { player.rate = rate }
           self.refreshStatus()
           self.setShown(true)
         }
@@ -703,7 +784,8 @@ import UIKit
   @objc private func toggle() {
     guard let player, let item = player.currentItem, item.status == .readyToPlay else { return }
     endHold()
-    if playing { player.pause() }
+    if startup?.pending == true { startup?.cancel() }
+    else if playing { player.pause() }
     else {
       if item.duration.seconds.isFinite && player.currentTime() >= item.duration { seek(to: 0) }
       player.play()
@@ -869,6 +951,7 @@ import UIKit
   /// the player completes the seek. An older completion cannot undo a new drag.
   private func seek(to seconds: Double) {
     guard enabled, let player, let span = window else { return }
+    startup?.cancel()
     let next = span.clamped(seconds)
     target = next
     seekID &+= 1
@@ -929,6 +1012,7 @@ import UIKit
       guard let player, let item = player.currentItem, item.status == .readyToPlay,
             item.duration.seconds.isFinite, item.duration > player.currentTime(), restoreRate == nil else { return }
       restoreRate = playing ? player.rate : 0
+      startup?.cancel()
       player.rate = 2
       toast("2×", sticky: true)
     case .ended, .cancelled, .failed: endHold()

@@ -62,7 +62,28 @@ fn inflate(input: &[u8], limit: usize) -> Result<Vec<u8>> {
 }
 
 pub fn decode(input: &[u8], kind: Kind, aes: Option<(&[u8; 16], &[u8; 16])>) -> Result<Vec<u8>> {
-    let mut plain = unwrap(input, SEGMENT_LIMIT)?.into_owned();
+    validate(unwrap(input, SEGMENT_LIMIT)?.into_owned(), kind, aes)
+}
+
+// Network fetches already own the response. Reuse its allocation for normal
+// segments and only copy when the payload is a sub-slice of a wrapper.
+pub(super) fn decode_owned(
+    input: Vec<u8>,
+    kind: Kind,
+    aes: Option<(&[u8; 16], &[u8; 16])>,
+) -> Result<Vec<u8>> {
+    let bytes = match unwrap(&input, SEGMENT_LIMIT)? {
+        Cow::Borrowed(full) if full.len() == input.len() => input,
+        inner => inner.into_owned(),
+    };
+    validate(bytes, kind, aes)
+}
+
+fn validate(
+    mut plain: Vec<u8>,
+    kind: Kind,
+    aes: Option<(&[u8; 16], &[u8; 16])>,
+) -> Result<Vec<u8>> {
     if let Some((key, iv)) = aes {
         let size = cbc::Decryptor::<aes::Aes128>::new(key.into(), iv.into())
             .decrypt_padded_mut::<Pkcs7>(&mut plain)
@@ -120,4 +141,16 @@ fn validate_mp4(mut data: &[u8], kind: Kind) -> Result<()> {
     } else {
         Err(Error::Unavailable)
     }
+}
+
+#[test]
+fn unwrapped_segments_reuse_the_network_buffer_and_still_validate() {
+    let mut bytes = vec![0; 376];
+    bytes[0] = 0x47;
+    bytes[188] = 0x47;
+    let ptr = bytes.as_ptr();
+    let mut result = decode_owned(bytes, Kind::TransportStream, None).unwrap();
+    assert_eq!(ptr, result.as_ptr());
+    result[188] = 0;
+    assert!(decode_owned(result, Kind::TransportStream, None).is_err());
 }

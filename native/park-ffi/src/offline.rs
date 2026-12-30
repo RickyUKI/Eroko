@@ -2,6 +2,7 @@ use crate::{ChapterKey, ProgressStore, StorageError};
 use rusqlite::{params, OptionalExtension};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
+use std::collections::HashMap;
 use std::fs::File;
 use std::path::{Component, Path, PathBuf};
 mod bundle;
@@ -134,6 +135,81 @@ pub struct FavoriteUndo {
     pub favorite: bool,
     pub time: Option<i64>,
     pub categories: Vec<i64>,
+}
+
+// Read the related rows in the same snapshot as the book list. Borrow keys
+// from that list so each chapter only allocates its id and title.
+fn populate_library_details(
+    db: &rusqlite::Connection,
+    works: &mut [LibraryWork],
+) -> Result<(), StorageError> {
+    if works.is_empty() {
+        return Ok(());
+    }
+    let include_chapters = works.iter().any(|w| !w.downloaded);
+    let mut details = HashMap::new();
+    for w in works.iter_mut() {
+        details
+            .entry(w.source.as_str())
+            .or_insert_with(HashMap::new)
+            .insert(w.work_id.as_str(), (&mut w.category_names, &mut w.chapters));
+    }
+    let mut categories = db.prepare(
+        "SELECT wc.source,wc.work_id,c.name FROM categories c
+         JOIN work_categories wc ON wc.category_id=c.id ORDER BY c.sort,c.id",
+    )?;
+    let mut rows = categories.query([])?;
+    while let Some(row) = rows.next()? {
+        let (source, work) = library_key(row)?;
+        if let Some((names, _)) = details.get_mut(source).and_then(|site| site.get_mut(work)) {
+            names.push(row.get(2)?);
+        }
+    }
+    if !include_chapters {
+        return Ok(());
+    }
+    // Downloads supply their own completed chapter list, including the
+    // empty list for an invalid or pending download. CROSS JOIN keeps the
+    // eligible works outside the indexed chapter lookup, so a large history
+    // of discarded titles doesn't cause a scan of every chapter.
+    let mut chapters = db.prepare(
+        "SELECT w.source,w.id,c.chapter_id,c.title FROM works w
+         LEFT JOIN history h ON h.source=w.source AND h.work_id=w.id
+         LEFT JOIN download_tasks d ON d.uid=w.source||':'||w.id AND d.source=w.source
+         CROSS JOIN chapters c ON c.source=w.source AND c.work_id=w.id
+         WHERE d.uid IS NULL AND (w.favorite=1 OR h.time IS NOT NULL)
+         ORDER BY w.source,w.id,c.sort,c.chapter_id",
+    )?;
+    let mut rows = chapters.query([])?;
+    while let Some(row) = rows.next()? {
+        let (source, work) = library_key(row)?;
+        if let Some((_, list)) = details.get_mut(source).and_then(|site| site.get_mut(work)) {
+            list.push(OfflineChapter {
+                id: row.get(2)?,
+                title: row.get(3)?,
+            });
+        }
+    }
+    drop(details);
+    for w in works
+        .iter_mut()
+        .filter(|w| !w.downloaded && w.chapters.is_empty())
+    {
+        w.chapters.push(OfflineChapter {
+            id: w.history_chapter.clone().unwrap_or_else(|| "_".into()),
+            title: w.title.clone(),
+        });
+    }
+    Ok(())
+}
+
+fn library_key<'a>(row: &'a rusqlite::Row<'_>) -> Result<(&'a str, &'a str), StorageError> {
+    let text = |index: usize| {
+        row.get_ref(index)?
+            .as_str()
+            .map_err(|_| StorageError::CorruptDatabase)
+    };
+    Ok((text(0)?, text(1)?))
 }
 
 fn category_ids(db: &rusqlite::Connection, source: &str, work: &str) -> rusqlite::Result<Vec<i64>> {
@@ -482,7 +558,7 @@ impl ProgressStore {
         let tx = db.transaction()?;
         let mut query = tx.prepare(
             "WITH ids(source,id) AS (SELECT source,id FROM works UNION SELECT source,substr(uid,length(source)+2) FROM download_tasks WHERE substr(uid,1,length(source)+1)=source||':')
-            SELECT d.json,ids.source,ids.id,w.title,COALESCE(w.favorite,0),h.time,h.chapter_id,h.page,w.json,w.reader_mode,
+            SELECT d.json,ids.source,ids.id,w.title,COALESCE(w.favorite,0),h.time,h.chapter_id,h.page,json_valid(w.json),w.reader_mode,
             COALESCE(json_extract(CASE WHEN json_valid(w.json) THEN w.json END,'$.contentDomain'),
                      json_extract(CASE WHEN json_valid(d.json) THEN d.json END,'$.item.contentDomain')),
             CASE WHEN d.uid IS NOT NULL THEN
@@ -493,10 +569,6 @@ impl ProgressStore {
             LEFT JOIN history h ON h.source=ids.source AND h.work_id=ids.id
             WHERE d.uid IS NOT NULL OR h.time IS NOT NULL OR w.favorite=1
             ORDER BY h.time DESC,w.favorited_at DESC,w.title,ids.source,ids.id",
-        )?;
-        let mut categories = tx.prepare(
-            "SELECT c.name FROM work_categories wc JOIN categories c ON c.id=wc.category_id
-            WHERE wc.source=? AND wc.work_id=? ORDER BY c.sort,c.id",
         )?;
         let mut rows = query.query([])?;
         let mut works = Vec::new();
@@ -509,6 +581,7 @@ impl ProgressStore {
             let mut invalid_download = false;
             let mut pending_deletion = None;
             let mut download_status = None;
+            let item_kind: Option<String> = row.get(11)?;
             let (media, downloaded, chapters) = if let Some(raw) = raw {
                 if let Some(mut d) = Download::from_record(&raw, &source, &work_id) {
                     let chapters = std::mem::take(&mut d.chapters)
@@ -538,39 +611,20 @@ impl ProgressStore {
                     (String::new(), true, Vec::new())
                 }
             } else {
-                let item: serde_json::Value = serde_json::from_str(&row.get::<_, String>(8)?)
-                    .map_err(|_| StorageError::CorruptDatabase)?;
-                let mut list=tx.prepare("SELECT chapter_id,title FROM chapters WHERE source=?1 AND work_id=?2 ORDER BY sort,chapter_id")?;
-                let mut chapters = list
-                    .query_map(params![source, work_id], |r| {
-                        Ok(OfflineChapter {
-                            id: r.get(0)?,
-                            title: r.get(1)?,
-                        })
-                    })?
-                    .collect::<rusqlite::Result<Vec<_>>>()?;
-                if chapters.is_empty() {
-                    chapters.push(OfflineChapter {
-                        id: row
-                            .get::<_, Option<String>>(6)?
-                            .unwrap_or_else(|| "_".into()),
-                        title: row.get(3)?,
-                    });
+                if !row.get::<_, bool>(8)? {
+                    return Err(StorageError::CorruptDatabase);
                 }
                 (
                     if source == "tavern-session" {
                         "tavern"
                     } else {
-                        item["mediaKind"].as_str().unwrap_or("unknown")
+                        item_kind.as_deref().unwrap_or("unknown")
                     }
                     .into(),
                     false,
-                    chapters,
+                    Vec::new(),
                 )
             };
-            let category_names = categories
-                .query_map(params![source, work_id], |row| row.get(0))?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
             works.push(LibraryWork {
                 downloaded,
                 invalid_download,
@@ -586,9 +640,9 @@ impl ProgressStore {
                 history_chapter: row.get(6)?,
                 history_page: row.get::<_, Option<i64>>(7)?.unwrap_or(0),
                 chapters,
-                category_names,
+                category_names: Vec::new(),
                 content_domain: row.get(10)?,
-                item_kind: row.get::<_, Option<String>>(11)?.filter(|kind| {
+                item_kind: item_kind.filter(|kind| {
                     matches!(
                         kind.as_str(),
                         "comic"
@@ -604,6 +658,7 @@ impl ProgressStore {
                 }),
             });
         }
+        populate_library_details(&tx, &mut works)?;
         Ok(works)
     }
 
@@ -1179,5 +1234,80 @@ impl OfflineImages {
             pool: self.pool.clone(),
             key,
         }))
+    }
+}
+
+#[cfg(test)]
+mod library_works_tests {
+    use super::*;
+
+    #[test]
+    fn grouped_book_rows_keep_order_download_visibility_and_fallbacks() {
+        park_storage::privacy::install(vec![7; 32]).unwrap();
+        let support = tempfile::tempdir().unwrap();
+        let store =
+            ProgressStore::open_library(support.path().to_string_lossy().into_owned()).unwrap();
+        store
+            .lock()
+            .unwrap()
+            .execute_batch(
+                r#"
+            INSERT INTO works(source,id,title,favorite,json) VALUES
+             ('a','1','A',1,'{"mediaKind":"comic","contentDomain":"series"}'),
+             ('b','1','B',0,'{"mediaKind":"novel"}'),
+             ('a','local','Local',0,'{}'),
+             ('a','bad','Corrupt',0,'{}'),
+             ('a','omit','Unlisted',0,'{}'),
+             ('tavern-session','chat','Session',1,'{}');
+            INSERT INTO history(source,work_id,time,chapter_id,page) VALUES('b','1',700,'past',2);
+            INSERT INTO chapters(source,work_id,chapter_id,title,sort) VALUES
+             ('a','1','c','C',4),('a','1','a','A',3),('a','1','b','B',3),
+             ('a','local','other','Hidden',0),('a','omit','unused','Hidden',0),
+             ('a','bad','other','Hidden',0);
+            INSERT INTO categories(id,name,sort) VALUES(1,'second',8),(2,'first',2),(3,'third',8);
+            INSERT INTO work_categories VALUES
+              ('a','1',3),('a','1',1),('a','1',2),('b','1',1),('a','local',2),('a','omit',3);
+            INSERT INTO download_tasks VALUES
+             ('a:local','a','{"status":2,"item":{"source":"a","id":"local","mediaKind":"voice"},
+                "media":"bundle","chapters":[{"id":"saved","title":"Saved"}]}','ignored',3),
+             ('a:bad','a','invalid','ignored',3);
+        "#,
+            )
+            .unwrap();
+        let works = store.library_works().unwrap();
+        assert_eq!(works.len(), 5);
+        let find = |id: &str| works.iter().find(|w| w.title == id).unwrap();
+        let a = find("A");
+        assert_eq!(a.category_names, ["first", "second", "third"]);
+        assert_eq!(
+            a.chapters.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(),
+            ["a", "b", "c"]
+        );
+        assert_eq!(a.media, "comic");
+        assert_eq!(a.content_domain.as_deref(), Some("series"));
+        let b = &works[0];
+        assert_eq!(b.title, "B");
+        assert_eq!(b.chapters[0].id, "past");
+        assert_eq!(b.chapters[0].title, "B");
+        assert_eq!(b.category_names, ["second"]);
+        let download = find("Local");
+        assert_eq!(download.media, "bundle");
+        assert_eq!(download.item_kind.as_deref(), Some("voice"));
+        assert_eq!(download.category_names, ["first"]);
+        assert_eq!(download.chapters.len(), 1);
+        assert_eq!(download.chapters[0].id, "saved");
+        assert!(find("Corrupt").invalid_download);
+        assert!(find("Corrupt").chapters.is_empty());
+        assert_eq!(find("Session").media, "tavern");
+        assert_eq!(find("Session").chapters[0].id, "_");
+        store
+            .lock()
+            .unwrap()
+            .execute("UPDATE works SET json='bad' WHERE source='b'", [])
+            .unwrap();
+        assert!(matches!(
+            store.library_works(),
+            Err(StorageError::CorruptDatabase)
+        ));
     }
 }

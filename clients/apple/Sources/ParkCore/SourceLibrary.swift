@@ -6,6 +6,11 @@ public struct PlaybackPageError: Error {
   public let page: PlaybackConfirmation
 }
 
+private let listingFilter = VersionedFileCache<ContentFilter> { data in
+  guard let settings = String(data: data, encoding: .utf8) else { throw SiteReadError.malformed }
+  return try ContentFilter(settingsJson: settings)
+}
+
 /// 同一应用的窗口共用站点服务。资源文件与脚本均来自当前安装包。
 public final class SourceLibrary: BundledScripts, @unchecked Sendable {
   // Only bounded cover data and discovery metadata survive OS cache eviction.
@@ -39,6 +44,10 @@ public final class SourceLibrary: BundledScripts, @unchecked Sendable {
   private let cache: URL
   private let bundledIndex: Result<BundleIndex, Error>
   private let lock = NSLock()
+  private let proxySetting = VersionedFileCache<String> { data in
+    struct Network: Decodable { let proxy: String? }
+    return try JSONDecoder().decode(Network.self, from: data).proxy ?? ""
+  }
   private var active: (directory: URL, proxy: String, service: SourceService, browser: AppleSourceBrowser?)?
 
   fileprivate func browser(for directory: URL) -> AppleSourceBrowser? {
@@ -119,12 +128,9 @@ public final class SourceLibrary: BundledScripts, @unchecked Sendable {
   func service(directory: URL, request: Request) throws -> SourceService {
     lock.lock()
     defer { lock.unlock() }
-    struct Network: Decodable { let proxy: String? }
-    let setting = directory.appendingPathComponent("park/settings.json")
-    let proxy: String
-    do {
-      proxy = try JSONDecoder().decode(Network.self, from: Data(contentsOf: setting)).proxy ?? ""
-    } catch let error as CocoaError where error.code == .fileReadNoSuchFile { proxy = "" }
+    // Serialize selection with restore invalidation and replacement. A delayed
+    // request must never reinstall a previously read proxy over a newer service.
+    let proxy = try proxySetting.read(directory.appendingPathComponent("park/settings.json"))
     if let active, active.directory == directory, active.proxy == proxy { return active.service }
     try FileManager.default.createDirectory(at: cache, withIntermediateDirectories: true)
     let script = try String(
@@ -190,6 +196,9 @@ public struct InstalledSite: Identifiable, Sendable, Codable, Equatable {
   public let subscriptionUpdates: Bool
   public let nativeVideo: Bool
   public let supportsReverseImage: Bool
+  public let loginMethod: SiteLoginMethod?
+  public let checksAccount: Bool?
+  public var canSignIn: Bool { loginMethod != nil && loginMethod != .unavailable }
   public let unavailable: Bool?
   let rankings: Bool
   public let metadataSearch: Bool
@@ -210,7 +219,7 @@ public struct InstalledSite: Identifiable, Sendable, Codable, Equatable {
   public let searchLanguage: String
   public var id: String { key }
 
-  fileprivate init(_ site: [String: Any]) throws {
+  init(_ site: [String: Any]) throws {
     guard let id = site["key"] as? String, !id.isEmpty else { throw SiteReadError.malformed }
     key = id
     searchLanguage = site["language"] as? String ?? ""
@@ -237,6 +246,12 @@ public struct InstalledSite: Identifiable, Sendable, Codable, Equatable {
     subscriptionUpdates = site["subscriptionUpdates"] as? Bool == true
     nativeVideo = site["nativeVideo"] as? Bool == true
     supportsReverseImage = site["reverse"] as? Bool == true
+    loginMethod = (site["login"] as? [String: Any]).map {
+      SiteLoginMethod(type: $0["type"] as? String, loginUrl: $0["loginUrl"] as? String,
+                      cookieUrl: $0["cookieUrl"] as? String, usesStorage: $0["usesStorage"] as? Bool == true,
+                      hasFields: $0["hasFields"] as? Bool == true)
+    }
+    checksAccount = site["accountStatus"] as? Bool
     unavailable = site["unavailable"] as? Bool
     rankings = site["rankings"] as? Bool == true
     metadataSearch = site["metadataSearch"] as? Bool == true
@@ -493,6 +508,8 @@ public struct SiteWork: Decodable, Identifiable, Sendable {
   public let mediaKind: String?
   public let coverBlurred: Bool?
   public fileprivate(set) var allowsComments = true
+  public let interactionAvailable: Bool?
+  public let relatedAvailable: Bool?
   public fileprivate(set) var recommendations: [SiteWork] = []
   public fileprivate(set) var commentURL: String?
   public let cover: String?
@@ -544,45 +561,106 @@ public struct SiteWork: Decodable, Identifiable, Sendable {
   let voiceTrackKinds: [String: String]?
   let voiceSubtitles: [String: [String]]?
   fileprivate var listingSource: String?
-  fileprivate var listingData: Data?
-  // Keep the fields used while rendering a chart without decoding its
-  // listing JSON multiple times per visible row or caching whole payloads.
+  // A page is decoded once. Share its immutable bytes between the rows so
+  // plugin-specific fields survive without serializing each work on scroll.
+  struct ListingSeed: Sendable {
+    let bytes: Data
+    let section: Int?
+    let index: Int?
+
+    func fields() throws -> [String: Any] {
+      guard var root = try JSONSerialization.jsonObject(with: bytes) as? [String: Any] else {
+        throw SiteReadError.malformed
+      }
+      guard let index else { return root }
+      if let section {
+        guard let groups = root["sections"] as? [Any], groups.indices.contains(section),
+              let group = groups[section] as? [String: Any] else { throw SiteReadError.malformed }
+        root = group
+      }
+      guard let rows = root["items"] as? [Any], rows.indices.contains(index),
+            let row = rows[index] as? [String: Any] else { throw SiteReadError.malformed }
+      return row
+    }
+  }
+  fileprivate var listingSeed: ListingSeed?
+  private(set) var listingCode: String?
+  private(set) var listingTimestamp: Double?
+  private(set) var listingDate: String?
+  public private(set) var onlyPreviews = false
   struct RankFields: Sendable {
     let position, count: Int?
     let keyword, link, workID: String?
-    init(_ fields: [String: Any]) {
-      position = fields["rank"] as? Int
-      count = fields["workCount"] as? Int
-      keyword = fields["keyword"] as? String
-      link = fields["url"] as? String
-      workID = fields["workId"] as? String
-    }
   }
   var rankFields: RankFields?
   fileprivate var summary: Data?
   fileprivate var bodyData: Data?
   public fileprivate(set) var isListingPost = false
-  public var hasListingSeed: Bool { listingSource != nil && listingData != nil }
+  public var hasListingSeed: Bool { listingSource != nil && listingSeed != nil }
   fileprivate var postBody: SitePostBody?
   var subscriptionPost: Bool { postBody != nil }
+
+  // Mixed catalogs may return prose alongside illustrations. Only select the
+  // text reader for sources that actually implement the textChapter contract.
+  func readerMedia(siteMedia: String, textChapter: Bool) -> String {
+    if subscriptionPost { return "article" }
+    if siteMedia == "comic", mediaKind == "novel", textChapter { return "novel" }
+    return siteMedia
+  }
   public var postLocked: Bool { postBody?.locked == true }
   public var hasPostPreviews: Bool { postBody?.hasPreviews == true }
   public func videoAttachment(_ id: String) -> Data? { postBody?.videos[id] }
 
-  static func listing(_ fields: [String: Any], source: String, ranking: Bool = false) throws -> SiteWork {
-    let bytes = try JSONSerialization.data(withJSONObject: fields)
-    var work = try JSONDecoder().decode(SiteWork.self, from: bytes)
-    work.listingSource = source
-    work.listingData = bytes
-    work.isListingPost = fields["presentation"] as? String == "post"
-      && (fields["media"] is [Any] || fields["text"] is String || fields["locked"] as? Bool == true)
-    if ranking { work.rankFields = SiteWork.RankFields(fields) }
-    return work
+  struct Listing: Decodable {
+    private enum Keys: String, CodingKey {
+      case rank, workCount, keyword, url, workId, code, date
+      case presentation, text, locked, media, previewOnly
+    }
+    private struct Attachment: Decodable {
+      let preview: Bool?
+      init(from decoder: Decoder) throws {
+        if let fields = try? decoder.container(keyedBy: Keys.self) {
+          preview = (try? fields.decode(Bool.self, forKey: .previewOnly)) ?? false
+        } else { preview = nil }
+      }
+    }
+    private let value: SiteWork
+    private let rank: RankFields
+
+    init(from decoder: Decoder) throws {
+      var row = try SiteWork(from: decoder)
+      let fields = try decoder.container(keyedBy: Keys.self)
+      row.listingCode = try? fields.decodeIfPresent(String.self, forKey: .code)
+      row.listingTimestamp = try? fields.decodeIfPresent(Double.self, forKey: .date)
+      row.listingDate = try? fields.decodeIfPresent(String.self, forKey: .date)
+      let media = try? fields.decodeIfPresent([Attachment].self, forKey: .media)
+      let flags = media?.compactMap(\.preview) ?? []
+      row.onlyPreviews = (try? fields.decodeIfPresent(Bool.self, forKey: .previewOnly)) == true ||
+        (!flags.isEmpty && !flags.contains(false))
+      row.isListingPost = (try? fields.decodeIfPresent(String.self, forKey: .presentation)) == "post" &&
+        (media != nil || (try? fields.decode(String.self, forKey: .text)) != nil ||
+          (try? fields.decode(Bool.self, forKey: .locked)) == true)
+      value = row
+      rank = RankFields(position: try? fields.decodeIfPresent(Int.self, forKey: .rank),
+                        count: try? fields.decodeIfPresent(Int.self, forKey: .workCount),
+                        keyword: try? fields.decodeIfPresent(String.self, forKey: .keyword),
+                        link: try? fields.decodeIfPresent(String.self, forKey: .url),
+                        workID: try? fields.decodeIfPresent(String.self, forKey: .workId))
+    }
+
+    func work(source: String, ranking: Bool, seed: ListingSeed) -> SiteWork {
+      var row = value
+      row.listingSource = source
+      row.listingSeed = seed
+      if ranking { row.rankFields = rank }
+      return row
+    }
   }
 
-  func listingField(_ name: String) -> Any? {
-    guard let listingData, let row = try? JSONSerialization.jsonObject(with: listingData) as? [String: Any] else { return nil }
-    return row[name]
+  static func listing(_ fields: [String: Any], source: String, ranking: Bool = false) throws -> SiteWork {
+    let bytes = try JSONSerialization.data(withJSONObject: fields)
+    return try JSONDecoder().decode(Listing.self, from: bytes)
+      .work(source: source, ranking: ranking, seed: ListingSeed(bytes: bytes, section: nil, index: nil))
   }
 
   public func articleBlocks() throws -> [SiteArticleBlock] {
@@ -601,7 +679,7 @@ public struct SiteWork: Decodable, Identifiable, Sendable {
     case rawPageCount = "pages"
     case rawRating = "rating"
     case rawViews = "views"
-    case badge, badgeColor, language, mediaKind, coverBlurred
+    case badge, badgeColor, language, mediaKind, coverBlurred, interactionAvailable, relatedAvailable
     case tagGroups = "tags"
     case workCode, editions, authors, authorSearch
     case thumbnails, thumbnailsTotal
@@ -696,6 +774,18 @@ extension ProgressSession {
     try await run { _, request in try choices.play(index: index, request: request) }
   }
 
+  /// A user-initiated inspection from a detail or player. Reuse the site's own
+  /// session in a temporary view, with no permission to write cookies back.
+  public func original91Page(_ library: SourceLibrary, work: String) async throws -> SiteDocumentSession {
+    let address = "https://91porn.com/view_video.php?viewkey=" + work
+    guard VerifiedVideoPage.work(source: "porn91", address: address) == work else { throw SiteReadError.malformed }
+    let root = directory
+    return try await run { _, request in
+      try library.service(directory: root, request: request).siteDocument(
+        source: "porn91", address: address, login: false, request: request)
+    }
+  }
+
   public func originalVideoPlayer(_ library: SourceLibrary, choices: VideoLines) async throws -> WebPlayback {
     let root = directory
     return try await run { _, request in
@@ -738,14 +828,30 @@ extension ProgressSession {
     favorite: Bool? = nil, categories: [Int64]? = nil
   ) async throws -> LibraryWork {
     let root = directory
-    let work = try await run { store, request in
+    let work: LibraryWork
+    do {
+      work = try await prepareLibraryWork(library, site: site, item: item, incognito: incognito,
+                                          favorite: favorite, categories: categories)
+    } catch {
+      await AppleRuntimeDiagnostics.shared.record(root, stage: .detailOpen, outcome: AppleReadOutcome(error: error))
+      throw error
+    }
+    if favorite != nil { await Self.favoritesChanged([work.libraryID]) }
+    return work
+  }
+  private func prepareLibraryWork(
+    _ library: SourceLibrary, site: InstalledSite, item: SiteWork, incognito: Bool,
+    favorite: Bool?, categories: [Int64]?
+  ) async throws -> LibraryWork {
+    let root = directory
+    return try await run { store, request in
       let service = try library.service(directory: root, request: request)
       let raw = try service.sourceManifest(source: site.key, request: request)
       guard let manifest = try JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any],
         let siteMedia = manifest["type"] as? String, let domain = manifest["category"] as? String,
         let capabilities = manifest["capabilities"] as? [String: Any]
       else { throw SiteReadError.malformed }
-      let media = item.subscriptionPost ? "article" : siteMedia
+      let media = item.readerMedia(siteMedia: siteMedia, textChapter: capabilities["textChapter"] as? Bool == true)
       let readable =
         (media == "novel" && capabilities["textChapter"] as? Bool == true)
         || (media == "comic" && capabilities["chapter"] as? Bool == true)
@@ -790,8 +896,6 @@ extension ProgressSession {
         historyMs: nil, historyChapter: nil, historyPage: 0, chapters: chapters,
         contentDomain: domain, itemKind: media)
     }
-    if favorite != nil { await Self.favoritesChanged([work.libraryID]) }
-    return work
   }
   public func lastReadChapter(source: String, work: String) async throws -> String? {
     try await run { store, _ in try store.lastReadChapter(source: source, work: work) }
@@ -1069,6 +1173,8 @@ extension ProgressSession {
                                                      app: app, request: request)
       try service.confirmPlugin(offer: offer, browser: SiteCookieRecovery(), request: request)
     }
+    if site.id == "telegram" { try await TelegramWeb.clear() }
+    recordAccountState(.unchecked, source: site.id)
     try await SiteBrowserCookies.clear(site.id)
   }
 
@@ -1085,13 +1191,15 @@ extension ProgressSession {
     }
   }
 
-  public func clearCookies(_ library: SourceLibrary, source: String) async throws {
+  public func clearCookies(_ library: SourceLibrary, source: String, signingOut: Bool = false) async throws {
     let root = directory
     try await run { _, request in
       let service = try library.service(directory: root, request: request)
       try service.clearSiteCookies(key: source, browser: SiteCookieRecovery(), request: request)
     }
     try await SiteBrowserCookies.clear(source)
+    recordAccountState(signingOut ? .signedOut : .unchecked, source: source)
+    await MainActor.run { NotificationCenter.default.post(name: .parkSiteAccountChanged, object: source) }
   }
   #endif
 
@@ -1153,7 +1261,7 @@ extension ProgressSession {
     confirmation: ManualRead?
   ) async throws -> String {
     let root = directory
-    let stage: AppleReadStage = confirmation == nil ? .read : .retry
+    let stage: AppleReadStage = confirmation != nil ? .retry : (method == .detail ? .detailRead : .read)
     await AppleRuntimeDiagnostics.shared.record(root, stage: stage, outcome: .started)
     do {
       let raw: String = try await run { _, request in
@@ -1328,59 +1436,51 @@ extension ProgressSession {
         }
       }
     }
+    struct Group: Decodable {
+      let title: String?
+      let items: [SiteWork.Listing]
+    }
     struct Response: Decodable {
       let hasNext: Bool?
       let cursor: Cursor?
       let total: FlexibleIntValue?
+      let items: [SiteWork.Listing]?
+      let sections: [Group]?
     }
     let bytes = Data(raw.utf8)
     let result = try JSONDecoder().decode(Response.self, from: bytes)
     if strictCursor,result.hasNext==true,let next=result.cursor?.value,next==cursor {throw SiteReadError.malformed}
-    guard let listing = try JSONSerialization.jsonObject(with: bytes) as? [String: Any] else {
-      throw SiteReadError.malformed
-    }
-    let rows = listing["items"] as? [[String: Any]]
-    let rawSections = listing["sections"] as? [[String: Any]]
-    guard rows != nil || rawSections != nil else { throw SiteReadError.malformed }
-    func decodeWork(_ fields: [String: Any]) throws -> SiteWork {
-      try SiteWork.listing(fields, source: sourceKey, ranking: ranking)
-    }
-    let topItems = try (rows ?? []).map(decodeWork)
-    var decodedSections: [(id: String, title: String, items: [SiteWork])] = []
-    if let rawSections {
-      for (idx, section) in rawSections.enumerated() {
-        guard let items = section["items"] as? [[String: Any]] else { throw SiteReadError.malformed }
-        let title = (section["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        decodedSections.append((id: "\(idx):\(title)", title: title, items: try items.map(decodeWork)))
+    guard result.items != nil || result.sections != nil else { throw SiteReadError.malformed }
+    func works(_ rows: [SiteWork.Listing], section: Int?) -> [SiteWork] {
+      rows.enumerated().map { index, row in
+        row.work(source: sourceKey, ranking: ranking, seed: .init(bytes: bytes, section: section, index: index))
       }
     }
-    let source = topItems + decodedSections.flatMap(\.items)
+    let topItems = works(result.items ?? [], section: nil)
+    let decodedSections = (result.sections ?? []).enumerated().map { idx, section in
+      let title = section.title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+      return SiteWorkPage.Section(id: "\(idx):\(title)", title: title, items: works(section.items, section: idx))
+    }
+    let receivedCount = decodedSections.reduce(topItems.count) { $0 + $1.items.count }
     let file = directory.appendingPathComponent("park/settings.json")
-    let (items, sections): ([SiteWork], [SiteWorkPage.Section]) = try await run { [decodedSections] _, _ in
-      if revealBlocked {
-        let grouped = decodedSections.map { SiteWorkPage.Section(id: $0.id, title: $0.title, items: $0.items) }
-        return (source, grouped)
-      }
-      let settings: String
-      do { settings = try String(contentsOf: file, encoding: .utf8) } catch let error as CocoaError
-        where error.code == .fileReadNoSuchFile
-      { settings = "{}" }
-      let filter = try ContentFilter(settingsJson: settings)
+    let (items, sections): ([SiteWork], [SiteWorkPage.Section]) = try await run { _, _ in
+      if revealBlocked { return (topItems + decodedSections.flatMap(\.items), decodedSections) }
+      let filter = try listingFilter.read(file)
       func visible(_ work: SiteWork) -> Bool {
         filter.workMatch(source: sourceKey, id: work.id, title: work.title, tags: work.tags ?? [], authors: work.authors ?? []) == nil
       }
-      let filteredItems = source.filter(visible)
+      let filteredItems = topItems.filter(visible)
       let filteredSections = decodedSections.compactMap { section -> SiteWorkPage.Section? in
         let kept = section.items.filter(visible)
         return kept.isEmpty ? nil : SiteWorkPage.Section(id: section.id, title: section.title, items: kept)
       }
-      return (filteredItems, filteredSections)
+      return (filteredItems + filteredSections.flatMap(\.items), filteredSections)
     }
     let totalCount = result.total?.value.flatMap { $0 >= 0 ? $0 : nil }
     return SiteWorkPage(
       items: items,
       hasNext: result.hasNext == true && (result.cursor == nil || result.cursor?.value != cursor),
-      cursor: result.cursor?.value, receivedCount: source.count,
+      cursor: result.cursor?.value, receivedCount: receivedCount,
       total: totalCount, sections: sections)
   }
 
@@ -1388,17 +1488,17 @@ extension ProgressSession {
     _ library: SourceLibrary, site: String, id: String, preview: SiteWork? = nil,
     useListingPost: Bool = false, confirmation: ManualRead? = nil
   ) async throws -> SiteWork {
-    let seed: Data?
+    let seed: [String: Any]?
     if let preview {
       guard preview.id == id, preview.listingSource == site else { throw SiteReadError.malformed }
-      seed = preview.listingData
+      seed = try preview.listingSeed?.fields()
     } else {
-      seed = try await run { store, _ in try store.storedWork(source: site, work: id).map { Data($0.utf8) } }
+      let bytes = try await run { store, _ in try store.storedWork(source: site, work: id).map { Data($0.utf8) } }
+      seed = try bytes.flatMap { try JSONSerialization.jsonObject(with: $0) as? [String: Any] }
     }
     var arguments: [Any] = [id]
     var prior: [String: Any] = [:]
-    if let seed, let object = try JSONSerialization.jsonObject(with: seed) as? [String: Any],
-      object["id"] as? String == id {
+    if let object = seed, object["id"] as? String == id {
       // Post-only adapters supply the full record in the feed. Only a fresh
       // listing from this source and ID may take this path, never a disk summary.
       if useListingPost, preview?.isListingPost == true, confirmation == nil {
@@ -1410,6 +1510,15 @@ extension ProgressSession {
     let args = String(decoding: try JSONSerialization.data(withJSONObject: arguments), as: UTF8.self)
     let raw = try await siteRead(
       library, site: site, method: .detail, arguments: args, confirmation: confirmation)
+    do {
+      return try await decodeDetailResponse(raw, id: id, site: site, prior: prior)
+    } catch {
+      await AppleRuntimeDiagnostics.shared.record(directory, stage: .detailDecode, outcome: AppleReadOutcome(error: error))
+      throw error
+    }
+  }
+
+  private func decodeDetailResponse(_ raw: String, id: String, site: String, prior: [String: Any]) async throws -> SiteWork {
     let bytes = Data(raw.utf8)
     guard var fields = try JSONSerialization.jsonObject(with: bytes) as? [String: Any],
       fields["id"] as? String == id else { throw SiteReadError.malformed }

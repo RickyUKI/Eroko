@@ -208,7 +208,15 @@ extension ProgressSession {
                                input: String, label: String) async throws -> Bool {
     let root = directory
     return try await run { store, request in
-      try library.service(directory: root, request: request).saveSubscription(
+      // The storage API also supports replacing an existing target. A new
+      // channel from the web picker must not reset its label or notifications.
+      if original == nil, source == "telegram", let handle = TelegramWeb.subscriptionUsername(input) {
+        let targets = try JSONDecoder().decode([SubscriptionUpdates.Target].self, from: Data(store.subscriptionTargets().utf8))
+        if targets.contains(where: {
+          $0.source == source && $0.dimension == dimension && TelegramWeb.subscriptionUsername($0.target) == handle
+        }) { return false }
+      }
+      return try library.service(directory: root, request: request).saveSubscription(
         store: store, original: original, source: source, dimension: dimension, input: input, label: label, request: request)
     }
   }

@@ -67,7 +67,7 @@ private struct LibrarySnapshot: Sendable {
 enum LibraryDestination {
     case authorPlaylists, reverseImage
     case tavernHistory(String)
-    case sites, manageSites, localTavern, search, subscriptions, updates(Int64?), rankings, recordings, settings, categories
+    case sites, manageSites, siteAccounts, localTavern, search, subscriptions, updates(Int64?), rankings, recordings, settings, categories
     case site(InstalledSite, HomeFeedStart? = nil), preview(InstalledSite, SiteWork)
     case domainSearch(String)
     case references(String, [InstalledSite])
@@ -81,6 +81,7 @@ enum LibraryDestination {
     @State private var shelf = ShelfOptions()
     @State private var downloadSelection = DownloadSelection()
     @State private var siteRevision = 0
+    @State private var appliedDownloadRevision = 0
     @State private var siteDisplayOrder = SiteDisplayOrder()
     @Binding var group: Int
     @State private var retry = 0
@@ -136,8 +137,14 @@ enum LibraryDestination {
                 ComicExportShelf(jobs: downloads.exports, session: session, tr: access.tr)
             }
         }
-        .task(id: [retry, downloads.revision]) {
+        // Discovery only needs the session. Coalesce any intervening download
+        // changes into one refresh when a library-backed screen is opened.
+        .task(id: [retry, group == 0 && destination == nil ? appliedDownloadRevision : downloads.revision]) {
+            let revision = downloads.revision
             await model.refresh()
+            if !Task.isCancelled, !model.failed, group != 0 || destination != nil {
+                appliedDownloadRevision = revision
+            }
         }
         .task(id: [retry, group, group == 1 ? downloads.revision : 0, model.works == nil ? 0 : 1]) {
             if group == 1, let session = model.session { await shelf.refresh(session) }
@@ -403,6 +410,8 @@ enum LibraryDestination {
             SourceDirectory(session:session, locale:access.locale, incognito:access.privacy?.incognito==true, tr:access.tr, close:back)
         } else if case .manageSites? = route.wrappedValue, let session = model.session, let library = InstalledSources.library {
             SiteOrderView(session: session, library: library, locale: access.locale, tr: access.tr, back: back)
+        } else if case .siteAccounts? = route.wrappedValue, let session = model.session, let library = InstalledSources.library {
+            SiteAccountDirectory(session: session, library: library, locale: access.locale, tr: access.tr, back: back)
         } else if case .preview(let site, let work)? = route.wrappedValue, let session = model.session,
                   let library = InstalledSources.library {
             SiteDetails(session: session, library: library, site: site, workId: work.id,
@@ -463,7 +472,7 @@ enum LibraryDestination {
         destination = nil
         novelAnchor = nil
         switch previous {
-        case .manageSites, .sites, .settings: siteRevision &+= 1
+        case .manageSites, .siteAccounts, .sites, .settings: siteRevision &+= 1
         default: break
         }
         retry += 1
@@ -552,6 +561,9 @@ private struct DiscoveryShortcuts: View {
                 }.dashboardCard(scheme)
                 VStack(spacing: 0) {
                     row("站点管理", "globe", ParkTone.ocean, .manageSites)
+                    Divider().padding(.leading, 46)
+                    row("站点账号管理", "person.crop.circle.badge.checkmark", ParkTone.iris, .siteAccounts)
+                        .accessibilityIdentifier("dashboard-site-accounts")
                     Divider().padding(.leading, 46)
                     row("角色卡与世界书", "person.text.rectangle.fill", ParkTone.iris, .localTavern)
                 }.dashboardCard(scheme).disabled(index == nil)

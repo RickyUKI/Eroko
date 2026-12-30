@@ -43,7 +43,7 @@ Park.register({
       '视频编号无效': 'معرّف الفيديو غير صالح', '播放器地址暂不可用': 'المشغل غير متاح', '搜索关键词过长': 'كلمة البحث طويلة جداً'
     }
   },
-  key: 'swag_shortvideo', name: 'SWAG 短视频', version: '0.0.8', minAppVersion: '0.13.6', type: 'video', category: 'shortvideo',
+  key: 'swag_shortvideo', name: 'SWAG 短视频', version: '0.0.9', minAppVersion: '0.13.6', type: 'video', category: 'shortvideo',
   color: '#e83e8c', description: '台湾与日本成人短视频，支持原生播放', language: 'zh-Hant',
   homepage: 'https://swag.live/', domains: ['swag.live'],
   network: {mode: 'native', origin: 'https://swag.live', vpnHint: true},
@@ -79,7 +79,7 @@ Park.register({
   async work(id, preview) {
     const value = this.validId(id), {data} = await this.api('/messages/' + value);
     if (!this.isFreeShort(data) || !this.isAsia(data)) {
-      if (Number(data?.unlockPrice || 0) > 0) throw Park.error('LOGIN_REQUIRED', '视频需要原站解锁');
+      if (Number(data?.unlockPrice || 0) > 0) throw Park.error('LOGIN_REQUIRED', '视频需要原站解锁', {access: 'UNLOCK'});
       throw Park.error('UNSUPPORTED', '视频暂不可用');
     }
     const rawTitle = typeof data.caption === 'object' ? data.caption?.text : data.caption;

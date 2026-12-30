@@ -167,6 +167,19 @@ fn discovery_site(entry: &park_runtime::Installed, manifest: Option<&Value>) -> 
     for key in ["favorites", "favoriteFolders", "favoriteTarget"] {
         site[key] = manifest["capabilities"][key].clone();
     }
+    // Project only the information needed to choose the login UI. Never put
+    // credentials, option values or account state in the discovery cache.
+    let account = &manifest["account"];
+    if account.is_object() {
+        let declared = |key: &str| account[key].as_array().is_some_and(|a| !a.is_empty());
+        site["login"] = json!({
+            "type": account["type"],
+            "loginUrl": account["loginUrl"],
+            "cookieUrl": account["cookieUrl"],
+            "usesStorage": declared("localStorageKeys"),
+            "hasFields": declared("fields")
+        });
+    }
     site
 }
 
@@ -339,6 +352,37 @@ impl SourceService {
     }
 }
 
+// Cache only manifest patterns, never search input or account data. A changed
+// pattern is a different key. Build outside the mutex, including invalid regexes.
+fn reference_pattern(pattern: &str) -> Option<regex::Regex> {
+    use std::sync::{LazyLock, Mutex};
+    type Patterns = std::collections::HashMap<String, Option<regex::Regex>>;
+    static PATTERNS: LazyLock<Mutex<Patterns>> = LazyLock::new(Mutex::default);
+    if pattern.len() > 1024 {
+        return regex::Regex::new(pattern).ok();
+    }
+    if let Ok(cache) = PATTERNS.lock() {
+        if let Some(hit) = cache.get(pattern) {
+            return hit.clone();
+        }
+    }
+    let compiled = match regex::RegexBuilder::new(pattern)
+        .size_limit(64 * 1024)
+        .build()
+    {
+        Ok(regex) => Some(regex),
+        Err(regex::Error::CompiledTooBig(_)) => return regex::Regex::new(pattern).ok(),
+        Err(_) => None,
+    };
+    if let Ok(mut cache) = PATTERNS.lock() {
+        if cache.len() >= 256 {
+            cache.clear();
+        }
+        cache.insert(pattern.to_owned(), compiled.clone());
+    }
+    compiled
+}
+
 /// Match declared work references without running a plugin or opening a network connection.
 #[uniffi::export]
 pub fn search_work_refs(
@@ -371,7 +415,7 @@ pub fn search_work_refs(
             .flatten()
             .filter_map(Value::as_str)
         {
-            let Ok(re) = regex::Regex::new(pattern) else {
+            let Some(re) = reference_pattern(pattern) else {
                 continue;
             };
             for captures in re.captures_iter(text).take(7) {
@@ -394,10 +438,7 @@ pub fn search_work_refs(
             }
         }
         if allow_id && ids.len() < 6 && (domain.is_empty() || site["category"] == domain) {
-            let Some(re) = site["idPattern"]
-                .as_str()
-                .and_then(|p| regex::Regex::new(p).ok())
-            else {
+            let Some(re) = site["idPattern"].as_str().and_then(reference_pattern) else {
                 continue;
             };
             if let Some(c) = re.captures(text) {
@@ -429,6 +470,27 @@ pub struct WorkReference {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn login_projection_contains_capabilities_only() {
+        let entry = serde_json::from_value(json!({"key":"demo"})).unwrap();
+        let row = discovery_site(
+            &entry,
+            Some(&json!({"account": {
+                "type":"cookies", "cookieUrl":"https://example.org/",
+                "loginUrl":"https://example.org/login", "fields":[{"key":"private"}],
+                "localStorageKeys":["sensitive"]
+            }})),
+        );
+        assert_eq!(row["login"]["type"], "cookies");
+        assert_eq!(row["login"]["usesStorage"], true);
+        assert_eq!(row["login"]["hasFields"], true);
+        assert!(!row.to_string().contains("private"));
+        assert!(!row.to_string().contains("sensitive"));
+        assert!(discovery_site(&entry, Some(&json!({})))
+            .get("login")
+            .is_none());
+    }
 
     #[test]
     fn projection_respects_category_overrides_feed_priority_and_unavailable_sites() {

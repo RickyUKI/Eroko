@@ -325,19 +325,42 @@ struct Header {
     created_at: i64,
 }
 
-fn automatic_files(dir: &Path, cancelled: &impl Fn() -> bool) -> Result<Vec<(i64, PathBuf)>> {
+fn automatic_files(
+    dir: &Path,
+    minimum: usize,
+    cancelled: &impl Fn() -> bool,
+) -> Result<Vec<(i64, PathBuf)>> {
     let mut files = Vec::new();
-    for entry in fs::read_dir(dir)? {
+    let mut candidates = fs::read_dir(dir)?.filter_map(|entry| {
+        if cancelled() {
+            return Some(Err(Error::Cancelled));
+        }
+        match entry {
+            Ok(entry) if entry.path().extension().is_some_and(|ext| ext == "parkbak") => {
+                Some(Ok(entry))
+            }
+            Ok(_) => None,
+            Err(error) => Some(Err(Error::from(error))),
+        }
+    });
+    // At most 50 directory entries. Below the retention limit there is
+    // nothing to remove. A pending write must always search for its archive.
+    let first = candidates
+        .by_ref()
+        .take(minimum)
+        .collect::<Result<Vec<_>>>()?;
+    if first.len() < minimum {
+        return Ok(files);
+    }
+    for entry in first.into_iter().map(Ok).chain(candidates) {
         if cancelled() {
             return Err(Error::Cancelled);
         }
         let entry = entry?;
-        let p = entry.path();
-        if !entry.file_type()?.is_file()
-            || p.extension().and_then(|v| v.to_str()) != Some("parkbak")
-        {
+        if !entry.file_type()?.is_file() {
             continue;
         }
+        let p = entry.path();
         // 读到 gzip 尾部并验证 CRC，未知版本和损坏文件全部保留。
         let input = match super::envelope::open(&p, None, cancelled) {
             Ok(reader) => reader,
@@ -397,7 +420,8 @@ pub(super) fn automatic_with_snapshot(
     fs::create_dir_all(dir)?;
     let pending = "auto_backup_pending.json";
     let interrupted = read_json(&root.join(pending))?.and_then(|v| v.as_i64());
-    let mut files = automatic_files(dir, &cancelled)?;
+    let minimum = if interrupted.is_some() { 0 } else { keep };
+    let mut files = automatic_files(dir, minimum, &cancelled)?;
     if cancelled() {
         return Err(Error::Cancelled);
     }
@@ -443,4 +467,52 @@ pub(super) fn automatic_with_snapshot(
     store_json(root, "settings.json", &settings.into())?;
     fs::remove_file(root.join(pending))?;
     Ok(path.file_name().and_then(|p| p.to_str()).map(str::to_owned))
+}
+
+#[cfg(test)]
+mod rotation_tests {
+    use super::*;
+    use flate2::{write::GzEncoder, Compression};
+    use std::io::Write;
+
+    #[test]
+    fn rotation_skips_unneeded_reads_but_recovery_checks_entire_archive() {
+        crate::privacy::install(vec![7; 32]).unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let automatic = dir.join("auto.parkbak");
+        let mut output = GzEncoder::new(Vec::new(), Compression::default());
+        output.write_all(br#"{"format":"parkbak","version":1,"origin":"automatic","createdAt":71,"items":[1]}"#).unwrap();
+        let mut compressed = output.finish().unwrap();
+        let mut encoded = Vec::new();
+        super::super::envelope::write(&mut encoded, Scope::Automatic, None, |w| {
+            w.write_all(&compressed)?;
+            Ok(())
+        })
+        .unwrap();
+        fs::write(&automatic, encoded).unwrap();
+        fs::write(dir.join("other.txt"), b"not a backup").unwrap();
+        // No pending write and no possible deletion.
+        assert!(automatic_files(dir, 2, &|| false).unwrap().is_empty());
+        // A pending write may need to claim an already persisted archive.
+        assert_eq!(
+            automatic_files(dir, 0, &|| false).unwrap(),
+            vec![(71, automatic.clone())]
+        );
+        // A complete JSON header with an invalid final gzip checksum is not
+        // eligible for rotation, including a legacy unencrypted archive.
+        let crc = compressed.len() - 8;
+        compressed[crc] ^= 1;
+        let corrupt = dir.join("corrupt.parkbak");
+        fs::write(&corrupt, compressed).unwrap();
+        assert_eq!(
+            automatic_files(dir, 2, &|| false).unwrap(),
+            vec![(71, automatic)]
+        );
+        assert!(corrupt.exists());
+        assert!(matches!(
+            automatic_files(dir, 2, &|| true),
+            Err(Error::Cancelled)
+        ));
+    }
 }

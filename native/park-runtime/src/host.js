@@ -56,12 +56,7 @@
       this.ignoreBOM = Boolean(options.ignoreBOM);
     }
     decode(input) {
-      const bytes = bytesOf(input);
-      let latin = '';
-      for (let i = 0; i < bytes.length; i += 0x8000) {
-        latin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-      }
-      const result = decodeText(this.encoding, encode(latin), this.fatal, this.ignoreBOM);
+      const result = decodeText(this.encoding, bytesOf(input), this.fatal, this.ignoreBOM);
       if (result == null) throw new TypeError('Invalid encoded text');
       return result;
     }

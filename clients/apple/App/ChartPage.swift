@@ -377,7 +377,8 @@ private struct RankingFeed {
             entry(item)
           }
           if let error {
-            ParkEmptyState(icon: "exclamationmark.triangle", title: tr(error), actionTitle: tr("重试"), action: { revision += 1 })
+            SiteAccessIssue(session: session, library: library, site: chart.site, locale: locale, tr: tr,
+                            message: error, retry: { revision += 1 })
           } else if loading {
             ProgressView(tr("加载中…")).frame(maxWidth: .infinity, minHeight: 120)
           } else if feed.more {
@@ -884,8 +885,9 @@ private struct RankingFeed {
                   }
                   ReferenceHeading(title: row.title, subtitle: row.subtitle, board: chart.label, rank: rank, tr: tr)
                 }.erokoPanel()
-                if let error {
-                  ParkEmptyState(icon: "wifi.exclamationmark", title: tr(error), actionTitle: tr("重试"), action: { attempt += 1 })
+                if let error, let site {
+                  SiteAccessIssue(session: session, library: library, site: site, locale: locale, tr: tr,
+                                  message: error, retry: { attempt += 1 })
                 } else if loading {
                   ProgressView(tr("加载中…")).frame(maxWidth: .infinity, minHeight: 160)
                 } else if references.isEmpty && works.isEmpty {

@@ -93,8 +93,16 @@ import ParkCore
   @State private var pixels: CGImage?
   @State private var failed = false
   @State private var retry = 0
+  private struct Request: Equatable {
+    let key: ParkImageKey
+    let retry: Int
+    let verification: Int
+  }
 
   var body: some View {
+    let artwork = ParkArtwork.shared
+    let key = ParkImageKey(session: session.artworkID, source: site, address: address,
+                           size: maximum, revision: artwork.revision)
     Group {
       if let pixels {
         if open == nil && maximum < 4096 {
@@ -114,14 +122,17 @@ import ParkCore
           }
         }.controlSize(.large).frame(maxWidth: .infinity, minHeight: 96)
       } else { ProgressView().frame(maxWidth: .infinity, minHeight: 96) }
-    }.task(id: [site, address, String(maximum), String(retry)]) {
+    }.task(id: Request(key: key, retry: retry, verification: artwork.verificationID(site))) {
       pixels = nil
       do {
         failed = false
-        let image = try await remoteImage(session, library: library, source: site, address: address, size: maximum)
+        let image = try await artwork.image(for: key) {
+          try await remoteImage(session, library: library, source: site, address: address, size: maximum)
+        }
         try Task.checkCancellation()
         pixels = image
       } catch { if !Task.isCancelled { failed = true } }
     }
+    .onDisappear { pixels = nil }
   }
 }

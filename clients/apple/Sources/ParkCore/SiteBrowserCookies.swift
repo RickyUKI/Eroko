@@ -3,6 +3,55 @@ import CryptoKit
 import Foundation
 import WebKit
 import os
+import Network
+
+/// The official Telegram client owns its storage. It is never a plugin cookie jar.
+public enum TelegramWeb {
+    public static let home = URL(string: "https://web.telegram.org/k/")!
+    static let profile = UUID(uuidString: "7209807A-8F30-46AB-91ED-7683DA798E3C")!
+    public static let willClear = Notification.Name("ErokoTelegramWebWillClear")
+
+    public static func page(channel: String?) -> URL {
+        guard let channel else { return home }
+        let name = channel.hasPrefix("@") ? String(channel.dropFirst()) : channel
+        guard name.utf8.count <= 32, name.wholeMatch(of: /[a-zA-Z][a-zA-Z0-9_]{3,31}/) != nil
+        else { return home }
+        return URL(string: home.absoluteString + "#@" + name) ?? home
+    }
+
+    public static func allows(_ url: URL) -> Bool {
+        url.scheme?.lowercased() == "https" && url.host?.lowercased() == "web.telegram.org"
+            && url.user == nil && url.password == nil && (url.port ?? 443) == 443
+            && (url.path == "/k" || url.path == "/k/" || url.path == "/")
+    }
+
+    @MainActor public static func store(proxy: String?) throws -> WKWebsiteDataStore {
+        let store = WKWebsiteDataStore(forIdentifier: profile)
+        if let proxy, !proxy.isEmpty {
+            let url = try SiteWindowCookies.proxyURL(proxy)
+            guard let configuration = SiteWindowCookies.proxyConfiguration(for: url) else {
+                throw SourceFailure.Configuration
+            }
+            store.proxyConfigurations = [configuration]
+        } else {
+            store.proxyConfigurations = []
+        }
+        return store
+    }
+
+    @MainActor public static func hasWebsiteData() async -> Bool {
+        let store = WKWebsiteDataStore(forIdentifier: profile)
+        let records = await store.dataRecords(ofTypes: [WKWebsiteDataTypeIndexedDBDatabases, WKWebsiteDataTypeLocalStorage])
+        return !records.isEmpty
+    }
+
+    @MainActor public static func clear() async throws {
+        NotificationCenter.default.post(name: willClear, object: nil)
+        let store = WKWebsiteDataStore(forIdentifier: profile)
+        await store.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast)
+        try TelegramChatSubscriptions.shared.clear()
+    }
+}
 
 @MainActor public enum SiteBrowserCookies {
     public static func store(for source: String) -> WKWebsiteDataStore {

@@ -161,6 +161,10 @@ return { browser: {
 
 ### 类型与分类
 
+Apple 客户端允许图文混合站点按作品选择阅读方式。声明 `type: 'comic'` 的站点如果同时实现了 `textChapter`，可在小说的列表项和详情返回 `mediaKind: 'novel'`。小说与图片作品的 ID 必须可区分。阅读、收藏、历史和下载都使用同一个作品 ID。
+
+纯文字栏目可在对应的 feed 中声明 `album: false` 隐藏相册。某类作品不支持站点通用功能时，可在详情返回 `interactionAvailable: false`、`relatedAvailable: false` 和 `commentsAvailable: false`。这些标记只关闭相应入口，不会增加站点权限。
+
 `type` 决定阅读、播放或游戏资源行为，`category` 决定发现页、站点管理与搜索中的分组；未知或未声明的分类归入“其他”。新增站点必须准确声明类型、分类和能力。
 
 | 分类 | 说明 |
@@ -273,7 +277,7 @@ async filterOptions({scope, feed, filter, keyword, values}) {
 ### 图片
 
 - 封面与图片地址只要求是公网 HTTPS（拒绝 IP、端口、用户信息、localhost 与 `.local`）。CDN 会更换主机，插件不要按图片主机名过滤封面，也不要因为封面缺失或无效丢弃作品，返回 `cover: ''` 即可；作品 ID 与详情链接仍按站点 `domains` 严格校验。为兼容旧版应用，可用 `Park.url.parse(url.href, base, [url.hostname])` 校验任意公网 HTTPS 地址（先用 `new URL()` 规范化，保留空格等需编码的字符）。
-- `imageNetwork: { mode: 'browser', origin, domains }`：图片域（含子域）独立于站点 Cookie 权限，`origin` 可属于站点域或图片域。使用 HTTPS 443 和允许的请求头，当 origin 属于站点声明域时，同源图片复用浏览器站点会话，跨域请求不携带凭据；外部图片域和视频请求均不携带站点凭据，允许授权图片域之间的重定向。保留单图 20 MiB 上限、解密、格式检查、解码和站点分区缓存；未声明时使用原生图片传输。 浏览器重定向的平台限制见“媒体权限”。声明后应用仍先尝试原生请求，失败（含返回非图片内容）再走浏览器，并在本次运行内按站点与主机记住可用方式；不在 `domains` 内的图片主机直接使用原生请求，因此浏览器来源页或图片主机变化不会让全部封面失效。
+- `imageNetwork: { mode: 'browser', origin, domains }`：图片域（含子域）独立于站点 Cookie 权限，`origin` 可属于站点域或图片域。使用 HTTPS 443 和允许的请求头，当 origin 属于站点声明域时，同源图片复用浏览器站点会话，跨域请求不携带凭据；外部图片域和视频请求均不携带站点凭据，允许授权图片域之间的重定向。原生请求与浏览器请求采用相同的响应大小限制。单页章节的图片上限为 24 MiB，封面、多页章节中的图片和其他图片仍为每张 20 MiB。像素数和解码限制不变，保留解密、格式检查和按站点分区的缓存。未声明时使用原生图片传输。 浏览器重定向的平台限制见“媒体权限”。声明后应用仍先尝试原生请求，失败（含返回非图片内容）再走浏览器，并在本次运行内按站点与主机记住可用方式；不在 `domains` 内的图片主机直接使用原生请求，因此浏览器来源页或图片主机变化不会让全部封面失效。
 - Apple 客户端对独立图片域的默认请求省略凭据。仅当用户主动打开已触发验证的原图，并在原地址收到可显示的图片响应，后续同源图片才可短时使用这个独立的临时 WebKit 会话。该会话严格限定于原服务、插件和图片主机，不允许重定向，不导入或导出 Cookie，也不用于视频和站点脚本。
 - **加密图片**：声明 `imageDecrypt`，框架在格式检查和缓存之前解密，解密策略参与缓存身份，失败结果不缓存。当前支持 AES-CBC 与严格 PKCS#7 填充，`key`、`iv` 按 UTF-8 编码；框架按内容格式区分明文图片与密文，不声明图片 CDN 名单。
 
@@ -324,7 +328,7 @@ account: {
   title, hint, required: false,
   fields: [{ key: 'email', label: '邮箱' }, { key: 'password', label: '密码', secret: true }],
   loginUrl?, cookieUrl?, requiredCookies?: ['session_id'],   // 提供后可以在网页中登录，应用自动获取 Cookie
-  localStorageKeys?: ['session_key'],  // 网页登录时读取、退出登录时移除这些明确列出的 localStorage 键
+  localStorageKeys?: ['session_key'],  // 声明依赖网页存储，Apple 客户端不读取此类字段
   loginDomains?: ['accounts.google.com', 'appleid.apple.com'],  // 第三方授权页域名，仅用于登录导航
   async login(values) { return { name } },
   async logout() {},
@@ -334,10 +338,14 @@ account: {
 }
 ```
 
-- 账号状态只在首次使用、登录、退出、网页登录后以及距上次检查超过 10 分钟时刷新，不会在每次调用后检查。`configured` 表示已有账号配置，与当前是否登录成功无关。
+- Apple 客户端只为 `type: 'cookies'`、起始地址及目标地址均有效且不依赖网页存储的站点提供网页登录。用户在站内点击「完成」才提交符合域名、路径、有效期要求的 Cookie。`fields` 供适配器映射必要字段，不显示为手填 Cookie 的表单。专用表单要求类型为 `password` 或 `session` 且有相应字段。
+- `configured` 表示已有账号配置，与当前是否登录成功无关。打开账号列表不发起批量检查。用户主动检查时最多并行查询两个站点。缺少 `status()` 时只能确认会话已保存。
+- `LOGIN_REQUIRED` 可通过 `access` 标明 `SUBSCRIPTION`（原站认证或订阅）、`UNLOCK`（内容解锁）或 `DIRECTORY`（目录保护）。无账号声明时，运行时为普通登录错误和 HTTP 401 添加 `NO_ACCOUNT`。这些情况均不显示无法完成的登录按钮。
 - `loginDomains`：插件声明站点实际使用的第三方授权域名（含子域）。只在用户打开网页登录页时放行 HTTPS 443 的跳转，拒绝 URL 用户凭据、IP、localhost 和 `.local`。站内登录页及回调同样要求 HTTPS 443，并且主机必须属于 `domains`；第三方主机不能加入 `domains` 来扩大 Cookie 权限。普通验证页、访问确认、插件请求和 Cookie 导入仍按 `domains` 校验。登录页支持原窗口跳转和保留 `window.opener` 的授权弹窗，弹窗里沿用同一检查，空白初始页不授予外部导航权限。停留在授权页时不判断登录完成，回到站点后才同步 Cookie。第三方 Cookie 不导入插件的 Cookie 罐，也不随清除站点 Cookie 删除；其浏览器登录态由系统 WebView 管理。第三方平台仍可能限制内嵌浏览器登录。
-- `localStorageKeys`：可选白名单，网页登录结束时从 `cookieUrl` 所属站点页面读取对应的本地存储字符串，并与 Cookie 一并交给 `account.login(values)`；退出登录时移除该站点声明的这些键，其他本地存储不受影响。声明后须至少取得一个对应值才自动尝试登录；必需的具体键同时列入 `requiredCookies`，该字段检查合并后的凭证。未声明的键不会读取或传入插件；不得在清单、日志或诊断输出中暴露存储值。`account.login()` 必须真实校验凭证；提供 `account.status()` 时，应用仅在后续状态为 `loggedIn: true` 时报告登录成功。
-- `type: 'session'` 用于导入已有的授权会话：声明单个保密字段（如 `session`），剪贴板内容完整保留，由插件校验，不拆成账号密码或 Cookie。登录必须真实确认授权，不凭输入格式假报成功。
+- 非空的 `localStorageKeys` 表示必须依赖浏览器本地存储。Apple 客户端不读取这些值，无法仅靠 Cookie 完成此类登录。不得在清单、日志或诊断输出中暴露存储值。
+- `type: 'session'` 可由插件校验专用授权。电报保留该类型和旧版状态查询、退出功能，取消会话输入字段。Apple 客户端在独立的 Telegram Web 窗口中提供手机号和扫码入口，旧插件声明的会话字段也不显示。网页数据不回传插件，关闭窗口或检测到缓存都不代表原生订阅服务已登录。
+- Telegram 讨论群和私有频道的本机订阅只由 Apple 客户端处理。插件继续使用公开频道用户名。不得把聊天编号或私有邀请链接传给公开查询接口、后台任务或通知。
+- 用户主动打开「已加入的频道」时，客户端仅从 Web K 空搜索的已加入分组读取频道名称和页面标识，用于窗口内筛选和打开。页面标识不等同于公开用户名，不写入订阅，不传给插件。无法识别分组时保留官方网页。
 - `managedAccount: true` 与 `account.enableManaged()` 提供可选的账号管理能力，只在用户知情确认后启用。手动账号与托管账号分别保存，不能覆盖已有凭据；账号数据仅在本机使用，不进入文档、诊断或发布产物。
 - 账号密码、Token 和插件状态都是用户本机数据，文档和日志里不要出现真实凭据。
 

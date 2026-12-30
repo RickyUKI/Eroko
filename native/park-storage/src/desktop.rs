@@ -59,7 +59,9 @@ pub fn open(path: &Path) -> Result<Connection, Error> {
 pub fn upgrade(db: &mut Connection) -> Result<(), Error> {
     let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
     match version {
-        10 => Ok(()),
+        // IF NOT EXISTS is a read-only no-op on subsequent opens. Older
+        // clients can still read this database without a version change.
+        10 => Ok(db.execute_batch(include_str!("indexes.sql"))?),
         7 => {
             let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
             // 基线 Windows 的同名业务表字段与移动端一致，仅新增订阅元数据和酒馆编辑历史。

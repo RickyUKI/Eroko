@@ -798,7 +798,7 @@ struct HomeFeedStart {
                     Text(tr(problem)).font(.footnote).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: 0)
-                    if problem == "这个站点需要登录后才能浏览" {
+                    if site.offersLogin(for: problem) {
                         Button { login = true } label: {
                             Label(tr("去登录"), systemImage: "person.crop.circle")
                         }.parkSecondary()
@@ -986,9 +986,11 @@ struct HomeFeedStart {
                 // refresh changes the request key and can still retry it.
                 delivered = current
             }
-            problem = siteMessage(error)
+            problem = site.accessMessage(siteMessage(error))
             switch error {
-            case SourceFailure.LoginRequired, SourceFailure.AccessDenied, SourceFailure.FirewallBlocked:
+            case SourceFailure.LoginRequired, SourceFailure.LoginUnavailable, SourceFailure.AccessDenied,
+                 SourceFailure.FirewallBlocked, SourceFailure.SubscriptionRequired,
+                 SourceFailure.DirectoryLocked, SourceFailure.UnlockRequired:
                 window = DiscoveryWindow()
                 cachedIdentity = nil
                 delivered = current

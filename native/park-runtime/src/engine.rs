@@ -140,13 +140,20 @@ fn settle<'js>(
     }
 }
 
-fn decode_text(label: String, bytes: String, fatal: bool, ignore_bom: bool) -> Option<String> {
+fn decode_text(
+    label: String,
+    bytes: rquickjs::TypedArray<'_, u8>,
+    fatal: bool,
+    ignore_bom: bool,
+) -> Option<String> {
     let encoding = encoding_rs::Encoding::for_label_no_replacement(label.as_bytes())?;
-    let bytes = BASE64_STANDARD.decode(bytes).ok()?;
+    // SAFETY: the QuickJS runtime runs on this thread alone. No JS calls or
+    // callbacks occur until the decoder returns an owned String.
+    let bytes = unsafe { bytes.as_bytes()? };
     let (text, invalid) = if ignore_bom {
-        encoding.decode_without_bom_handling(&bytes)
+        encoding.decode_without_bom_handling(bytes)
     } else {
-        encoding.decode_with_bom_removal(&bytes)
+        encoding.decode_with_bom_removal(bytes)
     };
     if fatal && invalid {
         None
@@ -463,6 +470,142 @@ impl SourceRuntime {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn text_decoder_reads_the_view_not_the_whole_buffer() {
+        let runtime = Runtime::new().unwrap();
+        let context = Context::full(&runtime).unwrap();
+        context.with(|ctx| {
+            ctx.globals()
+                .set(
+                    "parkDecodeText",
+                    Function::new(ctx.clone(), decode_text).unwrap(),
+                )
+                .unwrap();
+            ctx.eval::<(), _>("globalThis.parkEncoding = s => s")
+                .unwrap();
+            ctx.eval::<(), _>(include_str!("host.js")).unwrap();
+            let result: String = ctx
+                .eval(
+                    r#"
+                const buf = new Uint8Array([255,239,187,191,228,184,173,255]);
+                const decoder = new TextDecoder("utf-8",{fatal:true});
+                let rejected = false;
+                try { decoder.decode(buf); } catch (err) { rejected = err instanceof TypeError; }
+                JSON.stringify([decoder.decode(buf.subarray(1,7)),decoder.decode(),rejected])
+            "#,
+                )
+                .unwrap();
+            assert_eq!(result, r#"["中","",true]"#);
+        });
+    }
+
+    #[test]
+    fn porn91_feed_detail_and_playback_in_apple_runtime() {
+        struct Fixture;
+        impl Capabilities for Fixture {
+            fn call(&self, _: &str, op: &str, args: Value, _: &Invocation) -> Result<Value, Error> {
+                match op {
+                    "persist" => return Ok(Value::Null),
+                    "cookies" if args["op"] == "get" => return Ok(json!({"fixture":"demo"})),
+                    "request" if args["method"] == "GET" => (),
+                    _ => return Err(Error::Blocked),
+                }
+                let url = args["url"].as_str().unwrap();
+                // The signed-in detail and playback requests must use the web session.
+                if url.starts_with("https://91porn.com/view_video.php?")
+                    && args["mode"] != "browser"
+                {
+                    return Err(Error::Blocked);
+                }
+                let body = match url {
+                    "https://91porn.com/" if args["mode"] == "browser" => {
+                        r#"<nav><a href="/logout.php">退出</a></nav>
+                          <div>欢迎, Example</div><div>用户状态：正常</div>"#
+                    }
+                    "https://91porn.com/v.php?category=rf&viewtype=basic" => {
+                        r#"
+                        <div class="well"><a href="/view_video.php?viewkey=demo01">
+                          <img src="https://media.example.org/thumb/101.jpg" alt="First"></a></div>
+                        <div class="well"><a href="/view_video.php?viewkey=demo02">
+                          <img src="https://media.example.org/thumb/102_1.jpg" alt="Second"></a></div>"#
+                    }
+                    "https://91porn.com/view_video.php?viewkey=demo01" => {
+                        r#"
+                        <div id="videodetails"><h4>First</h4>
+                          <video poster="https://media.example.org/first.jpg">
+                            <source src="https://media.example.org/demo01.mp4"></video></div>"#
+                    }
+                    "https://91porn.com/view_video.php?viewkey=demo02" => {
+                        r#"
+                        <div id="videodetails"><h4>Second</h4></div>
+                        <div class="video-js"><video src="blob:https://91porn.com/demo">
+                          <source data-src="https://media.example.org/demo02.m3u8?test=1"></video></div>"#
+                    }
+                    "https://91porn.com/view_video.php?viewkey=demo03" => {
+                        r#"<div id="videodetails"><h4>Third</h4></div>
+                        <div class="video-js vjs-error" id="vid">
+                          <video style="visibility:hidden" src="https://media.example.org/file.php?v=3&amp;key=1" type="application/x-mpegURL"></video>
+                        </div>"#
+                    }
+                    _ => return Err(Error::Blocked),
+                };
+                Ok(
+                    json!({"status":200,"url":url,"headers":{"content-type":"text/html"},"body":body}),
+                )
+            }
+        }
+        let budget = || Invocation::new(Duration::from_secs(10));
+        let mut runtime = SourceRuntime::open(
+            "porn91",
+            include_str!("../../../assets/sources/porn91.js"),
+            &crate::test_polyfills(),
+            &json!({"data":{},"settings":{}}),
+            Rc::new(Fixture),
+            budget(),
+            false,
+        )
+        .unwrap();
+        let mut call = |method: &str, args: &[Value]| {
+            let output = runtime.invoke(method, args, budget()).unwrap();
+            assert_eq!(output["ok"], true, "{method}: {output}");
+            output["value"].clone()
+        };
+        let account = call("account.status", &[]);
+        assert_eq!(account["loggedIn"], true);
+        assert_eq!(account["name"], "Example");
+        let feed = call("feed", &[json!("recommend"), json!({"page":1})]);
+        for (index, id, cover) in [(0, "demo01", "first.jpg"), (1, "demo02", "thumb/102_1.jpg")] {
+            let card = &feed["items"][index];
+            assert_eq!(card["id"], id);
+            let detail = call("detail", &[id.into(), card.clone()]);
+            assert_eq!(detail["id"], id);
+            assert_eq!(detail["title"], card["title"]);
+            assert_eq!(
+                detail["cover"],
+                format!("https://media.example.org/{cover}")
+            );
+            let videos = call("videos", &[id.into(), "_".into()]);
+            let suffix = if index == 0 { "mp4" } else { "m3u8?test=1" };
+            if index == 1 {
+                assert_eq!(videos[0]["format"], "hls");
+            }
+            assert_eq!(
+                videos[0]["url"],
+                format!("https://media.example.org/{id}.{suffix}")
+            );
+        }
+        // The discovery cache does not carry a listing seed after relaunch.
+        let direct = call("detail", &["demo02".into()]);
+        assert_eq!(direct["title"], "Second");
+        assert!(direct["cover"].is_null());
+        let typed = call("videos", &["demo03".into(), "_".into()]);
+        assert_eq!(typed[0]["format"], "hls");
+        assert_eq!(
+            typed[0]["url"],
+            "https://media.example.org/file.php?v=3&key=1"
+        );
+    }
 
     #[test]
     fn site_network_failures_keep_their_non_secret_reason() {

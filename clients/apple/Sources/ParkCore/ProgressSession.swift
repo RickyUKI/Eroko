@@ -348,6 +348,11 @@ public enum NovelStyleChange: Sendable {
 /// 页面或窗口拥有一个会话。核心调用不占主线程，关闭会话会等待已接受的调用退出。
 public actor ProgressSession {
     public nonisolated let artworkID = UUID()
+    var accountStates: [String: SiteAccountState] = [:]
+    var accountChecks: [String: UUID] = [:]
+    var webLoginConfirmedAt: [String: ContinuousClock.Instant] = [:]
+    // Temporary display hint only. It never grants access or enters the account directory.
+    var webAccountNames: [String: String] = [:]
     public struct BackupPreferences: Decodable, Sendable {
         public let autoBackupHours: Int?
         public let autoBackupKeep: Int?
@@ -437,6 +442,14 @@ public actor ProgressSession {
     private init(store: ProgressStore, directory: URL) {
         self.store = store
         self.directory = directory
+    }
+
+    /// The reader owns and cancels its requests independently of the detail
+    /// page. Both can hold the same already-open library while switching media.
+    public func playbackSession() throws -> ProgressSession {
+        try Task.checkCancellation()
+        guard let store else { throw CancellationError() }
+        return ProgressSession(store: store, directory: directory)
     }
 
     public static func open(directory: URL) async throws -> ProgressSession {
@@ -893,6 +906,10 @@ public actor ProgressSession {
 
     public func close() async {
         store = nil
+        webAccountNames.removeAll()
+        webLoginConfirmedAt.removeAll()
+        accountChecks.removeAll()
+        accountStates.removeAll()
         let calls = Array(pending.values)
         for call in calls { call.request.cancel() }
         for call in calls { await call.join() }

@@ -1,5 +1,6 @@
 use super::{
-    decode, parse, Error, Kind, MediaList, Playlist, Result, Segment, MANIFEST_LIMIT, SEGMENT_LIMIT,
+    parse, payload::decode_owned, Error, Kind, MediaList, Playlist, Result, Segment,
+    MANIFEST_LIMIT, SEGMENT_LIMIT,
 };
 use crate::read_retry::{transient_status, MediaReadRetries};
 use crate::VideoSource;
@@ -362,7 +363,7 @@ impl HlsClient {
         };
         let kind = segment.kind;
         let read = tokio::task::spawn_blocking(move || {
-            decode(&body, kind, key.as_ref().map(|(k, v)| (k, v)))
+            decode_owned(body, kind, key.as_ref().map(|(k, v)| (k, v)))
         });
         let decoded = tokio::select! {biased;_=token.cancelled()=>return Err(Error::Cancelled),r=read=>r.map_err(|_|Error::Unavailable)?};
         if decoded.is_err() {

@@ -116,13 +116,12 @@ extension SiteWork {
     let calendar = Calendar(identifier: .gregorian)
     let format = SiteFilterPreset.dayFormat()
     return rows.filter { item in
-      let value = item.listingField("date")
-      if let n = value as? NSNumber {
-        let seconds = abs(n.doubleValue) > 99_999_999_999 ? n.doubleValue / 1000 : n.doubleValue
+      if let n = item.listingTimestamp {
+        let seconds = abs(n) > 99_999_999_999 ? n / 1000 : n
         guard abs(seconds) <= 8_640_000_000_000 else { return false }
         return dates.contains(calendar.startOfDay(for: Date(timeIntervalSince1970: seconds)))
       }
-      guard let raw = value as? String ?? item.uploaded,
+      guard let raw = item.listingDate ?? item.uploaded,
             let date = format.date(from: String(raw.prefix(10))) else { return false }
       return dates.contains(date)
     }
@@ -291,6 +290,7 @@ public struct SiteBrowseOptions: Sendable {
 
   public struct Feed: Decodable, Sendable, Identifiable {
     public let directory: Directory?
+    public let album: Bool?
     public var directoryOption: PluginOption? {
       guard let directory, ["page", "shortcut"].contains(directory.mode) else { return nil }
       return options?.first { $0.key == directory.option && $0.secret != true && ["select", "multi"].contains($0.type ?? "select") }
@@ -349,6 +349,13 @@ public struct SiteBrowseOptions: Sendable {
   }
 
   public func localized(_ key: String) -> String { copy.text(key: key, params: [:]) }
+
+  public func allowsAlbum(feed: String?, searching: Bool, filters: [String: PluginOptionValue]) -> Bool {
+    if filters["content"] == .text("novel") { return false }
+    if searching { return true }
+    guard let feed, let selected = feeds.first(where: { $0.key == feed }) else { return false }
+    return selected.album != false
+  }
 
   /// nil preserves the site's own entry and filters.
   public func discoverySelection(defaultKey: String, order: DiscoveryOrder = .latest) -> DiscoveryFeedSelection? {

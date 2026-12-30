@@ -22,6 +22,7 @@ const locales = [
   ['ar', 'ar'],
 ];
 
+const seen = new Set();
 const terms = Object.entries(source.tags)
   .filter(([key]) => namespaces.has(key.split(':', 1)[0]))
   .map(([key, translation]) => ({
@@ -30,14 +31,18 @@ const terms = Object.entries(source.tags)
   }))
   .filter(({ key, translation }) => key.trim() && translation.trim())
   .concat(publicTerms.map((key) => ({ key, translation: publicChinese[key] ?? key })))
-  .filter((term, index, all) => all.findIndex((item) => item.key === term.key) === index)
+  .filter(({key}) => {
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  })
   .sort((a, b) => b.key.length - a.key.length || a.key.localeCompare(b.key));
 
 async function translateBatch(values, target) {
   const query = values.join('\n');
-  const url = new URL('http://translate.google.com/translate_a/single');
+  const url = new URL('https://translate.google.com/translate_a/single');
   url.search = new URLSearchParams({ client: 'gtx', sl: 'auto', tl: target, dt: 't', q: query });
-  const response = await fetch(url);
+  const response = await fetch(url, {redirect: 'error', signal: AbortSignal.timeout(15000)});
   if (!response.ok) throw new Error(`translation failed: HTTP ${response.status}`);
   const data = await response.json();
   const text = Array.isArray(data) && Array.isArray(data[0])
@@ -93,6 +98,11 @@ for (const [locale, target] of locales) {
     : locale === 'en'
     ? terms.map((term) => term.key)
     : await translateAll(terms.map((term) => term.key), target);
+  for (const value of translations) {
+    if (typeof value !== 'string' || !value.trim() || value.length > 256 || /[\x00-\x1f\u007f\ufffd]/u.test(value)) {
+      throw new Error('Invalid translation in ' + locale);
+    }
+  }
   const output = {
     schema: 2,
     type: 'worldbook-terms',

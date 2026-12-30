@@ -95,6 +95,14 @@ pub enum SourceFailure {
     AddressRejected,
     #[error("proxy")]
     Proxy,
+    #[error("login_unavailable")]
+    LoginUnavailable,
+    #[error("subscription_required")]
+    SubscriptionRequired,
+    #[error("unlock_required")]
+    UnlockRequired,
+    #[error("directory_locked")]
+    DirectoryLocked,
 }
 
 #[uniffi::export]
@@ -793,12 +801,7 @@ impl SourceService {
 }
 
 fn playback_runtime() -> Result<Arc<tokio::runtime::Runtime>> {
-    tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
-        .enable_all()
-        .build()
-        .map(Arc::new)
-        .map_err(|_| SourceFailure::Unavailable)
+    park_net::shared_runtime().map_err(|_| SourceFailure::Unavailable)
 }
 
 impl SourceService {

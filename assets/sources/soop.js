@@ -99,7 +99,7 @@ Park.register({
       "直播内容不符合本站点范围": "هذا البث خارج نطاق محتوى المصدر"
     }
   },
-  key: 'soop', name: 'SOOP', version: '0.0.7', minAppVersion: '0.9.2', type: 'video', category: 'live', language: 'ko',
+  key: 'soop', name: 'SOOP', version: '0.0.8', minAppVersion: '0.9.2', type: 'video', category: 'live', language: 'ko',
   color: '#0569FF', description: '韩国性感舞蹈与比基尼直播，按原站标签筛选',
   homepage: 'https://www.sooplive.co.kr/', domains: ['sooplive.co.kr', 'sooplive.com'],
   network: {mode: 'auto', origin: 'https://play.sooplive.co.kr', vpnHint: true},
@@ -189,7 +189,7 @@ Park.register({
   checkChannel(channel) {
     if (!channel || typeof channel !== 'object') throw Park.error('PARSE', '直播数据无效');
     if (Number(channel.RESULT) === 0) throw Park.error('NOT_FOUND', '直播间不存在或已下线');
-    if (Number(channel.RESULT) === -6) throw Park.error('LOGIN_REQUIRED', '直播间需要原站认证或订阅');
+    if (Number(channel.RESULT) === -6) throw Park.error('LOGIN_REQUIRED', '直播间需要原站认证或订阅', {access: 'SUBSCRIPTION'});
     if (Number(channel.RESULT) < 0) throw Park.error('UNSUPPORTED', '直播间暂无可用播放地址');
     if (Number(channel.RESULT) !== 1) throw Park.error('PARSE', '直播数据无效');
     if (channel.BPWD === 'Y') throw Park.error('AUTH', '直播间需要密码');
@@ -218,7 +218,7 @@ Park.register({
   },
   async liveChat(value) {
     const id = this.validId(value), channel = await this.channel(id);
-    if (Number(channel.GRADE) > 0) throw Park.error('LOGIN_REQUIRED', '直播间需要原站认证或订阅');
+    if (Number(channel.GRADE) > 0) throw Park.error('LOGIN_REQUIRED', '直播间需要原站认证或订阅', {access: 'SUBSCRIPTION'});
     const host = String(channel.CHDOMAIN || '').toLowerCase(), room = String(channel.CHATNO || '');
     const ticket = String(channel.FTK || '');
     // 原站按房间动态分配节点；授权只覆盖单层子域的固定端口，业务层进一步约束节点名称。

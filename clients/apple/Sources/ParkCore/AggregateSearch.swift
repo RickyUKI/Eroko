@@ -1,20 +1,7 @@
 import Foundation
-import CoreFoundation
 
 public struct SiteQuerySuggestion: Sendable {
   public let keyword, label, subtitle: String
-}
-
-extension SiteWork {
-  public var onlyPreviews: Bool {
-    func marked(_ value:Any?) -> Bool {
-      guard let n=value as? NSNumber,CFGetTypeID(n)==CFBooleanGetTypeID() else{return false}
-      return n.boolValue
-    }
-    if marked(listingField("previewOnly")) {return true}
-    let media=(listingField("media") as? [Any] ?? []).compactMap { $0 as? [String:Any] }
-    return !media.isEmpty && media.allSatisfy { marked($0["previewOnly"]) }
-  }
 }
 
 public struct SearchScope: Sendable {

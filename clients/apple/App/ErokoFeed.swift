@@ -397,7 +397,8 @@ import ParkCore
           tool(filterTitle, symbol: "slider.horizontal.3", count: count)
         }.accessibilityIdentifier("site-filter").disabled(catalog == nil || (model.loading && filters[scope] == nil))
       }
-      if site.album, catalog != nil, startingLink == nil, !awaitingSearch, searching || feed != nil {
+      if site.album, let catalog, startingLink == nil, !awaitingSearch,
+         catalog.allowsAlbum(feed: feed, searching: searching, filters: filters[scope] ?? initialValues) {
         Button { openAlbum() } label: { tool(tr("相册"), symbol: "photo.stack") }
       }
       if !searchOnly && site.random && startingTag == nil && startingLink == nil {
@@ -514,9 +515,9 @@ import ParkCore
   @ViewBuilder private func loadState(count: Int) -> some View {
     if let problem = model.problem {
       VStack(spacing: 12) {
-        Label(tr(problem), systemImage: "exclamationmark.circle")
+        Label(tr(site.accessMessage(problem)), systemImage: "exclamationmark.circle")
           .font(.callout.weight(.medium)).multilineTextAlignment(.center)
-        if problem == "这个站点需要登录后才能浏览" {
+        if site.offersLogin(for: problem) {
           Button { settingsPanel = .login } label: { Label(tr("去登录"), systemImage: "person.crop.circle") }.parkPrimary()
         }
         let verify = model.pendingConfirmation?.canReadAgain() == true

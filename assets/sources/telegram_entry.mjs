@@ -121,7 +121,7 @@ async function makeClient(source, session) {
     SHA256: async (bytes) =>
       Uint8Array.from(await Park.crypto.digestBytes('sha256', bytes)),
     PBKDF2: () => {
-      throw Park.error('UNSUPPORTED', '仅支持导入已有授权会话');
+      throw Park.error('UNSUPPORTED', '请在 Telegram 网页中完成登录');
     },
     getRandomBytes: (length) => {
       if (entropyIndex + length > entropy.length)
@@ -161,40 +161,6 @@ async function makeClient(source, session) {
     await c.storage.set(dc + 'serverSalt', Array(8).fill(0));
   }
   return c;
-}
-function sessionValue(text) {
-  let data;
-  try {
-    data = JSON.parse(text);
-  } catch {
-    data = Object.fromEntries(
-      [
-        ...String(text).matchAll(
-          /(dc\d+_auth_key|dc)\s*[:=]\s*["']?([a-fA-F0-9]+)/g,
-        ),
-      ].map((m) => [m[1], m[2]]),
-    );
-  }
-  if (!data || typeof data !== 'object')
-    throw Park.error('CONFIG', '授权会话格式无效');
-  const scalar = value => {
-    if (typeof value !== 'string') return value;
-    try { return JSON.parse(value); } catch (_) { return value; }
-  };
-  const dc = Number(scalar(data.dc)),
-    keys = {};
-  for (let i = 1; i <= 5; i++) {
-    let v = scalar(data['dc' + i + '_auth_key']);
-    if (typeof v === 'string') {
-      v = v.replace(/^["']|["']$/g, '');
-      if (!/^[a-fA-F0-9]{512}$/.test(v))
-        throw Park.error('CONFIG', '授权会话格式无效');
-      keys[i] = v;
-    }
-  }
-  if (![1, 2, 3, 4, 5].includes(dc) || !keys[dc])
-    throw Park.error('CONFIG', '授权会话格式无效');
-  return { dc, keys };
 }
 function rpc(source, method, params, options) {
   const pending = rpcQueue
@@ -330,7 +296,11 @@ async function peer(source, id) {
   if (!peers.has(id)) throw Park.error('NOT_FOUND', '内容不存在或已被删除');
   return peers.get(id);
 }
-function mediaPost(m, p, target) {
+function postTitle(target, text, id) {
+  const first = (text || '').trim().split(/[\r\n]/, 1)[0];
+  return first ? Array.from(first).slice(0, 96).join('') : target.label + ' · #' + id;
+}
+function channelPost(m, p, target) {
   const media = [];
   const photo = m.media?.photo,
     doc = m.media?.document;
@@ -378,7 +348,7 @@ function mediaPost(m, p, target) {
       },
     });
   }
-  if (!media.length) return null;
+  if (!media.length && !m.message?.trim()) return null;
   for (const item of media) {
     item.id = String(m.id);
     item.order = m.id;
@@ -396,7 +366,7 @@ function mediaPost(m, p, target) {
   return {
     id: m.grouped_id ? 'group:' + m.grouped_id : String(m.id),
     presentation: 'post',
-    title: target.label,
+    title: postTitle(target, m.message, m.id),
     text: m.message || '',
     date: new Date(m.date * 1000).toISOString(),
     url: postUrl(target.id, m.id),
@@ -555,15 +525,17 @@ async function publicPosts(source, target, options) {
   });
   if (!r.ok) throw Park.error('LOGIN_REQUIRED', '匿名访问受限，请登录后重试');
   const doc = Park.html.parse(r.body);
-  if (!doc.querySelector('.tgme_channel_history'))
+  const history = doc.querySelector('.tgme_channel_history');
+  if (!history)
     throw Park.error('LOGIN_REQUIRED', '匿名访问受限，请登录后重试');
   const items = [];
   let before;
-  for (const n of doc.querySelectorAll('[data-post]')) {
+  for (const n of history.querySelectorAll('[data-post]')) {
     const ref = n.getAttribute('data-post') || '';
-    if (!ref.startsWith(target.id + '/')) continue;
-    const id = ref.split('/')[1];
-    if (!/^\d+$/.test(id)) continue;
+    // The public preview preserves the channel's display case in data-post.
+    const match = /^([A-Za-z][A-Za-z0-9_]{3,31})\/([1-9]\d{0,9})$/.exec(ref);
+    if (!match || match[1].toLowerCase() !== target.id) continue;
+    const id = match[2];
     before = Math.min(before || Number(id), Number(id));
     const media = [];
     const background = node => /background-image:\s*url\(['"]?([^'"\)]+)['"]?\)/.exec(node?.getAttribute('style') || '')?.[1] || '';
@@ -574,12 +546,13 @@ async function publicPosts(source, target, options) {
       const preview = video ? node.getAttribute('poster') || background(node.closest('.tgme_widget_message_video_wrap')?.querySelector('.tgme_widget_message_video_thumb')) : url;
       media.push({id: String(media.length), type: video ? 'video' : 'image', url, preview});
     }
-    if (media.length)
+    const text = n.querySelector('.tgme_widget_message_text')?.textContent || '';
+    if (media.length || text.trim())
       items.push({
         id,
         presentation: 'post',
-        title: target.label,
-        text: n.querySelector('.tgme_widget_message_text')?.textContent || '',
+        title: postTitle(target, text, id),
+        text,
         date: n.querySelector('time')?.getAttribute('datetime') || '',
         url: HOME + '/' + ref,
         media,
@@ -596,24 +569,24 @@ async function publicPosts(source, target, options) {
 }
 Park.register({
   i18n: {
-    'zh-Hant': {'登录 Telegram': '登入 Telegram', '在 Telegram 网页完成登录后返回应用；不会自动加入频道。': '在 Telegram 網頁完成登入後返回應用程式；不會自動加入頻道。'},
-    en: {'登录 Telegram': 'Sign in to Telegram', '在 Telegram 网页完成登录后返回应用；不会自动加入频道。': 'Sign in on Telegram Web, then return to the app. Channels are never joined automatically.'},
-    ja: {'登录 Telegram': 'Telegram にログイン', '在 Telegram 网页完成登录后返回应用；不会自动加入频道。': 'Telegram Web でログインしてからアプリに戻ってください。チャンネルには自動参加しません。'},
-    ko: {'登录 Telegram': 'Telegram 로그인', '在 Telegram 网页完成登录后返回应用；不会自动加入频道。': 'Telegram 웹에서 로그인한 후 앱으로 돌아오세요. 채널에 자동으로 가입하지 않습니다.'},
-    es: {'登录 Telegram': 'Iniciar sesión en Telegram', '在 Telegram 网页完成登录后返回应用；不会自动加入频道。': 'Inicia sesión en Telegram Web y vuelve a la aplicación. No se unirá a canales automáticamente.'},
-    ru: {'登录 Telegram': 'Войти в Telegram', '在 Telegram 网页完成登录后返回应用；不会自动加入频道。': 'Войдите в Telegram Web и вернитесь в приложение. Автоматического вступления в каналы нет.'},
-    ar: {'登录 Telegram': 'تسجيل الدخول إلى Telegram', '在 Telegram 网页完成登录后返回应用；不会自动加入频道。': 'سجّل الدخول في Telegram Web ثم عُد إلى التطبيق. لن يتم الانضمام إلى القنوات تلقائيًا.'},
+    'zh-Hant': {'登录 Telegram': '登入 Telegram'},
+    en: {'登录 Telegram': 'Sign in to Telegram'},
+    ja: {'登录 Telegram': 'Telegram にログイン'},
+    ko: {'登录 Telegram': 'Telegram 로그인'},
+    es: {'登录 Telegram': 'Iniciar sesión en Telegram'},
+    ru: {'登录 Telegram': 'Войти в Telegram'},
+    ar: {'登录 Telegram': 'تسجيل الدخول إلى Telegram'},
   },
   key: 'telegram',
   name: 'Telegram',
-  version: '0.0.13', minAppVersion: '0.9.2',
+  version: '0.0.16', minAppVersion: '0.17.3',
   postShortVideos: true,
   type: 'video',
   category: 'other',
   homepage: HOME,
   domains: ['t.me', 'telegram.me', 'web.telegram.org', 'telesco.pe'],
   network: { vpnHint: true },
-  description: '频道订阅，公开预览与授权会话只读访问',
+  description: '频道订阅与公开预览，支持在 Telegram 网页中查看频道',
   idExample: 'telegram',
   comments(workId, request = {}) {
     return comments(this, workId, request);
@@ -622,29 +595,8 @@ Park.register({
     type: 'session',
     title: '登录 Telegram',
     loginUrl: 'https://web.telegram.org/k/',
-    cookieUrl: 'https://web.telegram.org/k/',
-    localStorageKeys: ['dc', 'dc1_auth_key', 'dc2_auth_key', 'dc3_auth_key', 'dc4_auth_key', 'dc5_auth_key'],
-    hint: '在 Telegram 网页完成登录后返回应用；不会自动加入频道。',
-    fields: [{ key: 'session', label: '授权会话', secret: true }],
-    async login(values) {
-      const session = sessionValue(values.session || JSON.stringify(values));
-      stop();
-      try {
-        client = await makeClient(this, session);
-        const u = await rpc(this, 'users.getUsers', {
-          id: [{ _: 'inputUserSelf' }],
-        });
-        if (!u[0]?.self)
-          throw Park.error('LOGIN_REQUIRED', '登录信息无效，请重新登录');
-        const name = u[0].username || u[0].first_name || 'Telegram';
-        this.store.set('session', session);
-        this.store.set('account', { name });
-        return { name };
-      } catch (e) {
-        stop();
-        throw e;
-      }
-    },
+    // New sign-ins stay in Telegram Web. Keep only read/logout for existing accounts.
+    fields: [],
     logout() {
       stop();
       this.store.set('session', null);
@@ -660,6 +612,7 @@ Park.register({
       const result = await this.subscription.posts.call(this, scope.target, options);
       const groups = new Map();
       for (const post of result.items) {
+        if (!post.media.length) continue;
         const previous = groups.get(post.id);
         if (previous) {
           previous.media.push(...post.media);
@@ -707,7 +660,7 @@ Park.register({
       const cursor = ids.length
         ? String(Math.min(...ids))
         : null;
-      const items = messages.map((m) => mediaPost(m, p, target)).filter(Boolean);
+      const items = messages.map((m) => channelPost(m, p, target)).filter(Boolean);
       const discussions = new Map(items.filter(item => item.id.startsWith('group:') && item.commentsAvailable === true)
         .map(item => [item.id, item.url]));
       for (const item of items) {

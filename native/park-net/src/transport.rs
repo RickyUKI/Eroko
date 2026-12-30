@@ -43,6 +43,7 @@ enum HostScope {
 pub struct Transport {
     pub(crate) tls: Arc<ClientConfig>,
     pub(crate) proxy: Option<Url>,
+    pub(crate) dns_cache: crate::doh::AnswerCache,
     pool: ConnectionPool,
 }
 #[derive(Clone)]
@@ -103,6 +104,33 @@ impl RequestBudget {
         } else {
             Ok(())
         }
+    }
+
+    async fn accept_cookies(
+        &self,
+        session: &Session,
+        url: &Url,
+        headers: &HeaderMap,
+    ) -> Result<(), Error> {
+        if !session.purpose.credentials() || !headers.contains_key(header::SET_COOKIE) {
+            return Ok(());
+        }
+        // Keep disk sync off the IO workers, but wait before following
+        // redirects. A dropped request must not leave a queued write.
+        let mut budget = self.clone();
+        budget.cancel = self.cancel.child_token();
+        let _cancel = budget.cancel.clone().drop_guard();
+        let session = session.clone();
+        let url = url.clone();
+        let cookies = headers
+            .get_all(header::SET_COOKIE)
+            .iter()
+            .cloned()
+            .collect::<Vec<_>>();
+        tokio::task::spawn_blocking(move || session.accept(&url, &cookies, || budget.check()))
+            .await
+            .map_err(|_| Error::Storage)??;
+        self.check()
     }
 
     async fn run<T>(&self, future: impl Future<Output = T>) -> Result<T, Error> {
@@ -200,6 +228,7 @@ impl Transport {
         Ok(Self {
             proxy,
             tls: Arc::new(tls),
+            dns_cache: crate::doh::AnswerCache::default(),
             pool: ConnectionPool::default(),
         })
     }
@@ -655,7 +684,9 @@ impl Transport {
             budget.check()?;
             let status = response.status();
             if !external_read {
-                session.accept(url, response.headers(), epoch)?;
+                budget
+                    .accept_cookies(session, url, response.headers())
+                    .await?;
             }
             if request.follow_redirects && matches!(status.as_u16(), 301 | 302 | 303 | 307 | 308) {
                 if let Some(location) = response.headers().get(header::LOCATION) {
@@ -749,6 +780,32 @@ mod tests {
         assert_ne!(a.id, b.id);
         let custom = a.with_user_agent(http::HeaderValue::from_static("CustomUA/1.0"));
         assert_eq!(custom.user_agent.as_ref().unwrap(), "CustomUA/1.0");
+    }
+
+    #[tokio::test]
+    async fn stale_cookie_commits_cannot_cross_a_login() {
+        park_storage::privacy::install(vec![7; 32]).unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let session = Sessions::new(root.path())
+            .partition("demo", Purpose::Source)
+            .unwrap();
+        let url = Url::parse("https://demo.example/").unwrap();
+        let mut headers = HeaderMap::new();
+        headers.insert(header::SET_COOKIE, "sid=old; Path=/".parse().unwrap());
+        let cancel = CancellationToken::new();
+        let old = RequestBudget::new(&session, &cancel, Duration::from_secs(5)).unwrap();
+        session.login_completed().unwrap();
+        assert_eq!(
+            old.accept_cookies(&session, &url, &headers).await,
+            Err(Error::Cancelled)
+        );
+        let fresh = RequestBudget::new(&session, &cancel, Duration::from_secs(5)).unwrap();
+        assert!(session.header(&url, &fresh.epoch).unwrap().is_empty());
+        fresh
+            .accept_cookies(&session, &url, &headers)
+            .await
+            .unwrap();
+        assert_eq!(session.header(&url, &fresh.epoch).unwrap(), "sid=old");
     }
 
     #[tokio::test]

@@ -174,6 +174,33 @@ fn net_error(e: park_net::Error) -> Error {
     }
 }
 
+// AVFoundation opens a progressive stream with bytes=0-1. Cache both
+// bytes during validation so its first request doesn't hit the CDN again.
+const PROBE_END: u64 = 2;
+
+fn probe_range(headers: &HeaderMap) -> Result<(u64, u64), Error> {
+    match content_range(headers) {
+        Some((0, end, len)) if end <= PROBE_END => Ok((end, len)),
+        _ => Err(Error::Unavailable),
+    }
+}
+
+#[test]
+fn first_player_range_fits_the_probe() {
+    let mut headers = HeaderMap::new();
+    headers.insert(header::CONTENT_RANGE, "bytes 0-1/100".parse().unwrap());
+    let (end, len) = probe_range(&headers).unwrap();
+    assert_eq!(range(Some("bytes=0-1"), len), Some((0, end)));
+    for value in ["bytes 0-0/1", "bytes 0-0/100"] {
+        headers.insert(header::CONTENT_RANGE, value.parse().unwrap());
+        assert_eq!(probe_range(&headers).unwrap().0, 1);
+    }
+    for value in ["bytes 0-1/1", "bytes 1-1/100", "bytes 0-2/100", "bytes */0"] {
+        headers.insert(header::CONTENT_RANGE, value.parse().unwrap());
+        assert_eq!(probe_range(&headers), Err(Error::Unavailable));
+    }
+}
+
 fn check_probe(status: StatusCode, headers: &HeaderMap) -> Result<(), Error> {
     if matches!(status, StatusCode::FORBIDDEN | StatusCode::UNAUTHORIZED) {
         return Err(Error::AccessDenied);
@@ -258,7 +285,7 @@ impl PlaybackRoute {
         };
         let mut retries = crate::read_retry::MediaReadRetries::default();
         let mut first = retries
-            .read(&stop, || source.get(0, 1, &stop))
+            .read(&stop, || source.get(0, PROBE_END, &stop))
             .await
             .map_err(net_error)?;
         check_probe(first.status, &first.headers)?;
@@ -269,20 +296,21 @@ impl PlaybackRoute {
         });
         let length = match first.status {
             StatusCode::PARTIAL_CONTENT => {
-                let (start, end, n) = content_range(&first.headers).ok_or(Error::Unavailable)?;
-                if start != 0 || end != 1 {
-                    return Err(Error::Unavailable);
-                }
-                let data = first
-                    .next_chunk()
-                    .await
-                    .map_err(net_error)?
-                    .ok_or(Error::Unavailable)?;
-                if data.len() != 1 {
-                    return Err(Error::Unavailable);
-                }
-                if let Some(c) = &mut sparse {
-                    c.write(0, &data);
+                let (end, n) = probe_range(&first.headers)?;
+                let mut offset = 0;
+                while offset < end {
+                    let data = first
+                        .next_chunk()
+                        .await
+                        .map_err(net_error)?
+                        .ok_or(Error::Unavailable)?;
+                    if data.is_empty() || data.len() as u64 > end - offset {
+                        return Err(Error::Unavailable);
+                    }
+                    if let Some(c) = &mut sparse {
+                        c.write(offset, &data);
+                    }
+                    offset += data.len() as u64;
                 }
                 n
             }

@@ -1002,7 +1002,7 @@
       if (!response.ok) throw new ParkError(ErrorCode.HTTP, 'HTTP {status}', {status: response.status, params: {status: response.status}});
       if (response.body.length > 4 * 1024 * 1024) throw new ParkError(ErrorCode.PARSE, '媒体数据无效');
       const result = response.json();
-      if (result.code === 401 || result.code === 403) throw new ParkError(ErrorCode.LOGIN_REQUIRED, '目录需要登录或密码');
+      if (result.code === 401 || result.code === 403) throw new ParkError(ErrorCode.LOGIN_REQUIRED, '目录需要登录或密码', {access: 'DIRECTORY'});
       if (result.code !== 200 || !result.data || typeof result.data !== 'object') throw new ParkError(ErrorCode.PARSE, '媒体数据无效');
       return result.data;
     }
@@ -1435,7 +1435,15 @@
         const params = err && err.params && typeof err.params === 'object'
           ? Object.fromEntries(Object.entries(err.params).map(([k, v]) => [k, v == null ? '' : String(v)]))
           : undefined;
-        return { ok: false, error: { code, message, params, status: err && err.status, url: err && err.url, diagnostics } };
+        const error = { code, message, params, status: err && err.status, url: err && err.url, diagnostics };
+        // Keep plugin-specific text out of the access hint and preserve the original failure code.
+        const access = code === ErrorCode.LOGIN_REQUIRED ? err.access : undefined;
+        if (['SUBSCRIPTION', 'UNLOCK', 'DIRECTORY'].includes(access)) {
+          error.access = access;
+        } else if (!entry.def.account && (code === ErrorCode.LOGIN_REQUIRED || (code === ErrorCode.HTTP && error.status === 401))) {
+          error.access = 'NO_ACCOUNT';
+        }
+        return { ok: false, error };
       }
     },
 

@@ -1,5 +1,5 @@
 Park.register({
-  key: 'metadata-javdb', name: 'JavDB', version: '0.0.6', minAppVersion: '0.11.0',
+  key: 'metadata-javdb', name: 'JavDB', version: '0.0.7', minAppVersion: '0.11.0',
   type: 'video', category: 'jav', metadataOnly: true,
   description: '作品资料与磁链', homepage: 'https://javdb.com/',
   domains: ['javdb.com'],
@@ -7,13 +7,44 @@ Park.register({
     mode: 'browser', origin: 'https://javdb.com', vpnHint: true,
     confirmation: {
       selector: '.over18-modal.is-active',
-      readySelector: 'html:not(:has(.over18-modal.is-active)) :is(.movie-list, .movie-panel-info, .empty-message, form[action="/user_sessions"])',
+      readySelector: 'html:not(:has(.over18-modal.is-active)) :is(.movie-list, .movie-panel-info, .empty-message, form[action="/user_sessions"], .auth-panel.is-page form[action="/auth/signin"])',
       requiredCookies: ['over18'],
       auto: { clickSelector: '.over18-modal.is-active a[href^="/over18?respond=1"]' },
       message: '站点年龄确认未自动完成，请重试',
     },
   },
   imageHeaders: { Referer: 'https://javdb.com/' },
+  account: {
+    type: 'cookies', title: '登录', hint: '在打开的页面中正常登录', fields: [],
+    loginUrl: 'https://javdb.com/login', cookieUrl: 'https://javdb.com/',
+    async login() {
+      const state = await this.account.status.call(this);
+      if (!state.loggedIn) throw Park.error('LOGIN_REQUIRED', '需要登录');
+      return {name: state.name};
+    },
+    async logout() { await this.cookies.clear(this.account.cookieUrl); },
+    async status() {
+      const guest = {loggedIn: false, name: ''};
+      const cookies = await this.cookies.get(this.account.cookieUrl);
+      if (!Object.keys(cookies).some(key => key !== 'over18')) return guest;
+      let doc;
+      try { doc = await this.page(this.homepage, {accountProbe: true}); }
+      catch (error) {
+        if (error.code === 'LOGIN_REQUIRED') return guest;
+        throw error;
+      }
+      // 游客首页也有隐藏的登录表单。只认原站主导航的明确退出操作，不执行该操作。
+      let signedIn = false;
+      for (const entry of doc.querySelectorAll('nav.main-nav a[href], nav.main-nav form[action]')) {
+        const target = Park.url.site(this, entry.getAttribute('href') || entry.getAttribute('action'));
+        if (target?.origin !== this.network.origin) continue;
+        if (/^\/login\/?$/i.test(target.pathname)) return guest;
+        if (/\/(?:logout|sign[_-]?out)\/?$/i.test(target.pathname)) signedIn = true;
+      }
+      if (!signedIn) throw Park.error('PARSE', '账号状态无效');
+      return {loggedIn: true, name: ''};
+    },
+  },
   i18n: {
     'zh-Hant': { '欧美': '歐美', '作品资料与磁链': '作品資料與磁鏈' },
     ja: { '作品资料与磁链': '作品情報とマグネットリンク' },
@@ -104,10 +135,12 @@ Park.register({
     if (!/^[a-z0-9]{2,32}$/i.test(id)) throw Park.error('NOT_FOUND', '作品编号无效');
     return id;
   },
-  async page(url, { empty404 = false } = {}) {
+  async page(url, { empty404 = false, accountProbe = false } = {}) {
     const response = await this.http.get(url);
     if (empty404 && response.status === 404) return null;
     this.http.ensureOk(response);
+    const final = Park.url.response(this, response, url);
+    if (accountProbe && final.origin !== this.network.origin) throw Park.error('BLOCKED', '访问受限');
     const doc = Park.html.parse(response.body);
     if (doc.querySelector('.over18-modal.is-active')) {
       throw Park.error('CONFIRM_REQUIRED', '站点年龄确认未自动完成，请重试', { url: response.url || url });
@@ -116,7 +149,8 @@ Park.register({
     if (/^\s*(?:window\.openAuthModal\s*\?\s*window\.openAuthModal\(\s*['"]signin['"]\s*\)\s*:\s*)?window\.location\.href\s*=\s*['"]\/login['"];?\s*$/.test(response.body)) {
       throw Park.error('LOGIN_REQUIRED', '需要登录', {url: new URL('/login', this.homepage).href});
     }
-    if (doc.querySelector('form[action="/user_sessions"] input[type="password"]') && !doc.querySelector('.movie-list, .movie-panel-info')) {
+    if (/^\/login\/?$/.test(final.pathname) || doc.querySelector('.auth-panel.is-page form[action="/auth/signin"]') ||
+        (doc.querySelector('form[action="/user_sessions"] input[type="password"]') && !doc.querySelector('.movie-list, .movie-panel-info'))) {
       throw Park.error('LOGIN_REQUIRED', '需要登录', { url: response.url || url });
     }
     if (!doc.querySelector('.movie-panel-info, .movie-list, .empty-message')) {

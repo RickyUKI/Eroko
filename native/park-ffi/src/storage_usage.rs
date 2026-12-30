@@ -65,25 +65,11 @@ impl ProgressStore {
         for name in ["park.db", "park.db-wal", "park.db-shm"] {
             result.database += file_bytes(&self.root.join(name))?;
         }
-        let mut dirs = Vec::new();
-        {
+        let snapshot = {
             let db = self.lock()?;
-            let mut query = db.prepare("SELECT source,substr(uid,length(source)+2),dir FROM download_tasks WHERE substr(uid,1,length(source)+1)=source||':'")?;
-            let rows = query.query_map([], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, String>(2)?,
-                ))
-            })?;
-            for row in rows {
-                let (source, id, path) = row?;
-                let dir =
-                    park_storage::downloads::owned_directory(&db, &source, &id, Path::new(&path))
-                        .ok();
-                dirs.push((source, dir));
-            }
-        }
+            park_storage::downloads::DirectorySnapshot::read(&db)?
+        };
+        let mut dirs = snapshot.for_usage();
         for row in records(&self.root.join("game_downloads.json"))? {
             dirs.push((
                 row["item"]["source"]

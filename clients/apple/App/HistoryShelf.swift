@@ -322,7 +322,7 @@ import SwiftUI
                     ProgressView()
                 } else if let error {
                     Text(tr(error))
-                    if error == "登录后可使用原站收藏" {
+                    if site.canSignIn && error == "登录后可使用原站收藏" {
                         Button(tr("去登录")) { login = true }
                     }
                     Button(tr("重试")) { request(append: append) }

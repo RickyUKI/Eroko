@@ -9,13 +9,96 @@ use http_body_util::{BodyExt, Full, Limited};
 use hyper_util::rt::TokioIo;
 use simple_dns::{rdata::RData, Name, Packet, PacketFlag, Question, CLASS, RCODE, TYPE};
 use std::{
+    collections::HashMap,
     net::{IpAddr, SocketAddr},
-    sync::RwLock,
-    time::Duration,
+    sync::{Mutex, RwLock},
+    time::{Duration, SystemTime},
 };
 use url::Url;
 
 static ENDPOINT: RwLock<Option<Url>> = RwLock::new(None);
+
+// Transport-local, so changing proxy or trust roots never reuses answers.
+// Store only validated, positive responses. Account cookies do not enter DNS.
+const MAX_ANSWERS: usize = 128;
+type Key = (Url, String, TYPE);
+struct Answer {
+    received: SystemTime,
+    ttl: Duration,
+    addresses: Vec<SocketAddr>,
+}
+impl Answer {
+    fn fresh(&self) -> bool {
+        self.received.elapsed().is_ok_and(|age| age < self.ttl)
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct AnswerCache(Mutex<HashMap<Key, Answer>>);
+
+impl AnswerCache {
+    fn get(&self, key: &Key) -> Option<Vec<SocketAddr>> {
+        let mut cache = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let answer = cache.get(key)?;
+        if answer.fresh() {
+            return Some(answer.addresses.clone());
+        }
+        cache.remove(key);
+        None
+    }
+
+    fn put(&self, key: Key, received: SystemTime, ttl: Duration, addresses: &[SocketAddr]) {
+        if addresses.is_empty() || ttl.is_zero() {
+            return;
+        }
+        let mut cache = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if cache.len() >= MAX_ANSWERS {
+            cache.retain(|_, value| value.fresh());
+        }
+        if cache.len() >= MAX_ANSWERS && !cache.contains_key(&key) {
+            if let Some((oldest, _)) = cache.iter().min_by_key(|(_, v)| v.received) {
+                let oldest = oldest.clone();
+                cache.remove(&oldest);
+            }
+        }
+        cache.insert(
+            key,
+            Answer {
+                received,
+                ttl,
+                addresses: addresses.to_vec(),
+            },
+        );
+    }
+}
+
+// The DNS TTL can only be shortened by the HTTP response or our local cap.
+fn cache_ttl(headers: &http::HeaderMap, mut ttl: u32) -> Duration {
+    use http::header::{AGE, CACHE_CONTROL};
+    let mut age = 0;
+    for raw in headers.get_all(AGE) {
+        age = age.max(
+            raw.to_str()
+                .ok()
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(u32::MAX),
+        );
+    }
+    for raw in headers.get_all(CACHE_CONTROL) {
+        let Ok(value) = raw.to_str() else {
+            return Duration::ZERO;
+        };
+        for item in value.split(',') {
+            let (name, value) = item.split_once('=').unwrap_or((item, ""));
+            match name.trim().to_ascii_lowercase().as_str() {
+                "no-store" | "no-cache" => return Duration::ZERO,
+                "max-age" => ttl = ttl.min(value.trim().trim_matches('"').parse().unwrap_or(0)),
+                _ => {}
+            }
+        }
+    }
+    Duration::from_secs(ttl.saturating_sub(age).min(60).into())
+}
 
 pub fn current() -> Option<Url> {
     ENDPOINT.read().unwrap_or_else(|e| e.into_inner()).clone()
@@ -97,7 +180,7 @@ fn packet(host: &str, kind: TYPE) -> Result<Packet<'_>, Error> {
     Ok(query)
 }
 
-fn parse(query: &Packet<'_>, kind: TYPE, data: &[u8]) -> Result<Vec<SocketAddr>, Error> {
+fn parse(query: &Packet<'_>, kind: TYPE, data: &[u8]) -> Result<(Vec<SocketAddr>, u32), Error> {
     let reply = Packet::parse(data).map_err(|_| Error::Dns)?;
     if reply.id() != query.id()
         || !reply.has_flags(PacketFlag::RESPONSE)
@@ -112,13 +195,21 @@ fn parse(query: &Packet<'_>, kind: TYPE, data: &[u8]) -> Result<Vec<SocketAddr>,
         return Err(Error::Dns);
     }
     let mut owner = &query.questions[0].qname;
+    // A TTL with its high bit set is not cacheable (RFC 2181, section 8).
+    let lifetime = |ttl: u32| if ttl > i32::MAX as u32 { 0 } else { ttl };
+    let mut ttl = u32::MAX;
     for _ in 0..8 {
         let next = reply.answers.iter().find_map(|rr| match &rr.rdata {
-            RData::CNAME(alias) if rr.class == CLASS::IN && rr.name == *owner => Some(&alias.0),
+            RData::CNAME(alias) if rr.class == CLASS::IN && rr.name == *owner => {
+                Some((&alias.0, lifetime(rr.ttl)))
+            }
             _ => None,
         });
         match next {
-            Some(name) => owner = name,
+            Some((name, lifetime)) => {
+                ttl = ttl.min(lifetime);
+                owner = name;
+            }
             None => break,
         }
     }
@@ -134,21 +225,19 @@ fn parse(query: &Packet<'_>, kind: TYPE, data: &[u8]) -> Result<Vec<SocketAddr>,
             _ => continue,
         };
         let addr = SocketAddr::new(ip, 443);
+        ttl = ttl.min(lifetime(rr.ttl));
         if !public_dns_address(ip) {
             rejected = true;
             continue;
         }
-        if !addresses.contains(&addr) {
+        if addresses.len() < 8 && !addresses.contains(&addr) {
             addresses.push(addr)
-        }
-        if addresses.len() == 8 {
-            break;
         }
     }
     if addresses.is_empty() && rejected {
         return Err(Error::AddressRejected);
     }
-    Ok(addresses)
+    Ok((addresses, ttl))
 }
 
 impl Transport {
@@ -184,6 +273,10 @@ impl Transport {
     async fn doh_query(&self, url: &Url, host: &str, kind: TYPE) -> Result<Vec<SocketAddr>, Error> {
         tokio::time::timeout(Duration::from_secs(5), async {
             let query = packet(host, kind)?;
+            let key = (url.clone(), host.to_ascii_lowercase(), kind);
+            if let Some(addresses) = self.dns_cache.get(&key) {
+                return Ok(addresses);
+            }
             let bytes = query.build_bytes_vec().map_err(|_| Error::Dns)?;
             let server = url.host_str().ok_or(Error::Dns)?.trim_matches(['[', ']']);
             let port = url.port_or_known_default().ok_or(Error::Dns)?;
@@ -248,12 +341,17 @@ impl Transport {
                 {
                     return Err(Error::Dns);
                 }
-                let body = Limited::new(reply.into_body(), 16384)
+                let received = SystemTime::now();
+                let (parts, body) = reply.into_parts();
+                let body = Limited::new(body, 16384)
                     .collect()
                     .await
                     .map_err(|_| Error::Dns)?
                     .to_bytes();
-                parse(&query, kind, &body)
+                let (addresses, ttl) = parse(&query, kind, &body)?;
+                self.dns_cache
+                    .put(key, received, cache_ttl(&parts.headers, ttl), &addresses);
+                Ok(addresses)
             };
             tokio::pin!(receive);
             tokio::select! { result=&mut receive=>result, _=connection=>receive.await }
@@ -267,6 +365,75 @@ impl Transport {
 mod tests {
     use super::*;
     use simple_dns::{rdata::A, ResourceRecord};
+
+    #[test]
+    fn cname_and_http_freshness_bound_positive_cache() {
+        use http::header::{AGE, CACHE_CONTROL};
+        let query = packet("demo.example", TYPE::A).unwrap();
+        let mut reply = packet("demo.example", TYPE::A).unwrap().into_reply();
+        reply.answers.push(ResourceRecord::new(
+            Name::new("demo.example").unwrap(),
+            CLASS::IN,
+            20,
+            RData::CNAME(Name::new("cdn.example").unwrap().into()),
+        ));
+        reply.answers.push(ResourceRecord::new(
+            Name::new("cdn.example").unwrap(),
+            CLASS::IN,
+            180,
+            RData::A(A {
+                address: 0x08080808,
+            }),
+        ));
+        let (_, ttl) = parse(&query, TYPE::A, &reply.build_bytes_vec().unwrap()).unwrap();
+        assert_eq!(ttl, 20);
+        reply.answers[1].ttl = u32::MAX;
+        let (_, invalid_ttl) = parse(&query, TYPE::A, &reply.build_bytes_vec().unwrap()).unwrap();
+        assert_eq!(invalid_ttl, 0);
+        let mut headers = http::HeaderMap::new();
+        assert_eq!(cache_ttl(&headers, 120), Duration::from_secs(60));
+        headers.insert(AGE, "9".parse().unwrap());
+        assert_eq!(cache_ttl(&headers, ttl), Duration::from_secs(11));
+        headers.insert(CACHE_CONTROL, "public, max-age=12".parse().unwrap());
+        assert_eq!(cache_ttl(&headers, ttl), Duration::from_secs(3));
+        assert_eq!(cache_ttl(&headers, 8), Duration::ZERO);
+        headers.append(CACHE_CONTROL, "No-Store".parse().unwrap());
+        assert_eq!(cache_ttl(&headers, ttl), Duration::ZERO);
+    }
+
+    #[test]
+    fn dns_cache_is_bounded_and_scoped_to_resolver_family_and_transport() {
+        let endpoint = Url::parse("https://dns.example/dns-query").unwrap();
+        let key = (endpoint.clone(), "demo.example".to_string(), TYPE::A);
+        let addresses = [SocketAddr::from(([8, 8, 8, 8], 443))];
+        let cache = AnswerCache::default();
+        let now = SystemTime::now();
+        let ttl = Duration::from_secs(30);
+        cache.put(key.clone(), now - ttl, ttl, &addresses);
+        assert!(cache.get(&key).is_none());
+        cache.put(key.clone(), now, Duration::ZERO, &addresses);
+        cache.put(key.clone(), now, ttl, &[]);
+        assert!(cache.get(&key).is_none());
+        cache.put(key.clone(), now, ttl, &addresses);
+        assert_eq!(cache.get(&key).unwrap(), addresses);
+        assert!(AnswerCache::default().get(&key).is_none());
+        assert!(cache
+            .get(&(endpoint.clone(), key.1.clone(), TYPE::AAAA))
+            .is_none());
+        assert!(cache
+            .get(&(endpoint.join("/other").unwrap(), key.1.clone(), TYPE::A))
+            .is_none());
+        for i in 0..MAX_ANSWERS {
+            cache.put(
+                (endpoint.clone(), format!("{i}.example"), TYPE::A),
+                now,
+                ttl,
+                &addresses,
+            );
+        }
+        assert_eq!(cache.0.lock().unwrap().len(), MAX_ANSWERS);
+    }
+
     #[test]
     fn only_public_https_resolvers() {
         for url in [
@@ -299,6 +466,7 @@ mod tests {
         let mut response = packet("test.example", TYPE::A).unwrap().into_reply();
         assert!(parse(&query, TYPE::A, &response.build_bytes_vec().unwrap())
             .unwrap()
+            .0
             .is_empty());
         for address in [0x7f000001, 0xc6120001] {
             response.answers.push(ResourceRecord::new(
@@ -335,7 +503,7 @@ mod tests {
         }
         let data = reply.build_bytes_vec_compressed().unwrap();
         assert_eq!(
-            parse(&query, TYPE::AAAA, &data).unwrap(),
+            parse(&query, TYPE::AAAA, &data).unwrap().0,
             vec!["[2606:4700:4700::1111]:443".parse().unwrap()]
         );
         assert!(parse(&packet("demo.example", TYPE::A).unwrap(), TYPE::A, &data).is_err());
@@ -360,7 +528,7 @@ mod tests {
         }
         let data = reply.build_bytes_vec_compressed().unwrap();
         assert_eq!(
-            parse(&query, TYPE::A, &data).unwrap(),
+            parse(&query, TYPE::A, &data).unwrap().0,
             vec![SocketAddr::from(([8, 8, 8, 8], 443))]
         );
         assert!(parse(&packet("other.example", TYPE::A).unwrap(), TYPE::A, &data).is_err());

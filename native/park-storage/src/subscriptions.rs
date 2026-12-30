@@ -11,6 +11,8 @@ use std::{
 };
 
 mod targets;
+#[cfg(test)]
+mod tests;
 pub(crate) use targets::target_identity;
 pub use targets::{save_target, set_target_option};
 
@@ -154,10 +156,14 @@ pub fn commit(
             if fresh == 0 || !check.baseline {
                 continue;
             }
-            let key = format!(
-                "{:x}",
-                Sha256::digest(serde_json::to_vec(&[&t.source, &item.kind, &item.id])?)
-            );
+            // Telegram message numbers belong to a channel. Keep the original
+            // message number for navigation and the per-target seen history.
+            let identity = if t.source == "telegram" && item.kind == "post" {
+                serde_json::to_vec(&[&t.source, &item.kind, &t.target, &item.id])?
+            } else {
+                serde_json::to_vec(&[&t.source, &item.kind, &item.id])?
+            };
+            let key = format!("{:x}", Sha256::digest(identity));
             let nid = u32::from_str_radix(&key[..7], 16).map_err(|_| Error::Invalid)? + 20000;
             tx.execute("INSERT INTO subscription_events(event_key,source,content_id,identity,title,route,created_at,notification_id,notify) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(event_key) DO UPDATE SET notify=max(notify,excluded.notify)",
                 params![key,t.source,item.id,t.id,item.title,serde_json::to_string(&item)?,now,nid,notify])?;

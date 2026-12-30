@@ -310,6 +310,7 @@ extension ProgressSession {
   public func processDownloads(
     _ library: SourceLibrary, wifi: Bool, gameGrant: @escaping @Sendable ([String]) async -> GameLinks? = { _ in nil },
     observeQueue: (@Sendable () async -> AsyncStream<Void>)? = nil,
+    activity: @escaping @Sendable (LibraryWorkID, Bool) async -> Void = { _, _ in },
     changed: @escaping @Sendable () async -> Void
   ) async throws {
     typealias Limits = (sites: UInt32, works: UInt32, pages: UInt32)
@@ -365,11 +366,16 @@ extension ProgressSession {
         func submit(_ id: LibraryWorkID, limits: Limits) {
           running += 1
           group.addTask {
+            try Task.checkCancellation()
+            await activity(id, true)
+            let done: Bool?
             do {
-              let done = try await self.download(library, id: id, sites: limits.sites, works: limits.works, pages: limits.pages)
-              return .finished(id, done)
-            } catch where Task.isCancelled { throw CancellationError() }
-            catch { return .finished(id, nil) }
+              try Task.checkCancellation()
+              done = try await self.download(library, id: id, sites: limits.sites, works: limits.works, pages: limits.pages)
+            } catch { done = nil }
+            await activity(id, false)
+            try Task.checkCancellation()
+            return .finished(id, done)
           }
         }
         func listen() {

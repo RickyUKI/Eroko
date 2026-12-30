@@ -12,6 +12,10 @@ pub mod recovery;
 pub mod subscriptions;
 pub mod tavern;
 pub mod web;
-pub const SCHEMA: &str = include_str!("schema.sql");
+pub const SCHEMA: &str = concat!(
+    include_str!("schema.sql"),
+    "\n",
+    include_str!("indexes.sql")
+);
 // 站点状态及恢复日志在进入文件系统前统一认证加密。
 pub mod privacy;

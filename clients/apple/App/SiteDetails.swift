@@ -158,6 +158,7 @@ private enum DetailDestination: Hashable, Identifiable {
   @State private var detail: SiteWork?
   @State private var work: LibraryWork?
   @State private var chapter: ChapterKey?
+  @State private var detail91: Detail91Player?
   @State private var novelAnchor: NovelReaderAnchor?
   @State private var previewPage: Int?
   @State private var previewsExpanded = false
@@ -206,9 +207,8 @@ private enum DetailDestination: Hashable, Identifiable {
   @State private var imageSheet: ImageSheet?
   @State private var imageIssue: String?
   @State private var imageFailed = false
-  @State private var showLogin = false
-  @State private var reloadAfterLogin = false
   @State private var problem: String?
+  @State private var inspectOriginal = false
   @State private var attempt = 0
   @State private var imageAttempt = 0
   @State private var prompt = SitePrompt()
@@ -224,6 +224,10 @@ private enum DetailDestination: Hashable, Identifiable {
     else if browsingGameResources { browsingGameResources = false }
     else if playingGame { playingGame = false }
     else if chapter != nil {
+      if detail91?.started == true {
+        detail91?.close()
+        detail91 = nil
+      }
       chapter = nil
       previewPage = nil
       progressAttempt += 1
@@ -267,7 +271,9 @@ private enum DetailDestination: Hashable, Identifiable {
           key: chapter,
           title: work.chapters.first { $0.id == chapter.chapterId }?.title ?? work.title,
           incognito: incognito,
-          showBack: true, tr: tr, back: closeContent, library: library, liveStream: liveKey != nil
+          showBack: true, tr: tr, back: closeContent, library: library, liveStream: liveKey != nil,
+          launched91: detail91?.started == true ? detail91 : nil,
+          playbackStore91: site.key == "porn91" ? session : nil
         ).id(chapter)
       } else {
         PageReader(
@@ -544,7 +550,7 @@ private enum DetailDestination: Hashable, Identifiable {
         Label(tr("下载"), systemImage: "arrow.down.circle").frame(maxWidth: .infinity)
       }.parkSecondary().controlSize(.large).accessibilityIdentifier("detail-download")
     }
-    if site.interaction {
+    if site.interaction, detail?.interactionAvailable != false {
       Button { showInteractions = true } label: {
         Label(tr("原站互动"), systemImage: "bubble.left.and.bubble.right").frame(maxWidth: .infinity)
       }.parkSecondary().controlSize(.large)
@@ -643,12 +649,33 @@ private enum DetailDestination: Hashable, Identifiable {
       let resume = work.chapters.first { $0.id == resumedChapter }
       let video = work.media == "video"
       let label = video ? (resume == nil ? "播放" : "继续播放") : (resume == nil ? "开始阅读" : "继续阅读")
-      Button {
+      let open = {
         chapter = ChapterKey(source: site.key, workId: work.workId, chapterId: (resume ?? first).id)
-      } label: {
-        Label(tr(label), systemImage: video ? "play.fill" : "book.fill")
-          .frame(maxWidth: .infinity)
-      }.parkPrimary().disabled(!progressReady).accessibilityIdentifier("detail-open")
+      }
+      let regular = Button(action: open) {
+        Label(tr(label), systemImage: video ? "play.fill" : "book.fill").frame(maxWidth: .infinity)
+      }.parkPrimary()
+      Group {
+        #if os(iOS)
+        if let ticket = detail91, ticket.valid {
+          Detail91Button(ticket: ticket, onPlay: {
+            guard detail91 === ticket, !showingContent, progressReady, !translationObscured else {
+              ticket.close()
+              detail91 = nil
+              return
+            }
+            open()
+          }, onFailure: {
+            ticket.close()
+            detail91 = nil
+          })
+          .frame(maxWidth: .infinity).frame(height: 50).clipShape(Capsule())
+          .disabled(translationObscured || showingContent)
+        } else { regular }
+        #else
+        regular
+        #endif
+      }.disabled(!progressReady).accessibilityIdentifier("detail-open")
         .task(id: showingContent ? nil : progressAttempt) {
           guard !showingContent else { return }
           progressReady = false
@@ -788,7 +815,7 @@ private enum DetailDestination: Hashable, Identifiable {
               DetailEntriesPanel(session: session, library: library, site: site, work: detail, kind: .comments,
                 locale: locale, incognito: incognito, tr: tr, prompt: prompt, select: { relatedWork = $0 })
             }
-            if site.related || !detail.recommendations.isEmpty {
+            if (site.related && detail.relatedAvailable != false) || !detail.recommendations.isEmpty {
               DetailEntriesPanel(session: session, library: library, site: site, work: detail, kind: .related,
                 locale: locale, incognito: incognito, tr: tr, prompt: prompt, select: { relatedWork = $0 })
             }
@@ -802,11 +829,20 @@ private enum DetailDestination: Hashable, Identifiable {
           if notification.object as? TagPackKey == TagPackKey(source: site.key, locale: locale) { dictionaryRevision += 1 }
         }
         .task(id: coverRequest) { [coverRequest] in await loadCover(coverRequest) }
+      } else if let problem, site.key == "porn91", problem == siteMessage(SourceFailure.Parse),
+                workId.wholeMatch(of: /[a-zA-Z0-9]{5,64}/) != nil {
+        VStack(spacing: 12) {
+          ParkEmptyState(icon: "exclamationmark.triangle", title: tr("没有读到这条视频的详情，请在站点网页中检查。"),
+                         actionTitle: tr("重试"), action: { attempt += 1 })
+          Button { inspectOriginal = true } label: {
+            Label(tr("在应用内查看原页"), systemImage: "safari")
+          }.parkSecondary().sheet(isPresented: $inspectOriginal) {
+            Original91Page(session: session, library: library, work: workId, tr: tr)
+          }
+        }.padding(.horizontal, ParkGap.page)
       } else if let problem {
-        VStack(spacing: 10) {
-          ParkEmptyState(icon: "arrow.clockwise", title: tr(problem), actionTitle: tr("重试"), action: { attempt += 1 })
-          if problem == "这个站点需要登录后才能浏览" { Button(tr("去登录")) { showLogin = true }.parkSecondary() }
-        }
+        SiteAccessIssue(session: session, library: library, site: site, locale: locale, tr: tr,
+                        message: problem, retry: { attempt += 1 }).padding(.horizontal, ParkGap.page)
       } else {
         ProgressView(tr("加载中…")).frame(maxWidth: .infinity, maxHeight: .infinity)
       }
@@ -859,6 +895,15 @@ private enum DetailDestination: Hashable, Identifiable {
       guard detail == nil else { return }
       problem = nil
       do {
+        var ticket: Detail91Player?
+        #if os(iOS)
+        if site.key == "porn91", site.detail, site.nativeVideo, openedDetail == nil, startChapter == nil,
+           let document = try? await session.original91Page(library, work: workId) {
+          ticket = try? await Detail91Player.reserve(document, work: workId)
+        }
+        #endif
+        defer { ticket?.stopWaiting() }
+        try Task.checkCancellation()
         let found: SiteWork
         if let openedDetail { found = openedDetail }
         else {
@@ -868,6 +913,10 @@ private enum DetailDestination: Hashable, Identifiable {
         }
         let opened = try await session.openSiteWork(
           library, site: site, item: found, incognito: incognito)
+        if let ticket, opened.media == "video", opened.workId == ticket.work, opened.chapters.count == 1,
+           await ticket.prepareButton(label: tr("播放")) {
+          detail91 = ticket
+        }
         if opened.media == "article" { article = try found.articleBlocks() }
         try Task.checkCancellation()
         if let openedEvent, startChapter == nil || opened.chapters.contains(where: { $0.id == startChapter }) {
@@ -882,16 +931,6 @@ private enum DetailDestination: Hashable, Identifiable {
         }
       } catch { if !Task.isCancelled { problem = siteMessage(error) } }
     }.siteConfirmation(prompt, tr: tr)
-    .sheet(isPresented: $showLogin, onDismiss: {
-      guard reloadAfterLogin else { return }
-      reloadAfterLogin = false
-      attempt += 1
-    }) {
-      SiteSettingsPage(session: session, library: library, site: site, locale: locale, tr: tr, openLogin: true, signedIn: {
-        reloadAfterLogin = true
-        showLogin = false
-      })
-    }
   }
 
   private func remote(_ text: String) -> some View {
@@ -1065,35 +1104,41 @@ private enum DetailDestination: Hashable, Identifiable {
   let source: String
   let item: SiteThumbnail
   @State private var image: CGImage?
+  private struct Request: Equatable {
+    let key: ParkImageKey
+    let item: SiteThumbnail
+    let verification: Int
+  }
 
   var body: some View {
+    let artwork = ParkArtwork.shared
+    let key = ParkImageKey(session: session.artworkID, source: source, address: item.url,
+                           size: 320, revision: artwork.revision)
     Group {
       if let image { Image(decorative: image, scale: 1).resizable().scaledToFit() }
       else { Image(systemName: "photo").foregroundStyle(.secondary) }
     }.frame(height: 90).accessibilityHidden(true)
     .id(item)
-    .task(id: ParkArtwork.shared.verificationID(source)) {
-      guard image == nil else { return }
+    .task(id: Request(key: key, item: item, verification: artwork.verificationID(source))) {
+      image = nil
       do {
-        let asset = try await session.siteImage(library, site: source, address: item.url)
         let result: CGImage
         if let width = item.width, let height = item.height, width > 0, height > 0,
           item.offsetX != nil || item.offsetY != nil {
-          result = try await Task.detached {
-            try withExtendedLifetime(asset) {
-              let url = URL(fileURLWithPath: try asset.path())
-              let box = CGRect(x: item.offsetX ?? 0, y: item.offsetY ?? 0, width: width, height: height)
-              guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
-                    let sprite = CGImageSourceCreateImageAtIndex(source, 0, nil),
-                    let tile = sprite.cropping(to: box) else { throw CocoaError(.fileReadCorruptFile) }
-              return tile
-            }
-          }.value
-        } else { result = try await decodedPage(asset, maxSize: 320) }
+          let box = CGRect(x: item.offsetX ?? 0, y: item.offsetY ?? 0, width: width, height: height)
+          result = try await artwork.tile(for: key, box: box) {
+            try await session.siteImage(library, site: source, address: item.url)
+          }
+        } else {
+          result = try await artwork.image(for: key) {
+            try await remoteImage(session, library: library, source: source, address: item.url, size: key.size)
+          }
+        }
         try Task.checkCancellation()
         image = result
       } catch { }
     }
+    .onDisappear { image = nil }
   }
 }
 
@@ -1593,7 +1638,7 @@ private struct AuthorPlayRequest: Identifiable {
     if kind == .related && delivered == nil {
       var seen = Set<String>()
       entries = work.recommendations.filter { seen.insert($0.id).inserted }.map(DetailEntry.work)
-      if !site.related { nextPage = nil; delivered = attempt; return }
+      if !site.related || work.relatedAvailable == false { nextPage = nil; delivered = attempt; return }
     }
     loading = true
     problem = nil

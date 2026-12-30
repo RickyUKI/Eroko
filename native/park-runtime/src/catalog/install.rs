@@ -84,6 +84,11 @@ impl SourceCatalog {
         if !window.allowed(address) {
             return Err(Error::Config);
         }
+        let window = if key == "porn91" && !login {
+            window.with_original_91_partition(address, &entry.sha256)
+        } else {
+            window
+        };
         Ok(window.with_transport(&self.transport))
     }
 
