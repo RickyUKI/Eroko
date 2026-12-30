@@ -9,7 +9,7 @@ Park.register({
     "ru": {"已编辑": "Изменено", "已删除": "Удалено", "影片列表解析失败":"Не удалось разобрать список видео","里番目录、排行与搜索；支持应用内多清晰度播放":"Каталог аниме, рейтинг и поиск; воспроизведение в приложении с выбором качества","视频解析失败":"Не удалось получить видео"},
     "ar": {"已编辑": "معدّل", "已删除": "محذوف", "影片列表解析失败":"تعذر تحليل قائمة الفيديو","里番目录、排行与搜索；支持应用内多清晰度播放":"دليل الأنمي والترتيب والبحث؛ تشغيل داخل التطبيق بجودات متعددة","视频解析失败":"تعذر تحليل الفيديو"},
   },
-  key: 'hanime', name: 'Hanime.tv', version: '0.0.12', minAppVersion: '0.13.6', type: 'video', category: 'anime',
+  key: 'hanime', name: 'Hanime.tv', version: '0.0.13', minAppVersion: '0.13.6', type: 'video', category: 'anime',
   language: 'en', color: '#EC407A', homepage: 'https://hanime.tv',
   description: '里番目录、排行与搜索；支持应用内多清晰度播放',
   domains: ['hanime.tv', 'hanime-cdn.com', 'guest.freeanimehentai.net'],
@@ -45,8 +45,8 @@ Park.register({
       return {id, title: row.name, cover, url: this.BASE + '/videos/hentai/' + id, uploader: row.brand || ''};
     } catch (_) { return null; }
   },
-  async records() {
-    if (this.database && Date.now() - this.databaseAt < 15 * 60 * 1000) return this.database;
+  async records({page = 1, refresh} = {}) {
+    if (!(page === 1 && refresh === true) && this.database && Date.now() - this.databaseAt < 15 * 60 * 1000) return this.database;
     if (!this.pendingDatabase) this.pendingDatabase = (async () => {
       const r = this.http.ensureOk(await this.http.get('https://guest.freeanimehentai.net/api/v11/search_hvs'));
       if (r.body.length > 12 * 1024 * 1024) throw Park.error('PARSE', '影片列表解析失败');
@@ -91,7 +91,7 @@ Park.register({
   },
   async feed(key, req = {}) {
     if (key === 'rank' || key === 'latest') {
-      return this.searchData(await this.records(), {page: req.page, filters: req.options}, key === 'rank');
+      return this.searchData(await this.records(req), {page: req.page, filters: req.options}, key === 'rank');
     }
     if (key !== 'trending') throw Park.error('CONFIG', '未知列表');
     if (Number(req.page) > 1) return {items: [], page: Number(req.page), hasNext: false};
@@ -99,7 +99,7 @@ Park.register({
   },
   async search(req) {
     if (!String(req.keyword || '').trim() && !req.filters?.tag && !req.filters?.brand) return {items: [], page: 1, hasNext: false};
-    return this.searchData(await this.records(), req);
+    return this.searchData(await this.records(req), req);
   },
   async detail(value) {
     const id = this.idValue(value), url = this.BASE + '/videos/hentai/' + id, doc = await this.page('/videos/hentai/' + id);

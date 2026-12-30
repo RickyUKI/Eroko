@@ -158,10 +158,10 @@
     if (new Set(rows.map(row => row.id)).size !== rows.length) throw fail();
     return rows;
   }
-  async function filteredCatalog(source, params, platform, rating) {
+  async function filteredCatalog(source, params, platform, rating, refresh) {
     const key = JSON.stringify([params, platform, rating]);
     const cached = source.filteredPage;
-    if (cached?.key === key && Date.now() - cached.time < 60000) return cached.rows;
+    if (refresh !== true && cached?.key === key && Date.now() - cached.time < 60000) return cached.rows;
     let rows = await catalogRows(source, 'games', params);
     if (platform) {
       if (rows.length && !rows.some(row => Array.isArray(row.resourcePlatforms))) throw fail();
@@ -233,7 +233,7 @@
       "ru": {"GalgameX 账号": "Аккаунт GalgameX", "无法获取游戏资源，请在原站检查权限": "Недействительный ресурс или ответ загрузки. Проверьте доступ на сайте и повторите.", "游戏目录、版本资源与直链和网盘渠道": "Каталог игр, версии, прямые и облачные загрузки", "该游戏需要登录，请在应用内登录 GalgameX 后重试": "Для этой игры нужен вход. Войдите в GalgameX через приложение и повторите попытку", "部分游戏需要登录；打开网页后点击右上角账号按钮登录，完成后返回重试。Cookie 仅保存在本机。": "Некоторые игры требуют входа. Нажмите кнопку аккаунта справа вверху страницы, войдите и повторите попытку. Cookie хранятся только на устройстве."},
       "ar": {"GalgameX 账号": "حساب GalgameX", "无法获取游戏资源，请在原站检查权限": "مورد أو استجابة تنزيل غير صالحة. تحقق من صلاحيات الموقع وأعد المحاولة.", "游戏目录、版本资源与直链和网盘渠道": "دليل ألعاب وإصدارات وتنزيلات مباشرة وسحابية", "该游戏需要登录，请在应用内登录 GalgameX 后重试": "تتطلب هذه اللعبة تسجيل الدخول. سجّل الدخول إلى GalgameX داخل التطبيق ثم أعد المحاولة", "部分游戏需要登录；打开网页后点击右上角账号按钮登录，完成后返回重试。Cookie 仅保存在本机。": "تتطلب بعض الألعاب تسجيل الدخول. افتح الصفحة واستخدم زر الحساب أعلى اليمين ثم عد وأعد المحاولة. تُحفظ ملفات تعريف الارتباط على هذا الجهاز فقط."},
     },
-    key: 'galgamex', name: 'GalgameX', version: '0.0.19', minAppVersion: '0.13.6', type: 'game', category: 'game', color: '#E984AE',
+    key: 'galgamex', name: 'GalgameX', version: '0.0.20', minAppVersion: '0.13.6', type: 'game', category: 'game', color: '#E984AE',
     description: '游戏目录、版本资源与直链和网盘渠道', homepage: BASE, language: 'chinese',
     domains: ['galgamex.net'],
     imageHeaders: {Referer: BASE + '/'},
@@ -365,7 +365,7 @@
         return {value: t.slug, label: String(t.name)};
       })];
     },
-    async list(namespace, page, values = {}, keyword) {
+    async list(namespace, page, values = {}, keyword, refresh) {
       if (!Number.isInteger(page) || page < 1 || page > 1000000) throw Park.error('CONFIG', '分页参数无效');
       if ((!values.platform || platforms.includes(values.platform)) && (!values.language || languages.includes(values.language)) &&
           (!values.tag || /^[1-9][0-9]{0,15}$/.test(values.tag)) &&
@@ -381,7 +381,7 @@
         if (namespace === 'tr') params.category = 'doujin_game';
         let data;
         if (values.platform || rating) {
-          const rows = await filteredCatalog(this, params, values.platform, rating);
+          const rows = await filteredCatalog(this, params, values.platform, rating, page === 1 && refresh);
           data = {items: rows.slice(offset, offset + limit), total: rows.length};
         } else data = await catalogPage(this, 'games', {...params, limit, offset});
         const items = data.items.map(row => {
@@ -412,7 +412,7 @@
       if (!Number.isSafeInteger(value.total) || !Number.isSafeInteger(value.limit) || value.limit < 1 || value.page !== page) throw fail();
       return {items: value.games.map(item), page, total: value.total, hasNext: page * value.limit < value.total};
     },
-    async feed(key, { page = 1, options = {} } = {}) {
+    async feed(key, { page = 1, options = {}, refresh } = {}) {
       if (key === 'ranking') {
         if (!Number.isInteger(page) || page < 1 || page > 1000000) throw Park.error('CONFIG', '分页参数无效');
         if (this.config.nsfw) {
@@ -425,10 +425,10 @@
         return { items: games.map(item), page: 1, hasNext: false };
       }
       if (key !== 'latest' || !['gal', 'tr'].includes(options.section || 'gal')) throw Park.error('CONFIG', '未知列表');
-      return this.list(options.section || 'gal', page, options);
+      return this.list(options.section || 'gal', page, options, undefined, refresh);
     },
-    async search({ keyword, page = 1, filters = {} }) {
-      return this.list('game-list-search-default', page, filters, String(keyword || '').trim());
+    async search({ keyword, page = 1, filters = {}, refresh }) {
+      return this.list('game-list-search-default', page, filters, String(keyword || '').trim(), refresh);
     },
     async detail(id) {
       id = idOf(id);

@@ -1005,11 +1005,47 @@ private struct AppleSettingsForm<Content: View>: View {
 }
 #endif
 
+@MainActor struct ScreenPrivacyPicker: View {
+    @ObservedObject var access: LibraryAccess
+
+    var body: some View {
+        Picker(selection: Binding(
+            get: { access.privacy?.screenPrivacy ?? .off },
+            set: { value in Task { await access.updateScreenPrivacy(value) } }
+        )) {
+            Text(access.tr("关闭")).tag(ScreenPrivacyMode.off)
+            Text(access.tr("仅隐藏内容")).tag(ScreenPrivacyMode.hidden)
+            Text(access.tr("隐藏内容并锁定")).tag(ScreenPrivacyMode.locked)
+        } label: {
+            Text(access.tr("屏幕隐私保护")).fixedSize(horizontal: false, vertical: true)
+        }
+        .pickerStyle(.menu)
+        .accessibilityIdentifier("screen-privacy-mode")
+    }
+}
+
+@MainActor struct ScreenPrivacyHint: View {
+    @ObservedObject var access: LibraryAccess
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            #if os(iOS)
+            Text(access.tr("开启后，切换应用、录屏或镜像时会隐藏主界面。普通截图仍可用。"))
+            #else
+            Text(access.tr("失去焦点时隐藏内容"))
+            #endif
+            Text(access.tr("锁定后需验证身份才能继续使用。"))
+        }.font(.footnote).foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
 @MainActor private struct SubscriptionPreferences: View {
     @ObservedObject var access: LibraryAccess
     let session: ProgressSession?
     private var hours: Int { access.privacy?.subscriptionHours ?? 0 }
     private var enabled: Bool { access.privacy?.subscriptionNotifications == true }
+    private var hidesTitles: Bool { access.privacy?.screenPrivacy != .off }
     #if os(iOS)
     @ObservedObject private var scheduler = SubscriptionScheduler.shared
     @State private var requesting = false
@@ -1017,7 +1053,7 @@ private struct AppleSettingsForm<Content: View>: View {
     #endif
 
     var body: some View {
-        Section(access.tr("订阅与通知")) {
+        Section {
             Picker(access.tr("自动检查订阅"), selection: Binding(get: { hours }, set: { value in
                 Task {
                     await access.updatePreference("subscriptionUpdateHours", json: String(value))
@@ -1060,9 +1096,18 @@ private struct AppleSettingsForm<Content: View>: View {
             #endif
             if enabled {
                 Toggle(access.tr("通知中显示内容标题"), isOn: Binding(
-                    get: { access.privacy?.subscriptionNotificationPreview == true },
-                    set: { value in Task { await access.updatePrivacy("subscriptionNotificationPreview", enabled: value) } }
-                ))
+                    get: { access.privacy?.showsSubscriptionTitles == true },
+                    set: { value in
+                        guard !hidesTitles else { return }
+                        Task { await access.updatePrivacy("subscriptionNotificationPreview", enabled: value) }
+                    }
+                )).disabled(hidesTitles)
+            }
+        } header: {
+            Text(access.tr("订阅与通知"))
+        } footer: {
+            if enabled && hidesTitles {
+                Text(access.tr("开启屏幕隐私保护后，订阅通知会隐藏内容标题。"))
             }
         }
     }
@@ -1119,7 +1164,8 @@ private struct AppleSettingsForm<Content: View>: View {
     private func searchLabels(_ topic: Topic) -> [String] {
         let labels: [String] = switch topic {
         case .appearance: ["强调色", "主题", "跟随系统", "浅色", "深色"] + accents.map { $0.1 }
-        case .privacy: ["模糊封面", "安全屏幕", "应用锁", "离开多久后重新锁定", "订阅与通知设置", "自动检查订阅",
+        case .privacy: ["模糊封面", "屏幕隐私保护", "仅隐藏内容", "隐藏内容并锁定", "安全屏幕", "应用锁",
+                        "离开多久后重新锁定", "订阅与通知设置", "自动检查订阅",
                         "订阅系统通知", "订阅通知", "通知显示预览", "通知中显示内容标题"]
         case .reading: ["短视频设置", "每个站点的图片并发数", "预加载页数", "读完后删除"]
         case .language: ["界面语言", "自动翻译可见内容", "内容翻译", "目标语言", "翻译包管理"]
@@ -1139,7 +1185,7 @@ private struct AppleSettingsForm<Content: View>: View {
             return access.tr([1: "浅色", 2: "深色"][access.privacy?.themeMode ?? 0] ?? "跟随系统")
         case .interests: return String(categories.count) + " / " + String(allCategories.count)
         case .reading: return access.tr("预加载页数") + " · " + access.tr("短视频设置")
-        case .privacy: return access.tr("应用锁") + " · " + access.tr("订阅与通知")
+        case .privacy: return access.tr("屏幕隐私保护") + " · " + access.tr("订阅与通知")
         case .language: return access.tr("界面语言") + " · " + access.tr("内容翻译")
         case .network: return [access.tr("省流量模式"), access.tr("HTTP 代理"), access.tr("自定义 DoH")].joined(separator: " · ")
         case .storage: return access.tr("备份与恢复") + " · " + access.tr("媒体缓存")
@@ -1360,15 +1406,8 @@ private struct AppleSettingsForm<Content: View>: View {
                 get: { access.privacy?.blurCovers == true },
                 set: { value in Task { await access.updatePrivacy("blurCovers", enabled: value) } }
             ))
-            Toggle(access.tr("安全屏幕"), isOn: Binding(
-                get: { access.privacy?.secureScreen == true },
-                set: { value in Task { await access.updatePrivacy("secureScreen", enabled: value) } }
-            ))
-            Toggle(access.tr("应用锁"), isOn: Binding(
-                get: { access.privacy?.appLock == true },
-                set: { value in Task { await access.updatePrivacy("appLock", enabled: value) } }
-            ))
-            if access.privacy?.appLock == true {
+            ScreenPrivacyPicker(access: access)
+            if access.privacy?.screenPrivacy == .locked {
                 Picker(access.tr("离开多久后重新锁定"), selection: Binding(
                     get: { access.privacy?.appLockAfter ?? 0 },
                     set: { seconds in Task { await access.updatePreference("appLockAfter", json: String(seconds)) } }
@@ -1379,6 +1418,8 @@ private struct AppleSettingsForm<Content: View>: View {
                     Text(access.tr("15 分钟")).tag(900)
                 }.pickerStyle(.menu)
             }
+        } footer: {
+            ScreenPrivacyHint(access: access)
         }
         SubscriptionPreferences(access: access, session: session)
     }

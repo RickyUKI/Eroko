@@ -1,6 +1,7 @@
 """Verify Eroko releases on GitHub. Only GitHub.publish changes remote state."""
 
 import hashlib
+import http.client
 import json
 import plistlib
 import re
@@ -10,6 +11,7 @@ import zipfile
 from datetime import datetime
 from functools import wraps
 from pathlib import Path
+from urllib.error import URLError
 from urllib.request import urlopen
 
 if __package__:
@@ -98,9 +100,21 @@ def _download(asset, path, draft):
                  output=output)
     else:
         # Verify public availability without GitHub credentials.
-        with urlopen(asset["browser_download_url"], timeout=90) as response:
-            _check(response.geturl().startswith("https://"), "附件跳转到非 HTTPS 链接")
-            path.write_bytes(response.read(asset["size"] + 1))
+        url = asset["browser_download_url"]
+        try:
+            with urlopen(url, timeout=90) as response:
+                _check(response.geturl().startswith("https://"), "附件跳转到非 HTTPS 链接")
+                path.write_bytes(response.read(asset["size"] + 1))
+        except URLError:
+            # A Python built against a removed OpenSSL library has no HTTPS handler.
+            # Never retry a certificate error or a failed HTTP response via another client.
+            if hasattr(http.client, "HTTPSConnection"):
+                raise
+            with path.open("xb") as output:
+                subprocess.run(["/usr/bin/curl", "-q", "--fail", "--silent", "--location",
+                                "--proto", "=https", "--proto-redir", "=https", "--max-filesize",
+                                str(asset["size"]), "--", url], stdout=output, stderr=subprocess.PIPE,
+                               timeout=90, check=True)
     _check(path.stat().st_size == asset["size"], f"{path.name} 下载大小不符")
     if path.suffix != ".ipa" and asset.get("digest"):
         _check("sha256:" + hashlib.sha256(path.read_bytes()).hexdigest() == asset["digest"],

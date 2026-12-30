@@ -8,7 +8,7 @@ Park.register({
     ru: {"官方女优榜": "Официальный рейтинг актрис"},
     ar: {"官方女优榜": "ترتيب الممثلات الرسمي"},
   },
-  key: 'catalog-studios', name: '无码厂商', version: '0.0.13', minAppVersion: '0.13.6',
+  key: 'catalog-studios', name: '无码厂商', version: '0.0.14', minAppVersion: '0.13.6',
   type: 'video', category: 'jav', metadataOnly: true,
   description: '排行榜与作品资料', homepage: 'https://www.1pondo.tv/',
   domains: ['1pondo.tv', '10musume.com', 'pacopacomama.com', 'caribbeancom.com'],
@@ -111,6 +111,11 @@ Park.register({
   async catalog(site,keyword,req) {
     const page=Math.max(1,Number(req.page)||1),options=req.filters || req.options || {},sort=options.sort || 'newest',category=options.category || '';
     if (!['newest','oldest'].includes(sort) || (category && !/^\d+$/.test(category))) throw Park.error('CONFIG','筛选参数无效');
+    // 目录更新后所有分页偏移都可能变化，仅丢弃当前站点和排序的分片。
+    if (page===1 && !req.cursor && req.refresh===true && this._catalogChunks) {
+      const prefix=site+':'+sort+':';
+      for (const key of this._catalogChunks.keys()) if (key.startsWith(prefix)) this._catalogChunks.delete(key);
+    }
     const words=String(keyword||'').normalize('NFKC').toLocaleLowerCase().split(/\s+/).filter(Boolean);
     const first=await this.catalogChunk(site,sort,0),size=first.SplitSize,total=first.TotalRows;
     let offset=0;
@@ -187,8 +192,9 @@ Park.register({
     }
     return site==='caribbeancom'?this.caribbean(req.keyword,req):this.catalog(site,req.keyword,req);
   },
-  async metadataSearch(keyword) {
-    const pages=await Promise.all(['1pondo','10musume','pacopacomama','caribbeancom'].map(site=>this.search({keyword,page:1,filters:{site}})));
+  async metadataSearch(keyword,context) {
+    const pages=await Promise.all(['1pondo','10musume','pacopacomama','caribbeancom'].map(site=>
+      this.search({keyword,page:1,filters:{site},refresh:context?.refresh})));
     return pages.flatMap(p=>p.items).slice(0,100);
   },
 

@@ -85,6 +85,26 @@ class ReleaseChecks(unittest.TestCase):
                 self.github.verify("0.12.0")
         self.open.assert_not_called()
 
+    def test_no_python_https_handler_uses_verified_public_download(self):
+        self.api.return_value = self.release
+        self.open.side_effect = assets.URLError("unknown url type: https")
+        def download(args, *, stdout, **options):
+            self.assertEqual(args[:2], ["/usr/bin/curl", "-q"])
+            for flag in ("--proto", "--proto-redir"):
+                self.assertEqual(args[args.index(flag) + 1], "=https")
+            self.assertTrue(options["check"])
+            stdout.write(self.files[args[-1].rsplit("/", 1)[1]])
+        with patch.object(assets, "http") as http, patch.object(assets.subprocess, "run", side_effect=download) as run:
+            with self.assertRaises(RuntimeError):
+                self.github.verify("0.12.0")
+            run.assert_not_called()
+            del http.client.HTTPSConnection
+            self.assertEqual(self.github.verify("0.12.0"), (self.digest, "120"))
+            self.assertEqual(run.call_count, 2)
+            self.files["Eroko-0.12.0.ipa"] = b"broken"
+            with self.assertRaises(RuntimeError):
+                self.github.verify("0.12.0")
+
     def test_annotated_tag(self):
         self.api.side_effect = [{"object": {"type": "tag", "sha": "b" * 40}},
                                 {"object": {"type": "commit", "sha": self.commit}}]

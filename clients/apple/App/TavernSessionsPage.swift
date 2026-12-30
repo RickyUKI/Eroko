@@ -10,8 +10,6 @@ private struct TurnTarget:Identifiable{
     let changed:(TavernConversation,String)->Void
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var phase
-    @State private var endpoint=""
-    @State private var model=""
     @State private var turn:TavernTurn?
     @State private var job:Task<Void,Never>?
     @State private var pending:TavernTurnStatus?
@@ -26,7 +24,7 @@ private struct TurnTarget:Identifiable{
             pending=nil;complete=true;preview=live.preview;changed(result,live.plan)
         }catch{pending=status;errorKey="回复暂存于当前页面，保存失败，请重试"}
     }
-    private func generate(){
+    private func generate(_ endpoint: String){
         guard job==nil,turn==nil else{return}
         guard let library=InstalledSources.library else{errorKey="加载失败";return}
         errorKey=nil
@@ -69,14 +67,9 @@ private struct TurnTarget:Identifiable{
                     }
                 }.parkHeader()
             }
-            Form {
+            TavernAIForm(session: app, tr: tr, locked: job != nil || turn != nil || pending != nil,
+                         disclosure: "生成时，消息、对话历史、角色、人设、记忆和匹配的世界书内容可能发送给 {host}。") { endpoint in
                 if let errorKey { Text(tr(errorKey)).foregroundStyle(.red) }
-                Section {
-                    LabeledContent(tr("接口地址")) { Text(verbatim: endpoint).textSelection(.enabled) }
-                    LabeledContent(tr("模型名称")) { Text(verbatim: model) }
-                } footer: {
-                    Text(tr("消息和角色设定会发送到你配置的 AI 服务。"))
-                }
                 if target.mode == .reply {
                     Section(tr("草稿")) { Text(verbatim: target.snapshot.inputDraft ?? "").textSelection(.enabled) }
                 }
@@ -85,15 +78,11 @@ private struct TurnTarget:Identifiable{
                     if !preview.isEmpty { Text(verbatim: preview).textSelection(.enabled) }
                 }
                 if job == nil && pending == nil && !complete {
-                    Button(tr(action)) { generate() }.disabled(endpoint.isEmpty || model.isEmpty)
+                    Button(tr(action)) { generate(endpoint) }
                 }
-            }.formStyle(.grouped).parkListSpacing()
+            }
         }.nextCanvas().interactiveDismissDisabled(job != nil || pending != nil)
-        .task{
-            do{let s=try await app.tavernServiceSettings();endpoint=s.endpoint;model=s.model
-                if endpoint.isEmpty || model.isEmpty{errorKey="请先在酒馆设置中配置 AI 服务"}}
-            catch{if !Task.isCancelled{errorKey="加载失败"}}
-        }.onChange(of:phase){_, p in if p != .active,let live=turn,job != nil {Task{do{try await app.checkpointTavernTurn(live)}catch{if !complete{errorKey="保存失败，请重试"}}}}}
+        .onChange(of:phase){_, p in if p != .active,let live=turn,job != nil {Task{do{try await app.checkpointTavernTurn(live)}catch{if !complete{errorKey="保存失败，请重试"}}}}}
         .onDisappear{job?.cancel()}
         #if os(macOS)
         .frame(minWidth:440,minHeight:360)
@@ -106,7 +95,6 @@ private struct SummaryTarget:Identifiable {let id=UUID(),handle:LocalTavernSessi
 @MainActor private struct SessionSummarySheet:View{
     let app:ProgressSession,target:SummaryTarget,tr:(String)->String,accepted:(TavernConversation)->Void
     @Environment(\.dismiss) private var dismiss
-    @State private var endpoint=""
     @State private var preview:String?
     @State private var error:String?
     @State private var job:Task<Void,Never>?
@@ -114,24 +102,20 @@ private struct SummaryTarget:Identifiable {let id=UUID(),handle:LocalTavernSessi
         ErokoSheet(title: tr("生成会话摘要"), closeTitle: tr("关闭"), close: { job?.cancel(); dismiss() }) {
             if job != nil { ProgressView() }
         } content: {
-          Form {
-            Section {
-                LabeledContent(tr("接口地址")) { Text(verbatim: endpoint).textSelection(.enabled) }
-            } footer: {
-                Text(tr("酒馆需要自行配置兼容 OpenAI 的 AI 服务；对话内容会发送到所选服务。"))
-            }
+          TavernAIForm(session: app, tr: tr, locked: job != nil,
+                       disclosure: "酒馆需要自行配置兼容 OpenAI 的 AI 服务；对话内容会发送到所选服务。") { endpoint in
             DisclosureGroup(tr("内容")) { Text(verbatim: target.snapshot.summaryInput).textSelection(.enabled) }
             if let error{Text(tr(error)).foregroundColor(.red)}
             if job != nil { Button(tr("停止生成")) { job?.cancel() } }
             else{
                 Button(tr("生成草稿")){
-                    guard let lib=InstalledSources.library else{return}
+                    guard let lib=InstalledSources.library else{error="加载失败";return}
                     error=nil;preview=nil
                     job=Task{defer{job=nil};do{
                         let result=try await app.summarizeTavern(lib,endpoint:endpoint,session:target.handle,snapshot:target.snapshot)
                         try Task.checkCancellation();preview=result
                     }catch{if !Task.isCancelled{self.error="生成失败，请检查模型连接后重试"}}}
-                }.disabled(endpoint.isEmpty || target.snapshot.summaryInput.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
+                }.disabled(target.snapshot.summaryInput.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
                 if preview != nil{
                     Section(tr("草稿")) {
                         TextEditor(text:Binding(get:{preview ?? ""},set:{preview=$0})).frame(minHeight:150)
@@ -146,10 +130,7 @@ private struct SummaryTarget:Identifiable {let id=UUID(),handle:LocalTavernSessi
                     }.disabled((preview ?? "").trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
                 }
             }
-          }.formStyle(.grouped).parkListSpacing().scrollDismissesKeyboard(.interactively)
-        }.task{
-            do{endpoint=try await app.tavernServiceSettings().endpoint;if endpoint.isEmpty{error="请先在酒馆设置中配置 AI 服务"}}
-            catch{if !Task.isCancelled{self.error="加载失败"}}
+          }
         }.onDisappear{job?.cancel()}
     }
 }

@@ -373,9 +373,11 @@ account: {
 
 方法里的 `this` 见“运行时 API”。所有方法都可以是 `async`。
 
+用户手动刷新列表时，Apple 客户端在 `feed`、`search`、`searchLink` 的第一页请求或 `metadataSearch` 的上下文中附带可选的 `refresh: true`。插件应重新读取当前条件下的数据，成功后更新对应缓存。不要把该标记转发给原站、写入筛选预设或用作缓存键。普通进入、翻页和预加载不带此标记。
+
 ```js
-async feed(key, { page, cursor, options, common }) {} // 站点页标签
-async search({ keyword, page, cursor, filters, common }) {}
+async feed(key, { page, cursor, options, common, refresh }) {} // 站点页标签
+async search({ keyword, page, cursor, filters, common, refresh }) {}
 async searchSuggestions(keyword, context = {}) {}               // 可选：当前站点关键词联想
 async interaction(workId, { type, value } = {}) {} // 可选：读取或保存当前账号的独立原站互动
 async related(workId, { page, cursor } = {}) {}    // 可选：分页关联作品，返回 WorkPage

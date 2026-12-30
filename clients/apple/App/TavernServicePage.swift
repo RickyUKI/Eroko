@@ -19,6 +19,7 @@ struct TavernTextInput: View {
     let session:ProgressSession
     let library:SourceLibrary?
     let tr:(String)->String
+    var returnOnSave = false
     @Environment(\.dismiss) private var dismiss
     @State private var form=TavernServiceSettings()
     @State private var key=""
@@ -46,7 +47,11 @@ struct TavernTextInput: View {
               let ctx = Int(contextTokens) else { notice = "模型配置无效"; return }
         saving=true;defer {saving=false}
         var value=form;value.temperature=t;value.maxTokens=out;value.contextTokens=ctx
-        do { form=try await session.saveTavernService(value,key:key,clear:clear);key="";clear=false;notice="已保存" }
+        do {
+            form = try await session.saveTavernService(value, key: key, clear: clear)
+            key = ""; clear = false
+            if returnOnSave { dismiss() } else { notice = "已保存" }
+        }
         catch { if !Task.isCancelled {notice="保存失败，请重试"} }
     }
     private func models() {
@@ -71,10 +76,12 @@ struct TavernTextInput: View {
     var body:some View {
         VStack(alignment:.leading) {
             ParkTitleBar(backTitle: tr("返回"), title: tr("AI 服务设置")) { job?.cancel(); dismiss() }
+                .disabled(saving)
             if ready {
                 Form {
                     Section {
                         TextField(tr("接口地址"), text: $form.endpoint)
+                            .accessibilityIdentifier("tavern-service-endpoint")
                             .textContentType(.URL).autocorrectionDisabled()
                             #if os(iOS)
                             .textInputAutocapitalization(.never).keyboardType(.URL)
@@ -91,6 +98,7 @@ struct TavernTextInput: View {
                     }
                     Section {
                         TextField(tr("模型名称"), text: $form.model).autocorrectionDisabled()
+                            .accessibilityIdentifier("tavern-service-model")
                         Button(action: models) {
                             Label(tr("获取模型"), systemImage: "arrow.down.circle")
                         }.disabled(form.endpoint.isEmpty || library == nil)
@@ -121,7 +129,7 @@ struct TavernTextInput: View {
             if job != nil { HStack { ProgressView(); Button(tr("取消")) { job?.cancel() } }.padding(.horizontal, ParkGap.page) }
             if let notice { Text(tr(notice)).font(.footnote).padding(.horizontal, ParkGap.page) }
         }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .nextCanvas().task {await load()}.onDisappear {job?.cancel();key=""}
+        .nextCanvas().interactiveDismissDisabled(saving).task {await load()}.onDisappear {job?.cancel();key=""}
         .onChange(of: form.endpoint) { choices = []; notice = nil }
         .onChange(of: key) { choices = [] }
         .onChange(of: clear) { choices = [] }
@@ -131,19 +139,95 @@ struct TavernTextInput: View {
     }
 }
 
+/// The calling panel owns its draft. Returning from settings only reloads the service.
+@MainActor struct TavernAIForm<Content: View>: View {
+    @Environment(\.colorScheme) private var scheme
+    let session: ProgressSession
+    let tr: (String) -> String
+    let locked: Bool
+    let disclosure: String
+    @ViewBuilder let content: (String) -> Content
+    @State private var service: TavernServiceSettings?
+    @State private var showingSettings = false
+    @State private var failed = false
+    @State private var revision = 0
+
+    private func reload() {
+        service = nil
+        failed = false
+        revision += 1
+    }
+
+    var body: some View {
+        Group {
+            if failed {
+                ScrollView {
+                    ParkEmptyState(icon: "arrow.clockwise", title: tr("加载失败"),
+                                   actionTitle: tr("重试"), action: reload).tint(NextTheme.accent)
+                }
+            } else if let service {
+                if service.endpoint.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
+                    service.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    ScrollView {
+                        ParkEmptyState(icon: "sparkles", title: tr("请先配置 AI 服务"),
+                                       detail: tr("请设置兼容 OpenAI 的接口地址和模型，再开始创作或对话。"),
+                                       actionTitle: tr("AI 服务设置"), action: { showingSettings = true })
+                            .tint(NextTheme.accent)
+                    }
+                } else {
+                    Form {
+                        Section {
+                            Button { showingSettings = true } label: {
+                                HStack(spacing: 12) {
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        Text(verbatim: service.model).font(.body)
+                                        Text(verbatim: service.endpoint).font(.footnote).foregroundStyle(.secondary)
+                                    }.frame(maxWidth: .infinity, alignment: .leading)
+                                    Image(systemName: "slider.horizontal.3").foregroundStyle(NextTheme.tint(scheme))
+                                }.contentShape(Rectangle())
+                            }.buttonStyle(.plain).parkListRow(.large).disabled(locked)
+                                .accessibilityLabel(tr("AI 服务设置"))
+                                .accessibilityValue(service.model + " " + service.endpoint)
+                        } header: {
+                            Text(tr("AI 服务设置"))
+                        } footer: {
+                            Text(tr(disclosure).replacingOccurrences(of: "{host}",
+                                with: URL(string: service.endpoint)?.host ?? tr("你配置的 AI 服务")))
+                        }
+                        content(service.endpoint)
+                    }.formStyle(.grouped).parkListSpacing().scrollDismissesKeyboard(.interactively)
+                }
+            } else {
+                ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        .task(id: revision) {
+            guard service == nil, !failed else { return }
+            do {
+                let value = try await session.tavernServiceSettings()
+                try Task.checkCancellation()
+                service = value
+            } catch { if !Task.isCancelled { failed = true } }
+        }
+        .sheet(isPresented: $showingSettings, onDismiss: reload) {
+            TavernServicePage(session: session, library: InstalledSources.library, tr: tr, returnOnSave: true)
+        }
+    }
+}
+
 @MainActor struct TavernFieldPanel:View {
     let session:ProgressSession
     let original:String
     let tr:(String)->String
     let accept:(String)->Bool
     @Environment(\.dismiss) private var dismiss
-    @State private var endpoint=""
     @State private var direction=""
     @State private var preview:String?
     @State private var failure:String?
     @State private var task:Task<Void,Never>?
-    private func generate(){
-        guard task==nil,let library=InstalledSources.library else{return}
+    private func generate(_ endpoint: String){
+        guard task == nil else { return }
+        guard let library = InstalledSources.library else { failure = "加载失败"; return }
         preview=nil;failure=nil
         task=Task {defer{task=nil}
             do {
@@ -152,43 +236,41 @@ struct TavernTextInput: View {
             }catch{if !Task.isCancelled{failure="生成失败，请检查模型连接后重试"}}
         }
     }
-    var body:some View {
-        VStack(alignment:.leading){
-            ParkTitleBar(backTitle: tr("返回"), title: tr("AI 创作")) { task?.cancel(); dismiss() }
-            ScrollView {
-              VStack(alignment: .leading, spacing: 14) {
-              if !endpoint.isEmpty {
-                Label(endpoint, systemImage: "network").font(.subheadline)
-                    .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
-                Text(tr("酒馆需要自行配置兼容 OpenAI 的 AI 服务；对话内容会发送到所选服务。")).font(.caption)
-                DisclosureGroup(tr("内容")) { Text(verbatim: original).textSelection(.enabled) }.erokoPanel()
-                TextField(tr("描述你想创作的内容"), text: $direction, axis: .vertical).lineLimit(3...10).erokoPanel().disabled(task != nil)
-                if task != nil {
-                    Button { task?.cancel() } label: {
-                        HStack { ProgressView(); Text(tr("停止生成")) }.frame(maxWidth: .infinity)
-                    }.parkSecondary().controlSize(.large)
-                } else {
-                    Button(action: generate) {
-                        Label(tr("生成草稿"), systemImage: "sparkles").frame(maxWidth: .infinity)
-                    }.parkPrimary().disabled(direction.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
+    var body: some View {
+        ErokoSheet(title: tr("AI 创作"), closeTitle: tr("关闭"), close: { task?.cancel(); dismiss() }) {
+            EmptyView()
+        } content: {
+            TavernAIForm(session: session, tr: tr, locked: task != nil,
+                         disclosure: "生成时，创作要求和编辑中的内容会发送给 {host}。") { endpoint in
+                Section {
+                    if !original.isEmpty {
+                        DisclosureGroup(tr("当前编辑内容")) {
+                            Text(verbatim: original).textSelection(.enabled)
+                        }
+                    }
+                    TextField(tr("描述你想创作的内容"), text: $direction, axis: .vertical)
+                        .lineLimit(3...10).disabled(task != nil)
+                    if task != nil {
+                        Button { task?.cancel() } label: {
+                            HStack { ProgressView(); Text(tr("停止生成")) }
+                        }
+                    } else {
+                        Button { generate(endpoint) } label: {
+                            Label(tr("生成草稿"), systemImage: "sparkles")
+                        }.disabled(direction.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+                    if let failure { Text(tr(failure)).foregroundStyle(.red) }
                 }
-                if let text=preview{
-                    Text(verbatim: text).lineSpacing(5).textSelection(.enabled).erokoPanel()
-                    Button {
-                        if accept(text){dismiss()}else{failure="保存失败，请重试"}
-                    } label: {
-                        Label(tr("应用"), systemImage: "checkmark").frame(maxWidth: .infinity)
-                    }.parkPrimary()
+                if let text = preview {
+                    Section(tr("草稿")) {
+                        Text(verbatim: text).lineSpacing(5).textSelection(.enabled)
+                        Button(tr("应用")) {
+                            if accept(text) { dismiss() } else { failure = "保存失败，请重试" }
+                        }
+                    }
                 }
-              }
-              if let failure { Text(tr(failure)).foregroundColor(.red) }
-              }.erokoColumn()
             }
-        }.nextCanvas().task {
-            do {endpoint=try await session.tavernServiceSettings().endpoint
-                if endpoint.isEmpty {failure="请先在酒馆设置中配置 AI 服务"}
-            }catch{if !Task.isCancelled{failure="加载失败"}}
-        }.onChange(of: direction) { preview = nil }.onDisappear{task?.cancel()}
+        }.onChange(of: direction) { preview = nil; failure = nil }.onDisappear { task?.cancel() }
         #if os(macOS)
         .frame(minWidth:440,minHeight:340)
         #endif
@@ -201,7 +283,6 @@ struct TavernTextInput: View {
     let tr:(String)->String
     let accept:(TavernProposalDraft,Set<String>)->Bool
     @Environment(\.dismiss) private var dismiss
-    @State private var endpoint=""
     @State private var free=""
     @State private var structured=false
     @State private var fields:[String:String]=[:]
@@ -216,74 +297,132 @@ struct TavernTextInput: View {
         structured ? names.compactMap {n in let v=(fields[n] ?? "").trimmingCharacters(in:.whitespacesAndNewlines);return v.isEmpty ? nil : tr(n)+"："+v }.joined(separator:"\n\n") : free
     }
     private func reset(){proposal=nil;rows=[];omitted=[]}
-    var body:some View {
-        VStack(alignment:.leading){
-            ParkTitleBar(backTitle: tr("返回"), title: tr("AI 创作酒馆资源")) { job?.cancel(); dismiss() }
-            Form{
-                Text(tr("酒馆需要自行配置兼容 OpenAI 的 AI 服务；对话内容会发送到所选服务。"))
-                Text(tr("接口地址")+": "+endpoint)
-                DisclosureGroup(tr("内容")){Text(original).font(.caption).textSelection(.enabled)}
-                Picker(tr("内容"),selection:$structured){Text(tr("自然语言")).tag(false);Text(tr("结构化输入")).tag(true)}.pickerStyle(.segmented)
-                if structured{
-                    ForEach(names,id:\.self) { n in
-                        TavernTextInput(title: tr(n), text: Binding(get: { fields[n] ?? "" }, set: { fields[n] = $0 }))
-                    }
-                }else{TextField(tr("描述你想创作的内容"), text: $free, axis: .vertical).lineLimit(3...12)}
-                if kind=="lorebook"{
-                    Button(tr("生成世界书大纲")){
-                        guard let library=InstalledSources.library else{return}
-                        outline=nil;reset();error=nil
-                        let input=brief
-                        job=Task{defer{job=nil}
-                            do{let text=try await session.generateTavernOutline(library,endpoint:endpoint,brief:input)
-                                try Task.checkCancellation();outline=text
-                            }catch{if !Task.isCancelled{self.error="生成失败，请检查模型连接后重试"}}
-                        }
-                    }.disabled(brief.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty || endpoint.isEmpty)
-                    if outline != nil{
-                        TextEditor(text:Binding(get:{outline ?? ""},set:{outline=$0})).frame(minHeight:90)
-                        ParkAdaptiveActions {
-                            Button {
-                                guard let selected=outline else{return};free=selected;structured=false;outline=nil
-                            } label: {
-                                ErokoCommand(title: tr("应用"), icon: "checkmark")
-                                    .frame(maxWidth: .infinity).contentShape(Rectangle())
-                            }.disabled((outline ?? "").trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
-                            Button { outline=nil } label: {
-                                ErokoCommand(title: tr("取消"), icon: "xmark")
-                                    .frame(maxWidth: .infinity).contentShape(Rectangle())
-                            }
-                        }.buttonStyle(.plain).parkListRow()
+    private var hasBrief: Bool {
+        !brief.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private func generate(_ endpoint: String, outlineOnly: Bool) {
+        guard job == nil, hasBrief else { return }
+        guard let library = InstalledSources.library else { error = "加载失败"; return }
+        let input = brief
+        reset()
+        error = nil
+        job = Task {
+            defer { job = nil }
+            do {
+                if outlineOnly {
+                    let text = try await session.generateTavernOutline(library, endpoint: endpoint, brief: input)
+                    try Task.checkCancellation()
+                    outline = text
+                } else {
+                    let result = try await session.proposeTavernResource(
+                        library, endpoint: endpoint, kind: kind, original: original, brief: input)
+                    try Task.checkCancellation()
+                    rows = try result.changes()
+                    proposal = result
+                }
+            } catch { if !Task.isCancelled { self.error = "生成失败，请检查模型连接后重试" } }
+        }
+    }
+
+    private var editor: some View {
+        Section(tr(kind == "character" ? "角色卡" : "世界书")) {
+            DisclosureGroup(tr("当前编辑内容")) {
+                Text(verbatim: original).font(.caption).textSelection(.enabled)
+            }
+            Picker(tr("输入方式"), selection: $structured) {
+                Text(tr("自然语言")).tag(false)
+                Text(tr("结构化输入")).tag(true)
+            }.pickerStyle(.segmented)
+            if structured {
+                ForEach(names, id: \.self) { name in
+                    TavernTextInput(title: tr(name), text: Binding(
+                        get: { fields[name] ?? "" }, set: { fields[name] = $0 }))
+                }
+            } else {
+                TextField(tr("描述你想创作的内容"), text: $free, axis: .vertical).lineLimit(3...12)
+            }
+        }.disabled(job != nil)
+    }
+
+    private var outlineEditor: some View {
+        Section(tr("生成世界书大纲")) {
+            TextEditor(text: Binding(get: { outline ?? "" }, set: { outline = $0 }))
+                .frame(minHeight: 90).accessibilityLabel(tr("生成世界书大纲"))
+            ParkAdaptiveActions {
+                Button {
+                    guard let selected = outline else { return }
+                    free = selected
+                    structured = false
+                    outline = nil
+                } label: {
+                    ErokoCommand(title: tr("应用"), icon: "checkmark")
+                        .frame(maxWidth: .infinity).contentShape(Rectangle())
+                }.disabled((outline ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                Button { outline = nil } label: {
+                    ErokoCommand(title: tr("取消"), icon: "xmark")
+                        .frame(maxWidth: .infinity).contentShape(Rectangle())
+                }
+            }.buttonStyle(.plain).parkListRow()
+        }
+    }
+
+    private func actions(_ endpoint: String) -> some View {
+        Section {
+            if job != nil {
+                Button { job?.cancel() } label: {
+                    HStack { ProgressView(); Text(tr("停止生成")) }
+                }
+            } else {
+                Button { generate(endpoint, outlineOnly: false) } label: {
+                    Label(tr("生成草稿"), systemImage: "sparkles")
+                }.disabled(!hasBrief)
+                if kind == "lorebook" {
+                    Button { generate(endpoint, outlineOnly: true) } label: {
+                        Label(tr("生成世界书大纲"), systemImage: "list.bullet")
+                    }.disabled(!hasBrief)
+                }
+            }
+            if let error, proposal == nil { Text(tr(error)).foregroundStyle(.red) }
+        } footer: {
+            if kind == "lorebook" { Text(tr("生成大纲时仅发送创作要求。")) }
+        }
+    }
+
+    private func review(_ draft: TavernProposalDraft) -> some View {
+        Section(tr("草稿")) {
+            ForEach(rows) { row in
+                Toggle(isOn: Binding(get: { !omitted.contains(row.id) }, set: { chosen in
+                    if chosen { omitted.remove(row.id) } else { omitted.insert(row.id) }
+                })) {
+                    VStack(alignment: .leading) {
+                        Text(verbatim: row.label)
+                        Text(verbatim: row.value).font(.caption).lineLimit(4)
                     }
                 }
-                Button(tr("生成草稿")){
-                    guard let library=InstalledSources.library else{return}
-                    reset();error=nil
-                    job=Task{defer{job=nil}
-                        do{
-                            let result=try await session.proposeTavernResource(library,endpoint:endpoint,kind:kind,original:original,brief:brief)
-                            try Task.checkCancellation();rows=try result.changes();proposal=result
-                        }catch{if !Task.isCancelled{self.error="生成失败，请检查模型连接后重试"}}
-                    }
-                }.disabled(brief.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty || endpoint.isEmpty || outline != nil)
-                if let proposal{
-                    ForEach(rows){row in
-                        Toggle(isOn:Binding(get:{!omitted.contains(row.id)},set:{chosen in if chosen{omitted.remove(row.id)}else{omitted.insert(row.id)}})){
-                            VStack(alignment:.leading){Text(row.label);Text(row.value).font(.caption).lineLimit(4)}
-                        }
-                    }
-                    Button(tr("应用")){if accept(proposal,omitted){dismiss()}else{error="保存失败，请重试"}}
-                        .disabled(rows.allSatisfy{omitted.contains($0.id)})
-                }
-            }.formStyle(.grouped).parkListSpacing().disabled(job != nil)
-            if job != nil{HStack{ProgressView();Button(tr("取消")){job?.cancel()}}}
-            if let error{Text(tr(error)).foregroundColor(.red)}
-        }.nextCanvas().task{
-            do{endpoint=try await session.tavernServiceSettings().endpoint;if endpoint.isEmpty{error="请先在酒馆设置中配置 AI 服务"}}
-            catch{if !Task.isCancelled{self.error="加载失败"}}
-        }.onChange(of: brief) { outline = nil; reset() }.onDisappear{job?.cancel()}
+            }
+            Button(tr("应用")) {
+                if accept(draft, omitted) { dismiss() } else { error = "保存失败，请重试" }
+            }.disabled(rows.allSatisfy { omitted.contains($0.id) })
+            if let error { Text(tr(error)).foregroundStyle(.red) }
+        }
+    }
+
+    var body: some View {
+        ErokoSheet(title: tr("AI 创作酒馆资源"), closeTitle: tr("关闭"), close: { job?.cancel(); dismiss() }) {
+            EmptyView()
+        } content: {
+            TavernAIForm(session: session, tr: tr, locked: job != nil,
+                         disclosure: "生成时，创作要求和编辑中的内容会发送给 {host}。") { endpoint in
+                editor
+                if outline != nil { outlineEditor } else { actions(endpoint) }
+                if let proposal { review(proposal) }
+            }
+        }
+        .onChange(of: brief) { outline = nil; reset(); error = nil }
+        .onDisappear { job?.cancel() }
         #if os(macOS)
-        .frame(minWidth:480,minHeight:440)
+        .frame(minWidth: 480, minHeight: 440)
         #endif
     }
 }

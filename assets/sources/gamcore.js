@@ -19,8 +19,8 @@
   const fail = () => Park.error('PARSE', '加载失败');
   let titleIndex;
   // 搜索框的公开联想词表，按原站顺序搜索标题。不执行远端脚本。
-  async function searchTitles(source, query, page) {
-    if (!titleIndex || Date.now() - titleIndex.time >= 300000) {
+  async function searchTitles(source, query, page, refresh) {
+    if ((page === 1 && refresh === true) || !titleIndex || Date.now() - titleIndex.time >= 300000) {
       const body = await source.http.text(BASE + '/ajax/search_tokens.js');
       if (body.length > 2 * 1024 * 1024) throw fail();
       const data = /^\s*var\s+t\s*=\s*(\[[\s\S]*\])\s*;?\s*$/.exec(body);
@@ -99,7 +99,7 @@
     return {items: rows, page, hasNext};
   }
   Park.register({
-    key: 'gamcore', name: 'Gamcore', version: '0.0.5', minAppVersion: '0.13.0',
+    key: 'gamcore', name: 'Gamcore', version: '0.0.6', minAppVersion: '0.13.0',
     type: 'game', category: 'onlineGame', color: '#F5681B',
     description: '在线 HTML 与 Flash 游戏，支持分类和搜索', homepage: BASE, language: 'multi',
     domains: ['gamcore.com'], network: {mode: 'auto', vpnHint: true},
@@ -145,14 +145,14 @@
       if (page > 1) url.searchParams.set('page', page);
       return results(await this.document(url.href), page);
     },
-    async search({keyword, page = 1} = {}) {
+    async search({keyword, page = 1, refresh} = {}) {
       page = pageOf(page);
       const q = String(keyword || '').trim();
       if (!q || q.length > 200) throw Park.error('CONFIG', '访问受限');
       const url = new URL('/search', BASE);
       url.searchParams.set('q', q);
       if (page > 1) url.searchParams.set('page', page);
-      if (titleIndex && Date.now() - titleIndex.time < 300000) return searchTitles(this, q, page);
+      if (titleIndex && Date.now() - titleIndex.time < 300000) return searchTitles(this, q, page, refresh);
       try {
         return results(await this.document(url.href), page, true);
       } catch (error) {

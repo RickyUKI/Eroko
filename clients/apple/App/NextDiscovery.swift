@@ -1,6 +1,16 @@
 import ParkCore
 import SwiftUI
 
+extension SiteWork {
+    static func sameCard(_ lhs: SiteWork, _ rhs: SiteWork) -> Bool {
+        lhs.id == rhs.id && lhs.title == rhs.title && lhs.subtitle == rhs.subtitle &&
+        lhs.cover == rhs.cover && lhs.coverBlurred == rhs.coverBlurred &&
+        lhs.badge == rhs.badge && lhs.badgeColor == rhs.badgeColor &&
+        lhs.duration == rhs.duration && lhs.pageCount == rhs.pageCount &&
+        lhs.uploaded == rhs.uploaded && lhs.rating == rhs.rating && lhs.views == rhs.views
+    }
+}
+
 /// One committed page window. A failed request never advances the cursor; a retry
 /// therefore asks for the same page. Repeated opaque cursors cannot loop forever.
 struct DiscoveryWindow {
@@ -774,12 +784,12 @@ private actor PreviewReads {
     }
 
     func read(_ session: ProgressSession, library: SourceLibrary, site: InstalledSite,
-              page: Int, cursor: String?, selection: DiscoveryFeedSelection?) async throws -> SiteWorkPage {
+              page: Int, cursor: String?, selection: DiscoveryFeedSelection?, refresh: Bool) async throws -> SiteWorkPage {
         try await enter()
         defer { leave() }
         try Task.checkCancellation()
         return try await session.sitePage(library, site: site, keyword: "", page: page, cursor: cursor,
-                                          feedKey: selection?.key, values: selection?.values)
+                                          feedKey: selection?.key, values: selection?.values, refresh: refresh)
     }
 }
 
@@ -1076,21 +1086,19 @@ struct HomeFeedStart {
                     guard key == current else { throw CancellationError() }
                     if let original, ticket == nil { throw SiteReadError.confirmation(original) }
                     return try await session.sitePage(library, site: site, keyword: "", page: number, cursor: cursor,
-                                                      feedKey: plan?.key, values: plan?.values, confirmation: ticket)
+                                                      feedKey: plan?.key, values: plan?.values, confirmation: ticket,
+                                                      refresh: !append && original == nil)
                 }
             } else {
-                page = try await PreviewReads.shared.read(session, library: library, site: site, page: number, cursor: cursor, selection: plan)
+                page = try await PreviewReads.shared.read(session, library: library, site: site, page: number, cursor: cursor,
+                                                          selection: plan, refresh: !append && directory.refreshing)
             }
             try Task.checkCancellation()
             guard key == current else { return }
             let previous = append ? nil : window.firstPage
             window.accept(page.items, page: page, replacing: !append, emptyLimit: 3)
             if let previous {
-                result = previous.elementsEqual(window.firstPage) {
-                    $0.id == $1.id && $0.title == $1.title && $0.cover == $1.cover &&
-                    $0.badge == $1.badge && $0.badgeColor == $1.badgeColor &&
-                    $0.coverBlurred == $1.coverBlurred && $0.duration == $1.duration
-                } ? .unchanged : .changed
+                result = previous.elementsEqual(window.firstPage, by: SiteWork.sameCard) ? .unchanged : .changed
                 loadedAt = .now
             }
             delivered = current

@@ -166,7 +166,7 @@
     {
       "key": "cosplaytele",
       "name": "CosplayTele",
-      "version": "0.0.8",
+      "version": "0.0.9",
       "type": "comic",
       "category": "gallery",
       "file": "cosplaytele.js",
@@ -176,7 +176,7 @@
     {
       "key": "nudecosplay",
       "name": "NudeCosplay",
-      "version": "0.0.9",
+      "version": "0.0.10",
       "type": "comic",
       "category": "gallery",
       "file": "nudecosplay.js",
@@ -286,7 +286,7 @@
     {
       "key": "hanime",
       "name": "Hanime.tv",
-      "version": "0.0.12",
+      "version": "0.0.13",
       "type": "video",
       "category": "anime",
       "file": "hanime.js",
@@ -904,7 +904,7 @@
     {
       "key": "gamcore",
       "name": "Gamcore",
-      "version": "0.0.5",
+      "version": "0.0.6",
       "type": "game",
       "category": "onlineGame",
       "file": "gamcore.js",
@@ -924,7 +924,7 @@
     {
       "key": "galgamex",
       "name": "GalgameX",
-      "version": "0.0.19",
+      "version": "0.0.20",
       "type": "game",
       "category": "game",
       "file": "galgamex.js",
@@ -1009,7 +1009,7 @@
     {
       "key": "catalog-studios",
       "name": "无码厂商",
-      "version": "0.0.13",
+      "version": "0.0.14",
       "type": "video",
       "category": "jav",
       "file": "catalog-studios.js",

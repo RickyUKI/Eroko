@@ -252,6 +252,16 @@ def record_upgrade(root, current, previous):
     before["extra"] = {}
     before["preserve"] = []
     before["test_ipas"] = before_tests
+    # Bind only regenerable per-build outputs to this upgrade. No scratch path from
+    # the JSON is ever used for discovery or for choosing a deletion target.
+    before["scratch"] = {}
+    before["cache_refs"] = release_caches.build_references(root)
+    for path, kind in release_caches.release_scratch(root, directory):
+        for part in release_caches.apple_parts(path, kind):
+            try:
+                before["scratch"][relative(root, part)] = fingerprint(part, content=True)[0]
+            except (OSError, RuntimeError) as exc:
+                before["preserve"].append(f"{relative(root, part)} 保留，{message(exc)}")
     for p in (directory / "snapshot", directory / "upgrade/fixture", *staging_apps(root, current)):
         if p.exists():
             try:
@@ -279,8 +289,15 @@ class Report:
     checks: dict = field(default_factory=lambda: dict.fromkeys(
         ("正式发布与线上 IPA 校验", "上一版升级测试", "升级测试输入完整性", "打包依赖完整性"), "未验证"))
     caches: int | None = None
+    managed: int = 0
+    external: int = 0
     free: int | None = None
     status: str = "未清理"
+
+    def measure_caches(self, caches):
+        self.caches = sum(c.size for c in caches)
+        self.managed = sum(c.size for c in caches if c.kind)
+        self.external = sum(c.size for c in caches if not c.kind and c.note == release_caches.REFERENCED)
 
     def render(self):
         def amount(b):
@@ -292,6 +309,9 @@ class Report:
                 ("已淘汰测试版本", "、".join(self.rotated) or "无")]
         rows += [(label, amount(self.totals.get(label, 0))) for label in
                  ("清理临时构建文件", "清理重复安装包", "清理历史测试和快照", "清理过期缓存")]
+        if self.caches is not None:
+            rows += [("已登记的共享缓存", amount(self.managed)), ("当前环境引用的外部缓存", amount(self.external)),
+                     ("其他缓存及保留文件", amount(self.caches - self.managed - self.external))]
         rows += [("清理后缓存总量", amount(self.caches)), ("磁盘可用空间净变化", amount(self.free)),
                  *self.checks.items(), ("保留例外", "；".join(dict.fromkeys(self.issues)) or "无")]
         return "\n".join(["| 检查项目 | 结果 |", "| --- | --- |"] +
@@ -317,8 +337,14 @@ def blocked(path, pins):
 
 
 def check_targets(entries, pins, opened):
+    # Large one-time migrations can have hundreds of leaves. Index open files
+    # once rather than scanning the process list again for every leaf.
+    targets = {p for p, _, _ in entries}
+    occupied = targets.intersection(opened)
+    for item in opened:
+        occupied.update(targets.intersection(item.parents))
     for path, stamp, _ in entries:
-        require(not blocked(path, pins) and not any(p.is_relative_to(path) for p in opened),
+        require(not blocked(path, pins) and path not in occupied,
                 "目标在用或仍有依赖")
         require(fingerprint(path) == stamp, "目标在检查后发生变化")
 
@@ -375,14 +401,14 @@ def archived_snapshot(root, version, path):
 
 def inventory(root, report):
     caches = release_caches.scan(root)
-    report.caches = sum(c.size for c in caches)
+    report.measure_caches(caches)
     notes = {}
     for c in caches:
         if c.note:
             notes[c.note] = notes.get(c.note, 0) + 1
     report.issues.extend(f"{n} 处{note}" for note, n in notes.items())
     if report.caches > release_caches.LIMIT:
-        report.issues.append("编译缓存超过 30 GB，已检查冗余，保留主用和未确认的缓存")
+        report.issues.append("清理前编译缓存超过 30 GB，已检查冗余，保留主用和未确认的缓存")
     return caches
 
 
@@ -394,7 +420,7 @@ class Cleanup:
         self.groups = []
         self.verified = {}
 
-    def group(self, label, paths, *, rotation=None, cache=None):
+    def group(self, label, paths, *, rotation=None, cache=None, expected=None):
         # Take a fresh identity after the ownership checks. Only accept known local outputs.
         entries = []
         for p in paths:
@@ -404,6 +430,9 @@ class Cleanup:
                     and re.fullmatch(rf"Eroko-{VERSION}-[0-9]+", p.parent.name),
                     "目标不在本地发布目录")
             stamp = fingerprint(p)
+            if expected is not None:
+                require(expected.get(relative(self.root, p)) == fingerprint(p, content=True)[0],
+                        f"{p.name} 未登记或升级验证后有变化")
             entries.append((p, stamp, stamp[1]))
         if entries:
             self.groups.append((label, entries, rotation, cache))
@@ -521,6 +550,28 @@ class Cleanup:
             except Exception as exc:
                 self.report.issues.append(f"{name} 历史环境保留，{message(exc)}")
 
+    def cache_groups(self, current, record):
+        # Preserve logs, apps, dSYMs and package checkouts even when one part is disposable.
+        stamps = record.get("scratch", {})
+        if stamps:
+            for path, kind in release_caches.release_scratch(self.root, current.folder(self.root)):
+                try:
+                    self.group("清理临时构建文件", release_caches.apple_parts(path, kind), expected=stamps)
+                except (OSError, RuntimeError) as exc:
+                    self.report.issues.append(f"{path.name} 保留，{message(exc)}")
+        for c in inventory(self.root, self.report):
+            if not c.reason:
+                continue
+            try:
+                require(c.path.parent == self.root / "test/build-caches", "缓存不在受控目录")
+                require(c.unchanged(self.root), "缓存已恢复使用或标记变化")
+                if c.kind in ("xcode", "swiftpm"):
+                    self.group("清理过期缓存", release_caches.apple_parts(c.path, c.kind), cache=c)
+                else:
+                    self.group("清理过期缓存", [c.path], cache=c)
+            except Exception as exc:
+                self.report.issues.append(f"{c.path.name} 保留，{message(exc)}")
+
     def execute(self, versions, current, previous):
         report = self.report
         report.current = versions[0]
@@ -547,6 +598,7 @@ class Cleanup:
         report.checks["打包依赖完整性"] = "通过"
         require(not run(self.root, "git", "ls-files", "--", "test"), "test 下存在 Git 跟踪的文件")
         self.pins.update(self.root / k for k in expected["inputs"])
+        self.pins.update(release_caches.protected_references(self.root, record.get("cache_refs", [])))
         self.packages(versions)
         self.disposable(current, record)
         origin = None
@@ -557,14 +609,10 @@ class Cleanup:
         if origin is not None:
             self.pins.update(self.root / k for k in origin)
             self.rotate(versions)
-        for c in inventory(self.root, report):
-            if c.reason:
-                try:
-                    require(c.path.parent == self.root / "test/build-caches", "缓存不在受控目录")
-                    require(c.unchanged(self.root), "缓存已恢复使用或标记变化")
-                    self.group("清理过期缓存", [c.path], cache=c)
-                except Exception as exc:
-                    report.issues.append(f"{c.path.name} 保留，{message(exc)}")
+            self.cache_groups(current, record)
+        else:
+            inventory(self.root, report)
+            report.issues.append("升级起点未核实，跳过缓存清理")
         if not self.apply:
             report.status = "仅预览，未删除"
             opened = busy_paths()
@@ -596,7 +644,7 @@ class Cleanup:
             except Exception as exc:
                 report.issues.append(f"{entries[0][0].name} 未完成，{message(exc)}")
         report.free = shutil.disk_usage(self.root).free - before
-        report.caches = sum(c.size for c in release_caches.scan(self.root))
+        report.measure_caches(release_caches.scan(self.root))
         report.checks["升级测试输入完整性"] = "清理后复查未通过"
         require(evidence(self.root, current, previous, package(self.root, current)) == expected,
                 "清理后安装包或升级输入发生变化")

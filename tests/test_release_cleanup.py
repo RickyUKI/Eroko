@@ -296,7 +296,153 @@ class ReleaseFlow(unittest.TestCase):
         self.assertIn("清理过期缓存", report.totals)
         self.assertGreater(report.caches, 0)
 
+    def xcode_scratch(self, name, project_path=None):
+        directory = self.folder / name
+        workspace = project_path or self.root / "clients/apple/Eroko.xcodeproj"
+        put(directory / "info.plist", plistlib.dumps({"WorkspacePath": str(workspace)}))
+        return put(directory / "Build/Intermediates.noindex/Eroko.build/main.o")
+
+    def swiftpm_scratch(self, name, package_path=None):
+        directory = self.folder / name
+        package = package_path or self.folder / "sim-project"
+        manifest = [{"contents": {"name": "ParkCore", "path": str(package)}}]
+        put(directory / "manifest.pif", json.dumps(manifest).encode())
+        put(directory / "CACHEDIR.TAG", b"Signature: 8a477f597d28d172789f06886806bc55")
+        put(directory / "workspace-state.json", b"{}")
+        return put(directory / "out/Products/Debug/libParkCore.a")
+
+    def test_release_scratch_is_registered_then_cleaned_on_publish_once(self):
+        xcode, swift = self.folder / "derived-sim", self.folder / "spm"
+        products = xcode / "Build/Products/Release-iphonesimulator"
+        transient = [self.xcode_scratch(xcode.name), self.swiftpm_scratch(swift.name),
+                     put(products / "libpark_ffi.a"), put(xcode / "ModuleCache.noindex/a.pcm"),
+                     put(swift / "out/Intermediates.noindex/ParkCore.build/test.o")]
+        keep = [put(products / "Eroko.app.dSYM/Contents/symbol"),
+                make_app(products / "Eroko.app", self.cur) / "Eroko",
+                put(xcode / "Logs/Test/results.xcresult/Info.plist"),
+                put(swift / "checkouts/Example/Package.swift"),
+                put(swift / "out/Products/Debug/include/module.modulemap")]
+        link = swift / "debug"
+        link.symlink_to("out/Products/Debug", target_is_directory=True)
+        self.execute("check-upgrade")
+        self.assertTrue(c.read_receipt(self.root, self.cur)["scratch"])
+        self.execute("preview")
+        self.assertTrue(all(p.is_file() for p in transient))
+        self.remote.versions.side_effect = [self.order[1:], self.order, self.order]
+        report = self.execute("publish")
+        self.assertEqual(set(report.checks.values()), {"通过"})
+        for p in transient:
+            self.assertFalse(p.exists(), p)
+        self.remote.versions.side_effect = None
+        self.assertFalse(self.execute().totals)
+        self.assertTrue(link.is_symlink() and link.is_dir())
+        for p in keep:
+            self.assertTrue(p.is_file(), p)
+
+    def test_release_scratch_rejects_injected_receipt_paths_and_foreign_projects(self):
+        valid = self.xcode_scratch("derived-sim")
+        other = self.root.parent / "Other/clients/apple"
+        outside = put(other / "Build/Intermediates.noindex/main.o")
+        foreign = self.xcode_scratch("derived-foreign", other / "Eroko.xcodeproj")
+        unrelated = self.swiftpm_scratch("spm-foreign", other)
+        unknown = put(self.folder / "derived-sim/private/keep.dat")
+        self.execute("check-upgrade")
+        proof = c.read_receipt(self.root, self.cur)
+        # Even matching fingerprints cannot turn untrusted JSON into a deletion list.
+        for path in (outside, foreign.parent.parent, unrelated, unknown):
+            key = os.path.relpath(path, self.root)
+            self.assertNotIn(key, proof["scratch"])
+            proof["scratch"][key] = c.fingerprint(path, content=True)[0]
+        put(c.receipt(self.cur, self.root), json.dumps(proof).encode())
+        self.execute()
+        self.assertFalse(valid.exists())
+        for path in (outside, foreign, unrelated, unknown):
+            self.assertTrue(path.is_file(), path)
+
+    def test_release_scratch_rechecks_inputs_occupancy_and_project_identity(self):
+        changed = self.swiftpm_scratch("spm-changed")
+        busy = self.xcode_scratch("derived-busy")
+        active = self.swiftpm_scratch("spm-active")
+        reassigned = self.xcode_scratch("derived-reassigned")
+        protected = self.xcode_scratch("derived-protected")
+        backup = put(protected.parent / "saved.parkbak")
+        self.execute("check-upgrade")
+        timestamp = changed.stat()
+        put(changed, b"edit")
+        os.utime(changed, ns=(timestamp.st_atime_ns, timestamp.st_mtime_ns))
+        self.busy.return_value = {busy}
+        os.environ["SWIFTPM_BUILD_DIR"] = str(self.folder / "spm-active")
+        put(self.folder / "derived-reassigned/info.plist",
+            plistlib.dumps({"WorkspacePath": str(self.root.parent / "Other/Eroko.xcodeproj")}))
+        late = self.swiftpm_scratch("spm-late")
+        self.execute()
+        for path in (changed, busy, active, reassigned, protected, backup, late):
+            self.assertTrue(path.is_file(), path)
+        self.assertEqual(changed.read_bytes(), b"edit")
+
+    def test_release_scratch_requires_upgrade_evidence(self):
+        output = self.xcode_scratch("derived")
+        self.execute("check-upgrade")
+        c.receipt(self.cur, self.root).unlink()
+        with self.assertRaises(FileNotFoundError):
+            self.execute()
+        self.assertTrue(output.is_file())
+        self.assert_untouched()
+        self.execute("check-upgrade")
+        c.receipt(self.prev, self.root).unlink()
+        self.execute()
+        self.assertTrue(output.is_file())
+
+    def test_build_references_survive_a_different_finish_environment(self):
+        target = caches.use("cargo", "rust", "apple", "arm64", "Release", root=self.root)
+        binary = put(target / "compiled.o")
+        with patch.dict(os.environ, CARGO_TARGET_DIR=str(target)):
+            self.execute("check-upgrade")
+        caches.mark(target, "retired", root=self.root)
+        self.assertIn(str(target), c.read_receipt(self.root, self.cur)["cache_refs"])
+        self.execute()
+        self.assertTrue(binary.is_file())
+
+    def test_automatic_pressure_cleanup_leaves_symbols_and_reusable_caches(self):
+        def built(tool, stamp):
+            with patch.object(caches.time, "time", return_value=stamp):
+                path = caches.use("xcode", tool, "ios", "arm64", "Debug", root=self.root)
+            project = self.root / "clients/apple/Eroko.xcodeproj"
+            put(path / "info.plist", plistlib.dumps({"WorkspacePath": str(project)}))
+            product = path / "Build/Products/Debug"
+            put(product / "libpark_ffi.a")
+            put(product / "ParkCore.o")
+            return product
+        now = caches.time.time()
+        older = built("26", now - 3600)
+        symbol = put(older / "Eroko.app.dSYM/Contents/symbol")
+        newer = built("27", now - 600)
+        for path in older.parents[2].rglob("*"):
+            os.utime(path, (now - 1000, now - 1000))
+        with patch.object(caches, "LIMIT", 1):
+            self.execute("preview")
+            self.assertTrue((older / "ParkCore.o").is_file())
+            self.assertGreater(self.execute().totals["清理过期缓存"], 0)
+            self.assertFalse((older / "ParkCore.o").exists())
+            self.assertTrue(symbol.is_file())
+            self.assertTrue((newer / "ParkCore.o").is_file())
+            self.assertFalse(self.execute().totals)
+
     def test_inventory_only_never_needs_github(self):
         self.execute("inventory")
         self.assertEqual(self.remote.mock_calls, [])
         self.assert_untouched()
+
+    def test_inventory_separates_managed_referenced_and_other_bytes(self):
+        shared = caches.use("xcode", "27", "ios", "arm64", "Release", root=self.root)
+        external = self.root / "build/rust"
+        legacy = self.root / "test/legacy/spm"
+        for path in (shared, external, legacy):
+            put(path / "compiled.o", b"x" * 16384)
+        with patch.dict(os.environ, CARGO_TARGET_DIR=str(external), XCODE_DERIVED_DATA_PATH=str(shared)):
+            report = self.execute("inventory")
+            sizes = {item.path: item.size for item in caches.scan(self.root)}
+        self.assertEqual(report.managed, sizes[shared])
+        self.assertEqual(report.external, sizes[external])
+        self.assertEqual(report.caches - report.managed - report.external, sizes[legacy])
+        self.assertIn("其他缓存及保留文件", report.render())

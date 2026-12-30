@@ -44,7 +44,7 @@ Use the [build guide](../../BUILD_APPLE.md#首次构建) to compile Eroko from s
 - **Choose sites** · Go to More → Manage sites to enable and reorder sites. Select Check for updates to update compatible plugins independently of the app.
 - **Search across sites** · Search by title, tag or code in Discover, or browse rankings for details and previews.
 - **Follow updates** · Group favorites from different sites together and check Library updates for new chapters. Download works for offline use where supported.
-- **Control your privacy** · Turn on Incognito mode in More. Under Privacy & security, you can lock the app, secure the screen and blur covers.
+- **Control your privacy** · Turn on Incognito mode in More. Under Privacy & security, you can blur covers and use Screen privacy to hide content with or without locking the app.
 
 ## Frequently asked questions
 

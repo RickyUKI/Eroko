@@ -1370,24 +1370,29 @@ extension ProgressSession {
   public func sitePage(
     _ library: SourceLibrary, site: InstalledSite, keyword: String, page: Int, cursor: String?,
     feedKey: String? = nil, values: [String: PluginOptionValue]? = nil, filterSearch: Bool = false, link: URL? = nil, referenceDomain: String? = nil,
-    common: [String: [String: PluginOptionValue]] = [:], confirmation: ManualRead? = nil, revealBlocked: Bool = false
+    common: [String: [String: PluginOptionValue]] = [:], confirmation: ManualRead? = nil, revealBlocked: Bool = false,
+    refresh: Bool = false
   ) async throws -> SiteWorkPage {
-    try await readSitePage(library,site:site,keyword:keyword,page:page,cursor:cursor,feedKey:feedKey,values:values,filterSearch:filterSearch,link:link,referenceDomain:referenceDomain,common:common,confirmation:confirmation,revealBlocked:revealBlocked && site.category == "shortvideo")
+    try await readSitePage(library,site:site,keyword:keyword,page:page,cursor:cursor,feedKey:feedKey,values:values,filterSearch:filterSearch,link:link,referenceDomain:referenceDomain,common:common,confirmation:confirmation,revealBlocked:revealBlocked && site.category == "shortvideo", refresh: refresh)
   }
 
   func readSitePage(
     _ library: SourceLibrary, site: InstalledSite, keyword: String, page: Int, cursor: String?,
     feedKey: String? = nil, values: [String: PluginOptionValue]? = nil, filterSearch: Bool = false, link: URL? = nil, referenceDomain: String? = nil,
-    common: [String: [String: PluginOptionValue]] = [:], confirmation: ManualRead? = nil, revealBlocked: Bool, strictCursor:Bool=false
+    common: [String: [String: PluginOptionValue]] = [:], confirmation: ManualRead? = nil, revealBlocked: Bool, strictCursor:Bool=false,
+    refresh: Bool = false
   ) async throws -> SiteWorkPage {
     var request: [String: Any] = ["page": page]
+    if refresh && page == 1 && cursor == nil { request["refresh"] = true }
     if let cursor { request["cursor"] = cursor }
     request["common"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(common))
     let options = try values.map { try JSONSerialization.jsonObject(with: JSONEncoder().encode($0)) }
     let args: [Any]
     let method: BrowseMethod
     if let referenceDomain, !keyword.isEmpty, site.search != true, site.metadataSearch {
-      let arguments = try JSONSerialization.data(withJSONObject: [keyword, ["category": referenceDomain]])
+      var context: [String: Any] = ["category": referenceDomain]
+      context["refresh"] = request["refresh"]
+      let arguments = try JSONSerialization.data(withJSONObject: [keyword, context])
       let raw = try await siteRead(library, site: site.key, method: .metadataSearch,
                                    arguments: String(decoding: arguments, as: UTF8.self), confirmation: confirmation)
       guard let items = try JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [[String: Any]] else {

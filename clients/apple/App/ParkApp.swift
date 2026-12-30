@@ -201,19 +201,41 @@ struct ErokoApp: App {
     }
 
     func updatePrivacy(_ name: String, enabled: Bool) async {
+        guard name != "appLock", name != "secureScreen" else { return }
+        await savePrivacy { session in
+            try await session.setPrivacyPreference(name, enabled: enabled)
+        }
+    }
+
+    func updateScreenPrivacy(_ mode: ScreenPrivacyMode) async {
+        guard let current = privacy, current.screenPrivacy != mode, !locked else { return }
+        let changesLock = (current.screenPrivacy == .locked) != (mode == .locked)
+        let reason = mode == .locked ? "验证身份以开启应用锁" : "验证身份以关闭应用锁"
+        await savePrivacy(authenticationReason: changesLock ? reason : nil) { session in
+            try await session.setScreenPrivacy(mode, from: current)
+        }
+    }
+
+    private func savePrivacy(authenticationReason: String? = nil,
+                             _ save: (ProgressSession) async throws -> Void) async {
         guard !busy else { return }
         busy = true
         failed = false
         defer { busy = false }
         do {
-            if name == "appLock", enabled, privacy?.appLock != true {
-                guard try await authenticateOwner(reason: "验证身份以开启应用锁") else { failed = true; return }
+            if let authenticationReason {
+                guard try await authenticateOwner(reason: authenticationReason) else { failed = true; return }
             }
             let session = try await ProgressSession.openApplicationLibrary()
             do {
-                try await session.setPrivacyPreference(name, enabled: enabled)
+                try await save(session)
                 privacy = try await session.privacySettings()
-            } catch { await session.close(); throw error }
+            } catch {
+                // Re-read both flags in case only the first write succeeded.
+                if authenticationReason != nil { privacy = try? await session.privacySettings() }
+                await session.close()
+                throw error
+            }
             await session.close()
         } catch let error as LAError where [.userCancel, .systemCancel, .appCancel].contains(error.code) {
             return
@@ -320,12 +342,11 @@ struct ErokoApp: App {
                     .onChange(of: phase) { tryAutomaticUnlock() }
                     .onChange(of: access.busy) { tryAutomaticUnlock() }
                 } else if settings.onboarded != true {
-                    let obscured = (inactive || captured) && (settings.secureScreen == true || settings.appLock == true)
+                    let obscured = (inactive || captured) && settings.screenPrivacy != .off
                     AppleOnboardingPanel(access: access)
                         .opacity(obscured ? 0 : 1).accessibilityHidden(obscured).allowsHitTesting(!obscured)
                 } else {
-                    let hide = (inactive && (settings.secureScreen == true || settings.appLock == true))
-                        || (captured && (settings.secureScreen == true || settings.appLock == true))
+                    let hide = (inactive || captured) && settings.screenPrivacy != .off
                     LibraryWindow(access: access, group: $group, destination: $destination)
                         .environment(\.blurCovers, settings.blurCovers == true)
                         .environment(\.autoTranslateContent, settings.autoTranslateContent == true)

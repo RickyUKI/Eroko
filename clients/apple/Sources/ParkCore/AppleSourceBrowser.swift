@@ -1324,6 +1324,7 @@ final class AppleSourceBrowser: SourceBrowser, @unchecked Sendable {
       const redirect = isolatedImage || p.redirect === 'error' ? 'manual' : 'follow';
       const r = await fetch(p.url, {
         method: p.method, headers: p.headers, body: p.body ?? undefined,
+        cache: p.refreshListing === true && !isolatedImage ? 'no-cache' : 'default',
         credentials: isolatedImage ? 'same-origin' : (p.credentials || 'include'), redirect,
         signal: controller.signal
       });

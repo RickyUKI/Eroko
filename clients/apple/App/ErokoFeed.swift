@@ -12,11 +12,18 @@ import ParkCore
     var problem: String?
     var pendingConfirmation: ManualRead?
     private(set) var waitingForRefresh = false
+    // Replacing a shelf snapshot is automatic. Only an explicit refresh (or
+    // a retry of it) should ask plugins to revalidate their first page.
+    private(set) var manualRefresh = false
+    @ObservationIgnored private var pull: AsyncStream<Void>.Continuation?
     @ObservationIgnored private var completed: Int?
     @ObservationIgnored private var refreshing = false
     @ObservationIgnored private(set) var userRetry = false
 
     func request(_ kind: Request) {
+        if kind == .refresh && loading { return }
+        if kind == .next && (loading || !window.hasNext || problem != nil) { return }
+        endPull()
         if kind != .retry { pendingConfirmation = nil }
         waitingForRefresh = false
         switch kind {
@@ -24,10 +31,11 @@ import ParkCore
             window = DiscoveryWindow()
             badges.removeAll()
             refreshing = false
+            manualRefresh = false
         case .refresh:
             refreshing = true
+            manualRefresh = true
         case .next:
-            guard !loading, window.hasNext else { return }
             window.resume()
         case .retry: break
         }
@@ -37,7 +45,20 @@ import ParkCore
         loading = true
     }
 
+    func waitForPull() async {
+        guard manualRefresh, loading, pull == nil else { return }
+        let (stream, continuation) = AsyncStream<Void>.makeStream()
+        pull = continuation
+        for await _ in stream { break }
+    }
+
+    private func endPull() {
+        pull?.finish()
+        pull = nil
+    }
+
     func stop() {
+        endPull()
         ticket &+= 1
         completed = ticket
         problem = "请求已取消"
@@ -52,7 +73,9 @@ import ParkCore
     }
 
     func finish(_ token: Int) {
-        guard token == ticket, !Task.isCancelled || completed == token else { return }
+        guard token == ticket else { return }
+        endPull()
+        guard !Task.isCancelled || completed == token else { return }
         loading = false
         if completed != token, problem == nil { problem = "请求已取消" }
         completed = token
@@ -65,6 +88,8 @@ import ParkCore
 
     func settle(_ token: Int) {
         guard token == ticket else { return }
+        endPull()
+        manualRefresh = false
         completed = token
         loading = false
     }
@@ -100,10 +125,13 @@ import ParkCore
     func commit(_ result: SiteWorkPage, matches: [SiteWork], token: Int,
                 session: ProgressSession, source: String, incognito: Bool) async {
         guard token == ticket, !Task.isCancelled else { return }
-        let retain = refreshing && matches.isEmpty && result.hasNext
+        // An authoritative empty first page must allow the automatic footer
+        // to load the next page even if the old list filled the screen.
+        let retain = refreshing && !manualRefresh && matches.isEmpty && result.hasNext
         if refreshing && !retain || incognito { badges.removeAll() }
         window.accept(matches, page: result, replacing: refreshing, emptyLimit: 4, preserveEmpty: retain)
         refreshing = false
+        manualRefresh = false
         completed = token
         await loadBadges(matches, token: token, session: session, source: source, incognito: incognito)
     }
@@ -182,6 +210,10 @@ import ParkCore
     startInSearch || (savingMode.searchOnlySources && startingLink == nil && referenceDomain == nil)
   }
   private var awaitingSearch: Bool { searchOnly && (site.search != true || keyword.isEmpty && !filterSearch) }
+  private var canRefresh: Bool {
+    showsResults && !model.loading && !awaitingSearch &&
+      (!keyword.isEmpty || filterSearch || startingLink != nil || feed != nil)
+  }
   private var searching: Bool { searchOnly || !keyword.isEmpty || filterSearch || startingLink != nil }
   private var scope: String { !searching ? "feed:" + (feed ?? "") : "search" }
   private var commonRules: [String: SiteCommonRule] {
@@ -340,7 +372,12 @@ import ParkCore
         ParkSiteAvatar(key: site.key, name: site.name ?? site.key, brandColor: site.brandColor, size: 38)
         VStack(alignment: .leading, spacing: 3) {
           Text(site.name ?? site.key).font(.title3.bold()).lineLimit(2).minimumScaleFactor(0.85)
-          if let selected = categorySelection {
+          if model.manualRefresh && model.loading {
+            HStack(spacing: 5) {
+              ProgressView().controlSize(.mini)
+              Text(tr("正在刷新…")).font(.caption.weight(.medium)).lineLimit(1)
+            }.foregroundStyle(.secondary).accessibilityElement(children: .combine)
+          } else if let selected = categorySelection {
             Text(selected.title).font(.caption.weight(.medium)).foregroundStyle(.secondary).lineLimit(2)
           } else if let category, !textSize.isAccessibilityCategory {
             Label(tr(category.label), systemImage: category.symbol)
@@ -350,9 +387,13 @@ import ParkCore
         Spacer(minLength: 0)
         TranslationControls(page: translationPage, tr: tr, compact: true).parkRoundButton()
         Menu {
-          Button { refreshResults() } label: { Label(tr("刷新"), systemImage: "arrow.clockwise") }
-            .accessibilityIdentifier("site-results-refresh")
-            .disabled(model.loading || awaitingSearch || (keyword.isEmpty && !filterSearch && startingLink == nil && feed == nil))
+          if model.manualRefresh && model.loading {
+            Button { model.stop() } label: { Label(tr("取消"), systemImage: "xmark") }
+          } else {
+            Button { refreshResults() } label: { Label(tr("刷新"), systemImage: "arrow.clockwise") }
+              .accessibilityIdentifier("site-results-refresh")
+              .disabled(!canRefresh)
+          }
           if catalog?.hasSettings == true {
             Button { settingsPanel = .settings } label: { Label(tr("站点设置"), systemImage: "gearshape") }
           }
@@ -563,6 +604,9 @@ import ParkCore
     return ScrollView {
       LazyVStack(alignment: .leading, spacing: 12) {
         resultControls
+        if model.manualRefresh && model.problem != nil {
+          loadState(count: visible.count).padding(.horizontal, ParkGap.page)
+        }
         if visible.isEmpty && model.loading {
           loadState(count: 0).padding(.horizontal, ParkGap.page)
           if !useList {
@@ -574,10 +618,16 @@ import ParkCore
             if useList { rows(visible).padding(.horizontal, ParkGap.page) }
             else { grid(visible, aspect: aspect, columns: columns).padding(.horizontal, ParkGap.page) }
           }
-          loadState(count: visible.count).padding(.horizontal, ParkGap.page)
+          if !model.manualRefresh {
+            loadState(count: visible.count).padding(.horizontal, ParkGap.page)
+          }
         }
       }.padding(.top, 4).padding(.bottom, 24)
-    }.parkPosition($topWorkID).parkScroll()
+    }.parkPosition($topWorkID).parkScroll().refreshable {
+      guard canRefresh else { return }
+      refreshResults()
+      await model.waitForPull()
+    }
   }
 
   private func closeDetail() {
@@ -626,6 +676,7 @@ import ParkCore
     .task(id: showsResults ? model.ticket : nil) { [attempt = model.ticket] in
       guard showsResults, model.start(attempt) else { return }
       defer { model.finish(attempt) }
+      let refreshing = model.manualRefresh
       let userRetry = model.userRetry && !preparingFilters
       do {
         var requestKeyword = keyword
@@ -711,7 +762,7 @@ import ParkCore
           return try await session.sitePage(
             library, site: site, keyword: requestKeyword, page: number, cursor: token, feedKey: feed,
             values: requestValues, filterSearch: requestFilterSearch, link: startingLink, referenceDomain: referenceDomain,
-            common: common, confirmation: ticket)
+            common: common, confirmation: ticket, refresh: refreshing)
         }
         let result: SiteWorkPage
         if site.key == "konachan", !userRetry {
@@ -728,9 +779,18 @@ import ParkCore
         try Task.checkCancellation()
         guard model.ticket == attempt, scope == requestedScope else { return }
         let matching = SiteWork.withinDays(result.items, dateRanges[requestedScope])
+        let previous = refreshing ? model.window.firstPage : nil
         await model.commit(result, matches: matching, token: attempt, session: session,
                            source: site.key, incognito: incognito)
-      } catch { if !Task.isCancelled && model.ticket == attempt { model.problem = siteMessage(error) } }
+        if let previous, !Task.isCancelled, model.ticket == attempt, scope == requestedScope, showsResults {
+          let unchanged = previous.elementsEqual(model.window.firstPage, by: SiteWork.sameCard)
+          ParkToastCenter.shared.show(tr(unchanged ? "已刷新，暂无变化" : "已更新"))
+        }
+      } catch {
+        guard !Task.isCancelled, model.ticket == attempt else { return }
+        model.problem = siteMessage(error)
+        if refreshing && showsResults { ParkToastCenter.shared.show(tr("刷新失败，请重试")) }
+      }
     }.siteConfirmation(prompt, tr: tr)
     .parkFullScreen(isPresented: $showShorts) {
       ShortVideoSequence(session: session, library: library, site: site, initialID: shortStart,
@@ -836,6 +896,7 @@ import ParkCore
   }
 
   private func refreshResults() {
+    guard canRefresh else { return }
     preparingFilters = false
     model.request(.refresh)
   }

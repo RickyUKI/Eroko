@@ -7,6 +7,7 @@ import hashlib
 import json
 import math
 import os
+import plistlib
 import re
 import stat
 import subprocess
@@ -19,6 +20,7 @@ ROOT = Path(__file__).resolve().parents[1]
 LIMIT = 30_000_000_000
 STALE = 30 * 86400
 MARK = ".eroko-cache.json"
+REFERENCED = "当前构建环境正在引用"
 KINDS = ("cargo", "swiftpm", "xcode", "toolchain")
 ENV_PATHS = ("CARGO_TARGET_DIR", "CARGO_HOME", "RUSTUP_HOME", "SWIFTPM_BUILD_DIR",
              "XCODE_DERIVED_DATA_PATH", "DERIVED_DATA_DIR", "DEVELOPER_DIR", "SDKROOT")
@@ -30,7 +32,9 @@ class Cache:
     size: int
     reason: str | None = None
     note: str | None = None
+    kind: str | None = None
     _stamp: tuple | None = field(default=None, repr=False, compare=False)
+    _replacement: tuple | None = field(default=None, repr=False, compare=False)
 
     def unchanged(self, root: Path) -> bool:
         """Only a still-owned, still-disposable entry may reach the removal step."""
@@ -38,6 +42,14 @@ class Cache:
             return False
         try:
             current = _read(self.path, root.resolve())
+            if self.kind in ("xcode", "swiftpm") and apple_output(self.path, root) != self.kind:
+                return False
+            if self._replacement:
+                path, stamp, products = self._replacement
+                other = _read(path, root.resolve())
+                if (not other or other[1] != stamp or built_products(path, root, self.kind) != products
+                        or built_products(self.path, root, self.kind) != products):
+                    return False
             return bool(current and current[1] == self._stamp and not _active(self.path))
         except (OSError, RuntimeError):
             return False
@@ -158,6 +170,82 @@ def _folders(base):
                 yield child
 
 
+def apple_output(path, root):
+    """Recognise this checkout's actual Xcode/SwiftPM output, not just a folder name."""
+    if path.resolve() != path or not path.is_dir():
+        return None
+    # Only accept the main project or a project staged in this same release.
+    managed = path.parent == root / "test/build-caches"
+    base = root / "test" if managed else path.parent
+    try:
+        for name in ("info.plist", "manifest.pif"):
+            metadata = path / name
+            if metadata.is_symlink() or not metadata.is_file() or metadata.stat().st_size > 4_000_000:
+                continue
+            if name == "info.plist":
+                kind = "xcode"
+                project = Path(plistlib.loads(metadata.read_bytes())["WorkspacePath"])
+                if project.name not in ("Eroko.xcodeproj", "Probe.xcodeproj", "coreonly"):
+                    return None
+            else:
+                kind = "swiftpm"
+                entry = json.loads(metadata.read_bytes())[0]["contents"]
+                if (entry["name"] != "ParkCore" or not (path / "CACHEDIR.TAG").is_file()
+                        or not (path / "workspace-state.json").is_file()):
+                    return None
+                project = Path(entry["path"])
+            if project.resolve() == project and (project.is_relative_to(base)
+                                                  or project.is_relative_to(root / "clients/apple")):
+                return kind
+    except (OSError, ValueError, TypeError, IndexError, KeyError, plistlib.InvalidFileException):
+        return None
+    return None
+
+
+def built_products(path, root, kind):
+    """Require matching actual build destinations as well as the registered cache key."""
+    if apple_output(path, root) != kind:
+        return ()
+    products = []
+    for part in apple_parts(path, kind):
+        if part.name == "ParkCore.o" and part.is_file() and part.stat().st_size:
+            library = part.with_name("libpark_ffi.a")
+            if library.is_file() and not library.is_symlink() and library.stat().st_size:
+                products.append(part.parent.name)
+    return tuple(sorted(products))
+
+
+def apple_parts(path, kind):
+    """Rebuildable leaves only. Never include packages, apps, signing data or result bundles."""
+    build = path / ("out" if kind == "swiftpm" else "Build")
+    modules = build if kind == "swiftpm" else path
+    parts = [modules / n for n in ("CompilationCache.noindex", "Index.noindex", "ModuleCache.noindex",
+                                   "SDKExplicitPrecompiledModules", "SDKStatCaches.noindex")]
+    parts.append(build / "Intermediates.noindex")
+    if kind == "swiftpm":
+        parts.append(build / "v5")
+    for config in _folders(build / "Products"):
+        if re.fullmatch(r"(Debug|Release)(-iphoneos|-iphonesimulator)?", config.name):
+            parts.extend(config / n for n in ("libpark_ffi.a", "libParkCore.a", "ParkCore.o",
+                                              "ParkCore.swiftmodule", "ParkCoreTests.swiftmodule",
+                                              "Eroko.swiftmodule", "Probe.swiftmodule", "ParkCoreTests.xctest"))
+    for item in parts:
+        if item.exists() and item.resolve() == item:
+            yield item
+
+
+def release_scratch(root, directory):
+    """Discover local per-release scratch paths independently of the upgrade receipt."""
+    if directory.parent != root / "test" or not re.fullmatch(r"release[0-9]+", directory.name):
+        return
+    for path in _folders(directory):
+        if not re.fullmatch(r"(derived|spm)(-[a-zA-Z0-9_-]+)?", path.name) or _active(path):
+            continue
+        kind = apple_output(path, root)
+        if kind:
+            yield path, kind
+
+
 def _roots(root):
     yield from (root / name for name in ("target", "build/rust", "test/apple-derived", "clients/apple/.build"))
     yield from _folders(root / "test/build-caches")
@@ -190,6 +278,20 @@ def _roots(root):
         elif any((path / marker).is_file() for marker in (
                 ".rustc_info.json", "CACHEDIR.TAG", "workspace-state.json", "info.plist")):
             yield path
+
+
+def build_references(root):
+    """Remember environment-selected roots even if finish runs in a different shell.
+
+    This local-only list is never a source of removal paths.
+    """
+    return sorted({str(p) for p in _roots(root) if p.is_dir() and p.resolve() == p and _active(p)})
+
+
+def protected_references(root, recorded):
+    # Receipt values can only protect paths discovered independently on this machine.
+    selected = set(recorded)
+    return {p for p in _roots(root) if str(p) in selected}
 
 
 def _measure(path, seen):
@@ -225,6 +327,7 @@ def scan(root: Path, *, now: float | None = None) -> list[Cache]:
     root = root.resolve()
     now = time.time() if now is None else now
     caches, spare, seen = [], [], set()
+    variants = {}
     paths = sorted(set(_roots(root)), key=lambda p: (len(p.parts), str(p)))
     for path in paths:
         if not path.is_dir() or path.resolve() != path or any(path.is_relative_to(c.path) for c in caches):
@@ -234,14 +337,20 @@ def scan(root: Path, *, now: float | None = None) -> list[Cache]:
         caches.append(cache)
         record = _read(path, root)
         if not record:
-            cache.note = ("30 天内未发现文件更新，使用情况待核实"
-                          if newest and now - newest >= STALE else "未登记或外部缓存，仅统计")
+            if _active(path):
+                cache.note = REFERENCED
+            else:
+                cache.note = ("30 天内未发现文件更新，使用情况待核实"
+                              if newest and now - newest >= STALE else "未登记或外部缓存，仅统计")
             continue
         data, cache._stamp = record
+        cache.kind = data["key"][0]
         if not safe or data["used"] > now:
             cache.note = "无法安全核实缓存"
-        elif _active(path):
-            cache.note = "当前构建环境正在引用"
+            continue
+        referenced = _active(path)
+        if referenced:
+            cache.note = REFERENCED
         elif data["state"] == "retired":
             cache.reason = "已明确退役"
         elif data["state"] == "spare":
@@ -249,8 +358,28 @@ def scan(root: Path, *, now: float | None = None) -> list[Cache]:
                 cache.reason = "冗余缓存已满 30 天未使用"
             else:
                 spare.append((max(data["used"], newest), cache))
-        elif now - max(data["used"], newest) >= STALE:
-            cache.note = "满 30 天未使用的候选，待核对主用依赖"
+        else:
+            last = max(data["used"], newest)
+            if now - last >= STALE:
+                cache.note = "满 30 天未使用的候选，待核对主用依赖"
+        kind, _, *configuration = data["key"]
+        if data["state"] == "active" and kind in ("xcode", "swiftpm"):
+            products = built_products(path, root, kind)
+            if products:
+                variants.setdefault((kind, *configuration, products), []).append(
+                    (data["used"], max(data["used"], newest), cache, referenced))
+    # Only superseded Apple toolchains for an identical target can become automatic spares.
+    for key, group in variants.items():
+        used, _, replacement, _ = max(group, key=lambda row: row[0])
+        for _, last, cache, referenced in group:
+            if referenced or last >= used:
+                continue
+            cache._replacement = (replacement.path, replacement._stamp, key[-1])
+            cache.note = None
+            if now - last >= STALE:
+                cache.reason = "同配置旧工具链缓存满 30 天未用"
+            else:
+                spare.append((last, cache))
     remaining = sum(c.size for c in caches if not c.reason)
     for _, cache in sorted(spare, key=lambda row: row[0]):
         if remaining <= LIMIT:

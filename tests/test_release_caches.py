@@ -1,4 +1,5 @@
 import os
+import plistlib
 import tempfile
 import time
 import unittest
@@ -111,6 +112,58 @@ class CacheTests(unittest.TestCase):
             self.assertTrue(rows[oldest].reason)
             self.assertFalse(rows[newer].reason)
             self.assertFalse(rows[current].reason)
+
+    def xcode(self, version, *, platform="ios", built=True):
+        location = self.use("xcode", version, platform, "arm64", "Release")
+        project = self.root / "clients/apple/Eroko.xcodeproj"
+        (location / "info.plist").write_bytes(plistlib.dumps({"WorkspacePath": str(project)}))
+        if built:
+            result = location / "Build/Products/Release-iphoneos"
+            result.mkdir(parents=True)
+            for name in ("libpark_ffi.a", "ParkCore.o"):
+                (result / name).write_bytes(b"demo")
+        return location
+
+    def test_replacement_requires_a_completed_build_with_matching_configuration(self):
+        old = self.xcode("26")
+        self.now += 60
+        self.xcode("27", platform="simulator")
+        self.xcode("27", built=False)
+        self.assertIsNone(self.paths(31)[old].reason)
+        latest = self.xcode("27")
+        self.assertIsNone(self.paths()[old].reason)
+        self.assertIn("30", self.paths(31)[old].reason)
+        with patch.object(cache, "LIMIT", 1):
+            pick = self.paths()[old]
+            self.assertTrue(pick.unchanged(self.root))
+            with patch.dict(os.environ, XCODE_DERIVED_DATA_PATH=str(old)):
+                self.assertFalse(pick.unchanged(self.root))
+                self.assertFalse(self.paths()[old].reason)
+            (latest / "Build/Products/Release-iphoneos/ParkCore.o").unlink()
+            self.assertFalse(pick.unchanged(self.root))
+            self.assertFalse(self.paths()[old].reason)
+
+    def test_foreign_workspace_blocks_managed_apple_cleanup(self):
+        target = self.xcode("26")
+        cache.mark(target, "retired", root=self.root)
+        pick = self.paths()[target]
+        self.assertTrue(pick.unchanged(self.root))
+        (target / "info.plist").write_bytes(plistlib.dumps({"WorkspacePath": "/other/Eroko.xcodeproj"}))
+        self.assertFalse(pick.unchanged(self.root))
+        self.assertFalse(self.paths()[target].unchanged(self.root))
+
+    def test_real_build_destinations_must_match_even_when_keys_agree(self):
+        old = self.xcode("26")
+        self.now += 60
+        new = self.xcode("27")
+        with patch.dict(os.environ, XCODE_DERIVED_DATA_PATH=str(new)):
+            pick = self.paths(31)[old]
+            self.assertTrue(pick.unchanged(self.root))
+            self.assertIsNone(self.paths(31)[new].reason)
+            device = new / "Build/Products/Release-iphoneos"
+            device.rename(device.with_name("Release-iphonesimulator"))
+            self.assertFalse(pick.unchanged(self.root))
+            self.assertIsNone(self.paths(31)[old].reason)
 
     def test_legacy_and_external_paths_are_read_only(self):
         names = ["target", "build/rust", "clients/apple/.build", "test/apple-derived",

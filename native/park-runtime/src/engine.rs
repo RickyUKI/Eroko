@@ -52,6 +52,7 @@ pub struct Invocation {
     pub(crate) read_scope: Option<std::sync::Arc<park_net::ReadScope>>,
     pub(crate) installed_digest: Option<Arc<str>>,
     pub(crate) browser_read: Option<Arc<BrowserRead>>,
+    pub(crate) refresh_listing: bool,
     deadline: Instant,
 }
 impl Invocation {
@@ -61,6 +62,7 @@ impl Invocation {
             read_scope: None,
             installed_digest: None,
             browser_read: None,
+            refresh_listing: false,
             deadline: Instant::now() + timeout,
         }
     }
@@ -70,6 +72,7 @@ impl Invocation {
             read_scope: None,
             installed_digest: None,
             browser_read: None,
+            refresh_listing: false,
             deadline: Instant::now() + timeout,
         }
     }
@@ -408,6 +411,13 @@ impl SourceRuntime {
         }
         // A prerequisite account.status on the same budget gets no document grant.
         call.browser_read = self.browser_read(method, args, &call);
+        // Scope cache revalidation to this explicit list read, never to the
+        // account check, a later page or another call in a reused engine.
+        call.refresh_listing =
+            matches!(method, "feed" | "search" | "searchLink" | "metadataSearch")
+                && args.last().is_some_and(|request| {
+                    request["refresh"] == true && request["page"].as_u64().unwrap_or(1) == 1
+                });
         *self.active.borrow_mut() = call.clone();
         let result = self.context.with(|ctx| -> rquickjs::Result<String> {
             let invoke: Function =

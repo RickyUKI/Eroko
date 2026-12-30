@@ -481,6 +481,9 @@ impl NativeHost {
             "timeoutMs": timeout.as_millis().min(u128::from(u32::MAX)),
             "responseType": args["responseType"],
         });
+        if call.refresh_listing && method == Method::GET {
+            payload["refreshListing"] = json!(true);
+        }
         let replay = call
             .read_scope
             .as_ref()

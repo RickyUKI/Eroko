@@ -1,5 +1,5 @@
 //! Packaged upgrades never touch private state. Hosts that do not opt into
-//! manifest validation keep five byte-pinned transitions.
+//! manifest validation only accept explicitly reviewed byte-pinned transitions.
 use super::*;
 use sha2::{Digest, Sha256};
 
@@ -16,8 +16,15 @@ const PATCHES: &[Patch] = &[
         key: "gamcore",
         before: "0.0.4",
         old_hash: "d4bf11d12ad1dc891530e56848fef053533e6d76beb0ca3a32be9e024e4b3178",
-        after: "0.0.5",
-        new_hash: "45e169e6ecfc320e13a1e748eee70f5ef9664d74f4f03636cad051dc131ddac8",
+        after: "0.0.6",
+        new_hash: "c4b61d287578d3ba2910d700b7b27ea4ee16dc18c9ba11e1a5226cd5f57dc2ac",
+    },
+    Patch {
+        key: "gamcore",
+        before: "0.0.5",
+        old_hash: "45e169e6ecfc320e13a1e748eee70f5ef9664d74f4f03636cad051dc131ddac8",
+        after: "0.0.6",
+        new_hash: "c4b61d287578d3ba2910d700b7b27ea4ee16dc18c9ba11e1a5226cd5f57dc2ac",
     },
     Patch {
         key: "catalog-fc2",
@@ -332,8 +339,14 @@ mod tests {
         let mut index = json!({"sources":[]});
         let mut list = json!({"sources":[],"removedOfficial":["removed"]});
         let mut states = Vec::new();
+        // One installed file per source, even when multiple versions can upgrade.
+        let mut installed = Vec::new();
         for patch in PATCHES {
             let name = format!("{}.js", patch.key);
+            if hash(&fs::read(old.join(&name)).unwrap()) != patch.old_hash {
+                continue;
+            }
+            installed.push(patch);
             fs::copy(old.join(&name), scripts.join(&name)).unwrap();
             index["sources"]
                 .as_array_mut()
@@ -352,12 +365,13 @@ mod tests {
             .unwrap();
             states.push((state.clone(), fs::read(root.join(state)).unwrap()));
         }
+        assert_eq!(installed.len(), 5, "expected all five original scripts");
         put_json(root, "sources.json", &list).unwrap();
         // Mismatched packages must not be installed.
         seed(root, &index, |_| Some(b"bad".to_vec())).unwrap();
         assert_eq!(registry(root).unwrap(), list);
         seed(root, &index, |name| fs::read(package().join(name)).ok()).unwrap();
-        for (i, patch) in PATCHES.iter().enumerate() {
+        for (i, patch) in installed.iter().enumerate() {
             list["sources"][i]["version"] = patch.after.into();
             list["sources"][i]["sha256"] = patch.new_hash.into();
             assert_eq!(

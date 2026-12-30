@@ -82,6 +82,10 @@ public enum DataSavingMode: String, Sendable {
     public var searchOnlySources: Bool { self == .searchOnly }
 }
 
+public enum ScreenPrivacyMode: Hashable, Sendable {
+    case off, hidden, locked
+}
+
 public struct LibraryPrivacy: Decodable, Sendable {
     public let adultConfirmed: Bool?
     public let onboarded: Bool?
@@ -116,9 +120,29 @@ public struct LibraryPrivacy: Decodable, Sendable {
         adultConfirmed == true ? max(0, subscriptionUpdateHours ?? 6) : 0
     }
 
+    // Old backups may have either or both flags. A lock always implies masking.
+    public var screenPrivacy: ScreenPrivacyMode {
+        if appLock == true { return .locked }
+        return secureScreen == true ? .hidden : .off
+    }
+
+    public var showsSubscriptionTitles: Bool {
+        screenPrivacy == .off && subscriptionNotificationPreview == true
+    }
+
+    func applyScreenPrivacy(_ mode: ScreenPrivacyMode, save: (String, Bool) throws -> Void) rethrows {
+        guard mode != screenPrivacy else { return }
+        // Set the requested masking first. If saving fails, the lock remains enabled.
+        if mode != .locked, (secureScreen == true) != (mode == .hidden) {
+            try save("secureScreen", mode == .hidden)
+        }
+        if (appLock == true) != (mode == .locked) {
+            try save("appLock", mode == .locked)
+        }
+    }
+
     public func permitsNotificationPresentation(includesPreview: Bool) -> Bool {
-        permitsSubscriptionNotification && (!includesPreview ||
-            (subscriptionNotificationPreview == true && appLock != true && secureScreen != true))
+        permitsSubscriptionNotification && (!includesPreview || showsSubscriptionTitles)
     }
 
     public var permitsSubscriptionNotification: Bool {
@@ -602,6 +626,14 @@ public actor ProgressSession {
             throw CocoaError(.coderInvalidValue)
         }
         try await run { store, _ in try store.savePreference(name: name, json: enabled ? "true" : "false") }
+    }
+
+    public func setScreenPrivacy(_ mode: ScreenPrivacyMode, from original: LibraryPrivacy) async throws {
+        try await run { store, _ in
+            try original.applyScreenPrivacy(mode) { name, enabled in
+                try store.savePreference(name: name, json: String(enabled))
+            }
+        }
     }
 
     public static func proxySummary(_ value: String) -> String? {

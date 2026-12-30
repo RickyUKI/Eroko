@@ -44,7 +44,7 @@ Sigue la [guía de compilación](../../BUILD_APPLE.md#首次构建) para compila
 - **Elige tus sitios** · Activa y ordena los sitios que usas en «Gestionar sitios». En «Buscar actualizaciones» puedes actualizar los plugins compatibles por separado.
 - **Busca en varios sitios** · En «Explorar», busca por título, etiqueta o código. También puedes abrir una obra desde «Rankings» para ver su ficha y una vista previa.
 - **Organiza tus favoritos** · Agrupa obras de distintos sitios en «Favoritos» y consulta los capítulos nuevos en «Actualizaciones de la biblioteca». Descarga las obras que lo permitan para abrirlas sin conexión.
-- **Configura tu privacidad** · Activa el «Modo incógnito» en «Más». En «Privacidad y seguridad» puedes configurar «Bloqueo de la app», «Pantalla segura» y «Difuminar portadas».
+- **Configura tu privacidad** · Activa el «Modo incógnito» en «Más». En «Privacidad y seguridad» puedes difuminar las portadas y usar «Privacidad de pantalla» para ocultar el contenido con o sin bloqueo de la app.
 
 ## Preguntas frecuentes
 

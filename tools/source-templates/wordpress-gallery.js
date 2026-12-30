@@ -170,8 +170,9 @@
   async function popular(source, req, path) {
     const filters = req.options || {}, params = filtersFor(source, filters);
     const cacheKey = path + JSON.stringify(params), cached = popularCache.get(cacheKey);
+    const page = pageNumber(req.page), refresh = page === 1 && req.refresh === true;
     let ordered;
-    if (cached && Date.now() - cached.time < 60 * 1000) ordered = cached.items;
+    if (!refresh && cached && Date.now() - cached.time < 60 * 1000) ordered = cached.items;
     else {
       const html = await source.http.text(SITE.home + path), slugs = popularSlugs(html), data = [];
       // Bounded REST batches avoid fetching dozens of full gallery bodies in one response.
@@ -185,7 +186,7 @@
       popularCache.delete(cacheKey); popularCache.set(cacheKey, {time: Date.now(), items: ordered});
       while (popularCache.size > 12) popularCache.delete(popularCache.keys().next().value);
     }
-    const page = pageNumber(req.page), totalPages = Math.max(1, Math.ceil(ordered.length / PAGE_SIZE));
+    const totalPages = Math.max(1, Math.ceil(ordered.length / PAGE_SIZE));
     return {items: ordered.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE), page, total: ordered.length, totalPages, hasNext: page < totalPages};
   }
 // END POPULAR

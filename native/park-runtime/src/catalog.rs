@@ -906,6 +906,37 @@ mod tests {
     }
 
     #[test]
+    fn manual_listing_refresh_revalidates_only_the_requested_first_page() {
+        let directory = tempfile::tempdir().unwrap();
+        let (catalog, _, gate) = challenge_catalog(
+            directory.path(),
+            "konachan",
+            include_str!("../../../assets/sources/konachan.js"),
+        );
+        for (method, request, expected) in [
+            ("feed", serde_json::json!({"page":1,"refresh":true}), true),
+            ("feed", serde_json::json!({"page":1}), false),
+            (
+                "search",
+                serde_json::json!({"page":1,"keyword":"sky","refresh":true}),
+                true,
+            ),
+            ("feed", serde_json::json!({"page":2,"refresh":true}), false),
+        ] {
+            let mut args = vec![request];
+            if method == "feed" {
+                args.insert(0, "latest".into());
+            }
+            catalog.invoke("konachan", method, &args, call()).unwrap();
+            let mut calls = gate.0.lock().unwrap();
+            assert_eq!(calls.len(), 1);
+            let payload = calls.pop().unwrap();
+            assert_eq!(payload["refreshListing"] == true, expected);
+            assert!(!payload["url"].as_str().unwrap().contains("refresh"));
+        }
+    }
+
+    #[test]
     fn konachan_consumes_the_visible_post_list_without_another_request() {
         let directory = tempfile::tempdir().unwrap();
         let (mut catalog, digest, gate) = challenge_catalog(

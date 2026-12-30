@@ -25,21 +25,40 @@ import SwiftUI
         }
     }
 
-    @ViewBuilder
-    private func privacyToggle(_ title: String, icon: String, key: String, enabled: Bool) -> some View {
-        Toggle(isOn: Binding(get: { enabled }, set: { value in
-            Task { await access.updatePrivacy(key, enabled: value) }
-        })) {
+    private func privacyIcon(_ name: String) -> some View {
+        Image(systemName: name).font(.headline)
+            .foregroundStyle(NextTheme.tint(scheme))
+            .frame(width: 38, height: 38)
+            .background(NextTheme.tint(scheme).opacity(0.12), in: Circle())
+            .accessibilityHidden(true)
+    }
+
+    private var privacyOptions: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Toggle(isOn: Binding(
+                get: { access.privacy?.blurCovers == true },
+                set: { value in Task { await access.updatePrivacy("blurCovers", enabled: value) } }
+            )) {
+                HStack(spacing: 14) {
+                    privacyIcon("eye.slash")
+                    Text(access.tr("模糊封面")).fixedSize(horizontal: false, vertical: true)
+                }
+            }.toggleStyle(.switch).tint(NextTheme.accent).frame(minHeight: 58)
+            Divider()
             HStack(spacing: 14) {
-                Image(systemName: icon).font(.headline)
-                    .foregroundStyle(NextTheme.tint(scheme))
-                    .frame(width: 38, height: 38)
-                    .background(NextTheme.tint(scheme).opacity(0.12), in: Circle())
-                    .accessibilityHidden(true)
-                Text(access.tr(title)).font(.body).fixedSize(horizontal: false, vertical: true)
-            }
-        }
-        .toggleStyle(.switch).tint(NextTheme.accent).frame(minHeight: 58)
+                privacyIcon("rectangle.on.rectangle.slash")
+                let label = Text(access.tr("屏幕隐私保护")).accessibilityHidden(true)
+                let picker = ScreenPrivacyPicker(access: access).labelsHidden().frame(minHeight: 44)
+                ViewThatFits(in: .horizontal) {
+                    HStack { label; Spacer(minLength: 8); picker }
+                    VStack(alignment: .leading, spacing: 0) {
+                        label.fixedSize(horizontal: false, vertical: true)
+                        picker
+                    }
+                }
+            }.frame(minHeight: 58)
+            ScreenPrivacyHint(access: access)
+        }.padding(16).background(NextTheme.paper(scheme), in: RoundedRectangle(cornerRadius: 24))
     }
 
     private func interests(width: CGFloat) -> some View {
@@ -167,13 +186,7 @@ import SwiftUI
                         Text(access.tr("应用本身不存放内容，作品都来自你启用的站点。")).fixedSize(horizontal: false, vertical: true)
                     }.font(.subheadline).foregroundStyle(NextTheme.muted(scheme))
                 } else {
-                    VStack(spacing: 5) {
-                        privacyToggle("模糊封面", icon: "eye.slash", key: "blurCovers", enabled: access.privacy?.blurCovers == true)
-                        Divider()
-                        privacyToggle("安全屏幕", icon: "rectangle.on.rectangle.slash", key: "secureScreen", enabled: access.privacy?.secureScreen == true)
-                        Divider()
-                        privacyToggle("应用锁", icon: "lock", key: "appLock", enabled: access.privacy?.appLock == true)
-                    }.padding(16).background(NextTheme.paper(scheme), in: RoundedRectangle(cornerRadius: 24))
+                    privacyOptions
                 }
             }
         }.frame(maxWidth: 620, alignment: .leading).padding(20).frame(maxWidth: .infinity)
