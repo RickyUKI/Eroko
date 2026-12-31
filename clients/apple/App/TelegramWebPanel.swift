@@ -138,7 +138,10 @@ import WebKit
   private var panel: some View {
     ErokoSheet(title: listing ? tr("已加入的频道") : "web.telegram.org", closeTitle: tr("关闭"), close: close) {
       Button {
-        if mode == .joined && !failed && (page == .unavailable || page == .login) {
+        if mode == .joined && !failed && (page == .opened || listing && !loading) {
+          page = .loading
+          reread += 1
+        } else if mode == .joined && !failed && (page == .unavailable || page == .login) {
           reread += 1
         } else { attempt += 1 }
       } label: {

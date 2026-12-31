@@ -209,8 +209,12 @@ private struct ReverseCropView:View {
             if let selection {
               let sx = size.width / CGFloat(input.image.width)
               let sy = size.height / CGFloat(input.image.height)
-              Rectangle().strokeBorder(.white, lineWidth: 2)
-                .background(Color.black.opacity(0.12))
+              Path { path in
+                path.addRect(CGRect(origin: .zero, size: size))
+                path.addRect(selection.applying(CGAffineTransform(scaleX: sx, y: sy)))
+              }.fill(Color.black.opacity(0.52), style: FillStyle(eoFill: true))
+              Rectangle().strokeBorder(.black, lineWidth: 4)
+                .overlay(Rectangle().strokeBorder(.white, lineWidth: 2))
                 .frame(width: selection.width * sx, height: selection.height * sy)
                 .offset(x: selection.minX * sx, y: selection.minY * sy)
             }
@@ -226,7 +230,7 @@ private struct ReverseCropView:View {
           if let selection, let piece = input.image.cropping(to: selection) { apply(piece) }
         }.disabled(selection == nil)
       }.padding(.horizontal, ParkGap.page).padding(.vertical, 10)
-    }
+    }.parkFoldSafePane()
   }
 }
 
@@ -576,6 +580,9 @@ private actor PictureDecoder {
     .alert(tr("删除"),isPresented:Binding(get:{!erase.isEmpty},set:{if !$0 {erase=[]}}),presenting:erase){ids in
       Button(tr("取消"),role:.cancel){}
       Button(tr("删除"),role:.destructive){Task{do{try await session.removeReverseHistory(ids);await readHistory()}catch{historyProblem=true}}}
+    } message: { ids in
+      Text(tr("将删除所选的 {count} 条反搜记录和本机保存的反搜图片，原图不受影响。")
+        .replacingOccurrences(of: "{count}", with: String(ids.count)))
     }
   }
   private func restore(_ entry: AppleReverseHistoryEntry) async {

@@ -21,7 +21,7 @@ fn valid_id(id: &str) -> bool {
             }
         })
 }
-fn path_for(row: &Value) -> Result<PathBuf> {
+pub fn path_for(row: &Value) -> Result<PathBuf> {
     let id = row["id"].as_str().ok_or(Error::Invalid)?;
     if !valid_id(id) {
         return Err(Error::Invalid);
@@ -46,7 +46,7 @@ fn path_for(row: &Value) -> Result<PathBuf> {
 fn verify_marker(dir: &Path, id: &str) -> Result<()> {
     let marker = dir.join("recording.json");
     regular(&marker)?;
-    let mark: Value = serde_json::from_reader(fs::File::open(marker)?)?;
+    let mark: Value = serde_json::from_reader(std::io::BufReader::new(fs::File::open(marker)?))?;
     if mark["id"] != id {
         return Err(Error::Invalid);
     }
@@ -65,7 +65,9 @@ fn gate(root: &Path) -> Result<fs::File> {
 fn rows(root: &Path) -> Result<Vec<Value>> {
     let path = root.join("recordings.json");
     match regular(&path) {
-        Ok(()) => Ok(serde_json::from_reader(fs::File::open(path)?)?),
+        Ok(()) => Ok(serde_json::from_reader(std::io::BufReader::new(
+            fs::File::open(path)?,
+        ))?),
         Err(Error::Io(e)) if e.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
         Err(e) => Err(e),
     }
@@ -99,12 +101,31 @@ fn lock_record(dir: &Path) -> Result<Option<fs::File>> {
         Err(e) => Err(e.into()),
     }
 }
+// The playlist is authoritative after an interrupted capture. Keep the UI
+// counters current without rewriting the catalog for every segment.
+struct Counters {
+    seconds: f64,
+    bytes: u64,
+    saved: std::time::Instant,
+}
+
+static LIVE: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<PathBuf, Counters>>> =
+    std::sync::LazyLock::new(Default::default);
+
 pub struct Recording {
     pub directory: PathBuf,
     pub id: String,
     root: PathBuf,
     _lock: fs::File,
 }
+impl Drop for Recording {
+    fn drop(&mut self) {
+        if let Ok(mut live) = LIVE.lock() {
+            live.remove(&self.root.join(&self.id));
+        }
+    }
+}
+
 impl Recording {
     pub fn create(
         root: &Path,
@@ -171,6 +192,26 @@ impl Recording {
         result
     }
     pub fn update(&self, seconds: f64, bytes: u64, status: &str) -> Result<()> {
+        let key = self.root.join(&self.id);
+        {
+            let mut live = LIVE.lock().map_err(|_| Error::Invalid)?;
+            if status == "recording" {
+                let now = std::time::Instant::now();
+                let p = live.entry(key).or_insert(Counters {
+                    seconds,
+                    bytes,
+                    saved: now,
+                });
+                p.seconds = seconds;
+                p.bytes = bytes;
+                if p.saved.elapsed() < std::time::Duration::from_secs(15) {
+                    return Ok(());
+                }
+                p.saved = now;
+            } else {
+                live.remove(&key);
+            }
+        }
         let _index = gate(&self.root)?;
         let mut rows = rows(&self.root)?;
         let row = rows
@@ -397,6 +438,16 @@ pub fn view(
                 row["status"] = "interrupted".into();
                 changed = true;
             }
+            if row["status"] == "recording" {
+                if let Some(p) = LIVE
+                    .lock()
+                    .map_err(|_| Error::Invalid)?
+                    .get(&root.join(&id))
+                {
+                    row["seconds"] = p.seconds.into();
+                    row["bytes"] = p.bytes.into();
+                }
+            }
             row["volumes"] = json!(ids);
         } else {
             row["unavailable"] = true.into()
@@ -434,6 +485,21 @@ mod tests {
         .unwrap();
         (root, dir)
     }
+    #[test]
+    fn live_stats_are_visible_before_the_durable_final_update() {
+        let root = tempfile::tempdir().unwrap();
+        let p = root.path();
+        let capture = Recording::create(p, p, ID, "test", "demo", "title", "now").unwrap();
+        let path = p.join("recordings.json");
+        let initial = fs::read(&path).unwrap();
+        capture.update(3., 50, "recording").unwrap();
+        assert_eq!(initial, fs::read(&path).unwrap());
+        assert_eq!(view(p, |_, _| unreachable!()).unwrap()[0]["bytes"], 50);
+        capture.update(4., 80, "finished").unwrap();
+        drop(capture);
+        assert_eq!(rows(p).unwrap()[0]["bytes"], 80);
+    }
+
     #[test]
     fn selective_removal() {
         let (root, dir) = fixture();

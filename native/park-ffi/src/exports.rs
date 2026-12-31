@@ -186,10 +186,10 @@ impl ProgressStore {
                 }
                 Ok(path)
             };
-            let manifest: Value = serde_json::from_reader(
+            let manifest: Value = serde_json::from_reader(std::io::BufReader::new(
                 std::fs::File::open(owned("pages.json")?)
                     .map_err(|_| StorageError::UnavailableDownload)?,
-            )
+            ))
             .map_err(|_| StorageError::InvalidDownload)?;
             let count = manifest["count"]
                 .as_u64()

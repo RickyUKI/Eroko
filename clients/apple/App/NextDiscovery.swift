@@ -375,6 +375,7 @@ struct DiscoveryRefresh {
     let locale: String
     let incognito: Bool
     let revision: Int
+    let refreshRequest: Int
     let tr: (String) -> String
     let search: (String) -> Void
     let references: (String, [InstalledSite]) -> Void
@@ -447,6 +448,7 @@ struct DiscoveryRefresh {
         .onDisappear { directory.cancelRefresh() }
         .onChange(of: discoveryOrder) { directory.cancelRefresh() }
         .onChange(of: revision) { directory.refresh() }
+        .onChange(of: refreshRequest) { Task { await refreshDiscovery() } }
         .onChange(of: displayOrder.revision) { directory.reorder(displayOrder) }
         .onReceive(NotificationCenter.default.publisher(for: .parkSiteOrderChanged)) { _ in
             directory.refresh(previews: false)
@@ -830,7 +832,8 @@ struct HomeFeedStart {
     @Environment(\.scenePhase) private var phase
     @State private var prompt = SitePrompt()
     @State private var window = DiscoveryWindow()
-    @State private var selected: SiteWork?
+    @State private var badges: [String: WorkCardStatus] = [:]
+    @State private var badgeRevision = 0
     @State private var activeRead: UUID?
     private var loading: Bool { activeRead != nil }
     @State private var problem: String?
@@ -859,7 +862,16 @@ struct HomeFeedStart {
                 revision: directory.previews, visibility: visibility, request: request, incognito: incognito)
     }
 
-    private var active: Bool { phase == .active && !obscured && selected == nil && !login }
+    private var active: Bool { phase == .active && !obscured && !login }
+
+    private struct BadgeRequest: Equatable {
+        let ids: [String]
+        let revision: Int
+    }
+    private var badgeRequest: BadgeRequest? {
+        guard active, !incognito, !window.works.isEmpty else { return nil }
+        return BadgeRequest(ids: window.works.map(\.id), revision: badgeRevision)
+    }
 
     private var pendingRead: ManualRead? {
         guard let challenge, challenge.key == key, challenge.read.canReadAgain() else { return nil }
@@ -960,13 +972,15 @@ struct HomeFeedStart {
             SiteSettingsPage(session: session, library: library, site: site, locale: locale, tr: tr,
                              openLogin: true, signedIn: { login = false })
         }
-        #if os(macOS)
-        .sheet(item: $selected) { work in
-            SiteDetails(session: session, library: library, site: site, workId: work.id,
-                        preview: work.hasListingSeed ? work : nil, locale: locale, incognito: incognito, tr: tr, close: { selected = nil })
-            .frame(minWidth: 440, minHeight: 360)
+        .onReceive(NotificationCenter.default.publisher(for: .parkFavoritesChanged)) { _ in badgeRevision &+= 1 }
+        .onReceive(NotificationCenter.default.publisher(for: .parkHistoryChanged)) { _ in badgeRevision &+= 1 }
+        .task(id: badgeRequest) { [badgeRequest] in
+            guard let badgeRequest else { badges = [:]; return }
+            // One local lookup per visible shelf, including restored previews.
+            let result = try? await session.workCardStatuses(source: site.key, works: badgeRequest.ids, includeHistory: true)
+            guard !Task.isCancelled, badgeRequest == self.badgeRequest else { return }
+            badges = result ?? [:]
         }
-        #endif
     }
 
     private var placeholder: some View {
@@ -986,29 +1000,13 @@ struct HomeFeedStart {
     }
 
     private func tile(_ item: SiteWork) -> some View {
-        Button {
-            if site.detail || item.isListingPost {
-                #if os(iOS)
-                preview(item)
-                #else
-                selected = item
-                #endif
-            } else { open() }
-        } label: {
-            VStack(alignment: .leading, spacing: 8) {
-                ParkCoverImage(
-                    session: session, source: site.key, address: item.cover ?? "", aspect: aspect,
-                    placeholder: ParkAspect.placeholderSymbol(mediaType: item.mediaKind ?? site.mediaType, category: site.category),
-                    coverBlurred: item.coverBlurred == true, duration: item.duration,
-                    badge: item.badge, badgeColor: item.badgeColor, liveMode: site.category == "live", cornerRadius: 15
-                ).frame(width: width, height: width / aspect).clipped().allowsHitTesting(false)
-                RemoteText(original: item.title, dictionary: nil, session: session,
-                           library: library, locale: locale, page: translation)
-                    .font(.subheadline.weight(.semibold)).multilineTextAlignment(.leading).lineLimit(2)
-                    .fixedSize(horizontal: false, vertical: true)
-            }.frame(width: width, alignment: .topLeading)
-                .clipped().contentShape(Rectangle())
-        }.buttonStyle(.plain).frame(width: width).contentShape(Rectangle())
+        ParkWorkCard(session: session, library: library, site: site, work: item, aspect: aspect,
+                     locale: locale, tr: tr, translationPage: translation,
+                     status: incognito ? nil : badges[item.id], isLive: site.category == "live",
+                     framed: site.category == "live", onOpen: {
+                         if site.detail || item.isListingPost { preview(item) } else { open() }
+                     }, onBlocked: { window.remove(item.id) })
+            .frame(width: width, alignment: .topLeading)
             .accessibilityIdentifier("home-preview-" + site.key + "-" + item.id)
     }
 

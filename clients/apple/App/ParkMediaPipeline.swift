@@ -57,7 +57,10 @@ struct ParkImageKey: Hashable {
 // Coalesce duplicate cells. A disappearing cell removes only its own subscription.
 @MainActor @Observable final class ParkArtwork {
     static let shared = ParkArtwork()
-    private(set) var revision = 0
+    private var revision = 0
+    private var revisions: [String: Int] = [:]
+    @ObservationIgnored private var sequence = 0
+    func revision(for source: String) -> Int { revisions[source] ?? revision }
     private var verification: [String: Int] = [:]
 
     func verified(source: String) {
@@ -97,6 +100,7 @@ struct ParkImageKey: Hashable {
         }
     }
     private let cache = NSCache<CacheKey, CachedImage>()
+    private let cacheKeys = NSHashTable<CacheKey>.weakObjects()
     @ObservationIgnored private var jobs: [ParkImageKey: Job] = [:]
     @ObservationIgnored private var first: Job?
     @ObservationIgnored private var last: Job?
@@ -127,6 +131,20 @@ struct ParkImageKey: Hashable {
         cache.totalCostLimit = ErokoBudget.artworkBytes / 2
     }
 
+    func reset(source: String) {
+        ImageHostVisit.reset(source: source)
+        verification[source] = nil
+        sequence &+= 1
+        revisions[source] = sequence
+        for key in cacheKeys.allObjects where key.value.source == source {
+            cache.removeObject(forKey: key)
+        }
+        for (key, job) in jobs where key.source == source {
+            if let task = job.task { task.cancel() } else { dequeue(job) }
+            finish(job, .failure(CancellationError()))
+        }
+    }
+
     func reset() {
         ImageHostVisit.reset()
         verification.removeAll()
@@ -141,7 +159,9 @@ struct ParkImageKey: Hashable {
             for waiter in job.subscribers.values { waiter.resume(throwing: CancellationError()) }
             job.subscribers.removeAll()
         }
-        revision &+= 1
+        revisions.removeAll()
+        sequence &+= 1
+        revision = sequence
     }
 
     private func cachedImage(_ key: ParkImageKey) -> Bitmap? {
@@ -153,7 +173,7 @@ struct ParkImageKey: Hashable {
     /// A visible listing thumbnail is a temporary placeholder, never a
     /// successful full-size cache hit. Keep the same identity and partition.
     func preview(for key: ParkImageKey) -> CGImage? {
-        guard revision == key.revision else { return nil }
+        guard revision(for: key.source) == key.revision else { return nil }
         for edge in [1280, 640, 320, 160] where edge <= key.cacheSlot.size {
             let slot = ParkImageKey(session: key.session, source: key.source, address: key.address,
                                     size: edge, revision: key.revision)
@@ -222,7 +242,7 @@ struct ParkImageKey: Hashable {
 
     private func bitmap(for key: ParkImageKey, load: @escaping () async throws -> Bitmap) async throws -> Bitmap {
         try Task.checkCancellation()
-        guard key.revision == revision else { throw CancellationError() }
+        guard key.revision == revision(for: key.source) else { throw CancellationError() }
         if let cached = cachedImage(key) { return cached }
         let token = UUID()
         // Only scan live requests (at most five), never the whole pending list.
@@ -249,7 +269,7 @@ struct ParkImageKey: Hashable {
         }
         // A cancellation or library change can race with continuation delivery.
         try Task.checkCancellation()
-        guard key.revision == revision else { throw CancellationError() }
+        guard key.revision == revision(for: key.source) else { throw CancellationError() }
         return image
     }
 
@@ -316,8 +336,9 @@ struct ParkImageKey: Hashable {
                 if case .success(let image) = result {
                     let bytes = image.pixels.bytesPerRow.multipliedReportingOverflow(by: image.pixels.height)
                     if !bytes.overflow && bytes.partialValue <= cache.totalCostLimit / 3 && cachedImage(key) == nil {
-                        cache.setObject(CachedImage(image, size: key.size),
-                                        forKey: CacheKey(key.cacheSlot), cost: bytes.partialValue)
+                        let slot = CacheKey(key.cacheSlot)
+                        cacheKeys.add(slot)
+                        cache.setObject(CachedImage(image, size: key.size), forKey: slot, cost: bytes.partialValue)
                     }
                 }
                 finish(job, result)

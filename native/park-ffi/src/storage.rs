@@ -2,7 +2,7 @@ use crate::contract::*;
 use park_storage::progress::{Ledger, CHAPTERS};
 use rusqlite::{Connection, OpenFlags};
 use std::path::Path;
-use std::sync::{Arc, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use tokio_util::sync::CancellationToken;
 
 type Result<T> = std::result::Result<T, StorageError>;
@@ -58,6 +58,8 @@ impl Request {
 #[derive(uniffi::Object)]
 pub struct ProgressStore {
     ledger: Ledger,
+    database: Option<std::path::PathBuf>,
+    readers: [OnceLock<Option<Mutex<Connection>>>; 2],
     pub(crate) chats:
         std::sync::Mutex<std::collections::HashMap<String, std::sync::Weak<crate::TavernChat>>>,
     pub(crate) images: Arc<park_media::ImagePool>,
@@ -66,6 +68,31 @@ pub struct ProgressStore {
 }
 
 impl ProgressStore {
+    /// Lazily share up to two read-only WAL connections. Keep the existing
+    /// writer for mutations and as a fallback for in-memory/unavailable readers.
+    pub(crate) fn reader(&self) -> Result<MutexGuard<'_, Connection>> {
+        let mut busy = None;
+        for slot in &self.readers {
+            let Some(reader) = slot.get_or_init(|| {
+                let path = self.database.as_ref()?;
+                let db =
+                    Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
+                db.busy_timeout(std::time::Duration::from_secs(5)).ok()?;
+                Some(Mutex::new(db))
+            }) else {
+                continue;
+            };
+            if let Ok(db) = reader.try_lock() {
+                return Ok(db);
+            }
+            busy = Some(reader);
+        }
+        match busy {
+            Some(reader) => reader.lock().map_err(|_| StorageError::IoFailure),
+            None => self.lock(),
+        }
+    }
+
     pub(crate) fn lock(&self) -> Result<MutexGuard<'_, Connection>> {
         Ok(self.ledger.lock()?)
     }
@@ -224,6 +251,8 @@ impl ProgressStore {
             .unwrap_or(6)
             .clamp(2, 12);
         Ok(Arc::new(Self {
+            database: db.path().filter(|path| !path.is_empty()).map(Into::into),
+            readers: Default::default(),
             ledger: Ledger::new(db)?,
             chats: Default::default(),
             images: park_media::ImagePool::new(16, image_concurrency as usize),
@@ -322,6 +351,20 @@ mod storage_open_tests {
         drop(old);
         let open = || ProgressStore::open(support.path().to_string_lossy().into_owned()).unwrap();
         let store = open();
+        {
+            let first = store.reader().unwrap();
+            assert!(first.execute("DELETE FROM works", []).is_err());
+            let second = store.reader().unwrap();
+            assert!(second.execute("DELETE FROM works", []).is_err());
+            // Neither snapshot is allowed to occupy the writer.
+            let writer = store.lock().unwrap();
+            assert_eq!(
+                writer
+                    .query_row("SELECT count(*) FROM works", [], |r| r.get::<_, i64>(0))
+                    .unwrap(),
+                1
+            );
+        }
         {
             let _gate = park_storage::recovery::gate(&root, true).unwrap();
             let mut db = store.lock().unwrap();

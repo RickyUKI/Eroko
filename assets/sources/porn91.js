@@ -9,7 +9,7 @@ Park.register({
     "ru": {"91视频":"91porn","成人视频社区，支持推荐、搜索和原画播放": "Сообщество видео для взрослых с рекомендациями, поиском и оригинальным качеством", "请求过于频繁，请稍后重试": "Слишком много запросов. Повторите попытку позже."},
     "ar": {"91视频":"91porn","成人视频社区，支持推荐、搜索和原画播放": "مجتمع فيديوهات للبالغين مع توصيات وبحث وتشغيل بالجودة الأصلية", "请求过于频繁，请稍后重试": "طلبات كثيرة جدًا. حاول مرة أخرى لاحقًا."},
   },
-  key: 'porn91', name: '91视频', version: '0.0.30', minAppVersion: '0.13.6', type: 'video', category: 'adult', color: '#D81B60',
+  key: 'porn91', name: '91视频', version: '0.0.31', minAppVersion: '0.13.6', type: 'video', category: 'adult', color: '#D81B60',
   description: '成人视频社区，支持推荐、搜索和原画播放', homepage: 'https://91porn.com', domains: ['91porn.com'], language: 'zh',
   network: {mode: 'auto', vpnHint: true}, imageHeaders: {Referer: 'https://91porn.com/'},
   media: {mode: 'native', scope: 'session', origin: 'https://91porn.com'},
@@ -17,11 +17,15 @@ Park.register({
     type: 'cookies', title: '登录', hint: '在打开的页面中正常登录', fields: [],
     loginUrl: 'https://91porn.com/', cookieUrl: 'https://91porn.com/',
     async login() {
+      this.recentWorks = Park.utils.lruMap(8);
       const state = await this.account.status.call(this);
       if (!state.loggedIn) throw Park.error('LOGIN_REQUIRED', '需要登录');
       return {name: state.name};
     },
-    async logout() { await this.cookies.clear(this.account.cookieUrl); },
+    async logout() {
+      this.recentWorks = Park.utils.lruMap(8);
+      await this.cookies.clear(this.account.cookieUrl);
+    },
     async status() {
       const guest = {loggedIn: false, name: ''};
       if (!Object.keys(await this.cookies.get(this.account.cookieUrl)).length) return guest;
@@ -117,7 +121,9 @@ Park.register({
     if (req.scope !== 'feed' || req.feed !== 'categories' || req.filter !== 'category') return [];
     const {doc} = await this.getPage(this.BASE + '/v.php?category=rf&viewtype=basic'), seen = new Set(), values = [];
     for (const a of doc.querySelectorAll('.navbar a[href],nav a[href]')) {
-      const u = new URL(a.getAttribute('href'), this.BASE), label = Park.html.text(a);
+      let u;
+      try { u = new URL(a.getAttribute('href'), this.BASE); } catch (_) { continue; }
+      const label = Park.html.text(a);
       if (!this.siteUrl(u) || u.pathname !== '/v.php' || !/^(?:ori|hot|top|long|longer|tf|rf|hd|md|mf)$/.test(u.searchParams.get('category') || '') || !label) continue;
       const params = new URLSearchParams({category: u.searchParams.get('category'), viewtype: 'basic'});
       if (u.searchParams.get('m') === '-1') params.set('m', '-1');
@@ -162,9 +168,11 @@ Park.register({
     if (r.status === 401) throw Park.error('LOGIN_REQUIRED', '需要登录');
     if (r.status === 404) throw Park.error('NOT_FOUND', '影片不存在');
     if (!r.ok) throw Park.error('HTTP', '成人视频请求失败', {status: r.status});
-    if (!this.siteUrl(new URL(r.url || url))) throw Park.error('BLOCKED', '站点需要在浏览器中确认后访问');
+    let final;
+    try { final = new URL(r.url || url); } catch (_) {}
+    if (!final || !this.siteUrl(final)) throw Park.error('BLOCKED', '站点需要在浏览器中确认后访问');
     if (r.body.length > 4 * 1024 * 1024) throw Park.error('LIMIT', '影片页面过大');
-    return {html: r.body, doc: Park.html.parse(r.body), url: r.url || url};
+    return {html: r.body, doc: Park.html.parse(r.body), url: r.url || url, transport: r.transport};
   },
   async getPage(url, mode = 'auto') {
     const page = await this.readPage(url, mode);
@@ -175,12 +183,26 @@ Park.register({
       throw Park.error('CONFIRM_REQUIRED', '站点需要在浏览器中确认后访问', {url});
     return page;
   },
+  recentWorks: Park.utils.lruMap(8),
+  async workSession(url) {
+    const cookies = await this.cookies.get(url);
+    const names = Object.keys(cookies).sort();
+    return names.length ? Park.crypto.sha256Hex(JSON.stringify(names.map(k => [k, cookies[k]]))) : '';
+  },
+  async recentWork(id, url) {
+    const entry = this.recentWorks.get(id);
+    if (!entry) return;
+    const age = Date.now() - entry.time;
+    if (age >= 0 && age < 60000 && entry.session === await this.workSession(url)) return entry;
+    this.recentWorks.delete(id);
+  },
   async workPage(id, mode) {
     const url = this.BASE + '/view_video.php?viewkey=' + this.validId(id);
     // 已有站点会话时，让 WebKit 带着本站 Cookie 和登录时的浏览器标识打开详情。
     // 原生请求即便只拿到未渲染的页面也可能是 HTTP 200，自动回退不会触发。
     // 不重复请求同一作品，避免消耗原站的观看额度。Cookie 存在不代表已登录。
-    if (!mode) mode = Object.keys(await this.cookies.get(url)).length ? 'browser' : 'auto';
+    const session = await this.workSession(url);
+    if (!mode) mode = session ? 'browser' : 'auto';
     const page = await this.getPage(url, mode);
     const final = new URL(page.url);
     if (/^\/login(?:\.php)?\/?$/i.test(final.pathname)) throw Park.error('LOGIN_REQUIRED', '需要登录');
@@ -189,7 +211,7 @@ Park.register({
     if (final.pathname !== '/view_video.php' || final.searchParams.getAll('viewkey').length !== 1 ||
         final.searchParams.get('viewkey') !== id) throw Park.error('PARSE', '成人视频详情解析失败');
     this.checkWorkAccess(page.doc, url);
-    return page;
+    return {...page, session};
   },
   workExcluded: 'template, [hidden], .hidden, .d-none, [aria-hidden="true"], .modal, nav, footer, .comment-body, .comments, .thumbnail, .video-item, .related, #related, .related-videos, .recommendations, #recommendations, .recommended, aside, .ad, .ads, [data-ad], .advert, .advertisement, .preroll, .vjs-ad-container, #v_desc',
   visibleWorkNode(node) {
@@ -307,20 +329,43 @@ Park.register({
       [...detail.doc.querySelectorAll('[id="VID"], input[name="VID"]')]
         .map(n => n.getAttribute('value') || Park.html.text(n)).find(v => /^\d+$/.test(v));
   },
+  rememberWork(id, page, sources) {
+    const vid = this.commentVideoId(page);
+    const maxPage = Number(/\bmax_page["']?\s*[:=]\s*["']?(\d+)/.exec(page.html)?.[1]);
+    // 不保留整个文档或 Cookie。浏览器可能持有一次性播放选择，必须继续由宿主核对。
+    const native = page.transport === 'native' && !page.session;
+    const entry = {time: Date.now(), session: page.session, vid, maxPage,
+      sources: native ? sources : undefined, browser: page.transport === 'browser'};
+    if (vid && page.doc.querySelector('.comment-divider .comment-body[id]')) {
+      const rows = [...page.doc.querySelectorAll('.comment-divider')];
+      if (rows.length <= 40) {
+        const inline = rows.map(row => row.outerHTML).join('');
+        if (inline.length <= 128 * 1024) entry.inline = inline;
+      }
+    }
+    this.recentWorks.set(id, entry);
+    return entry;
+  },
   async comments(value, req = {}) {
     const work = this.validId(value), page = Math.max(1, Math.floor(Number(req.page) || 1));
     if (req.parentId || (req.sort && req.sort !== 'default')) throw Park.error('UNSUPPORTED', '评论暂不支持此操作');
-    const url = this.BASE + '/view_video.php?viewkey=' + work, detail = await this.workPage(work);
-    const vid = this.commentVideoId(detail);
-    const maxPage = Number(/\bmax_page["']?\s*[:=]\s*["']?(\d+)/.exec(detail.html)?.[1]);
+    const url = this.BASE + '/view_video.php?viewkey=' + work;
+    let entry = await this.recentWork(work, url), doc;
+    if (!entry?.vid) {
+      const detail = await this.workPage(work);
+      entry = this.rememberWork(work, detail, this.workMedia(detail).sources);
+      doc = detail.doc;
+    } else if (page === 1 && entry.inline) {
+      doc = Park.html.parse(entry.inline);
+    }
+    const {vid, maxPage} = entry;
     if (!vid) throw Park.error('PARSE', '评论数据无效');
     const items = [], seen = new Set();
-    let doc = detail.doc;
     // 详情页只内嵌第一页。独立接口有时只返回脚本，改读原站已渲染的同一作品评论。
-    if (page !== 1 || !doc.querySelector('.comment-divider .comment-body[id]')) {
+    if (page !== 1 || !doc?.querySelector('.comment-divider .comment-body[id]')) {
       const response = this.http.ensureOk(await this.http.get(this.BASE + '/show_comments2.php', {params: {VID: vid, start: page, comment_per_page: 20}, headers: {Referer: url}}));
       doc = Park.html.parse(response.body);
-      if (page === 1 && maxPage >= 1 && !doc.querySelector('.comment-body') && doc.querySelector('script')) {
+      if (page === 1 && !entry.browser && maxPage >= 1 && !doc.querySelector('.comment-body') && doc.querySelector('script')) {
         const rendered = await this.workPage(work, 'browser');
         if (this.commentVideoId(rendered) !== vid) throw Park.error('PARSE', '评论数据无效');
         doc = rendered.doc;
@@ -476,6 +521,7 @@ Park.register({
   },
   async detail(id, preview) {
     id = this.validId(id);
+    this.recentWorks.delete(id);
     const url = this.BASE + '/view_video.php?viewkey=' + id, page = await this.workPage(id);
     const {doc} = page, {player, sources, meta, heading, preroll} = this.workMedia(page);
     const card = preview?.id === id ? preview : null;
@@ -491,6 +537,7 @@ Park.register({
     const cover = [player?.getAttribute('poster'), meta('image'), card?.cover]
       .map(raw => typeof raw === 'string' && !raw.includes('#') && Park.url.parse(raw.trim(), url)?.href)
       .find(Boolean);
+    this.rememberWork(id, page, sources);
     return {id, title, cover, coverAspect: 16/9, url, description: Park.html.text(doc.querySelector('#v_desc')),
       authors: [Park.html.text(doc.querySelector('#videodetails-content a[href*="UID="] .title'))].filter(Boolean),
       tags: [], related: this.cards(doc).filter(i => i.id !== id)};
@@ -498,7 +545,17 @@ Park.register({
   async videos(id) {
     id = this.validId(id);
     const referer = this.BASE + '/view_video.php?viewkey=' + id;
-    const {sources} = this.workMedia(await this.workPage(id));
+    const entry = await this.recentWork(id, referer);
+    let sources = entry?.sources;
+    if (sources?.length) {
+      // 仅供紧随详情的一次播放使用，重新打开和失效重试必须获取新地址。
+      entry.sources = undefined;
+    } else {
+      this.recentWorks.delete(id);
+      const page = await this.workPage(id);
+      sources = this.workMedia(page).sources;
+      if (sources.length && this.commentVideoId(page)) this.rememberWork(id, page);
+    }
     if (!sources.length) throw Park.error('UNSUPPORTED', '此影片暂无可用播放地址');
     return sources.map((item, i) => ({...item, quality: 0,
       label: sources.length === 1 ? '原画' : (item.format === 'hls' ? 'HLS ' : 'MP4 ') + (i + 1),

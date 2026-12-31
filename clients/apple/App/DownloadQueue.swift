@@ -14,7 +14,8 @@ import UniformTypeIdentifiers
   private(set) var activeWorks = Set<LibraryWorkID>()
   @ObservationIgnored private var windows = Set<UUID>()
   @ObservationIgnored private var monitor: NWPathMonitor?
-  @ObservationIgnored private var wifi: Bool?
+  private(set) var wifi: Bool?
+  private(set) var ruleRevision = 0
   @ObservationIgnored private var foreground = true
   @ObservationIgnored private var requested = false
   @ObservationIgnored private var worker: Task<Void, Never>?
@@ -131,6 +132,7 @@ import UniformTypeIdentifiers
   }
 
   func changeWiFiRule() {
+    ruleRevision &+= 1
     // A worker that was admitted on cellular must stop before re-evaluating its new admission rule.
     worker?.cancel()
     refresh()
@@ -348,6 +350,7 @@ import UniformTypeIdentifiers
   @State private var catalogFailed = false
   @State private var catalogRetry = 0
   @State private var showLimits = false
+  @State private var onlyWiFi = false
   @State private var showImport = false
   @State private var importMessage: String?
   let showExports: () -> Void
@@ -368,6 +371,12 @@ import UniformTypeIdentifiers
         if let importMessage { Text(tr(importMessage)).font(.subheadline) }
       }
       filters
+      if onlyWiFi && queue.wifi == false && allWorks.contains(where: {
+        $0.pendingDeletion == nil && ($0.downloadStatus == 0 || $0.downloadStatus == 1)
+      }) {
+        Label(tr("已开启\"仅在 Wi-Fi 下下载\"，连接 Wi-Fi 后自动继续"), systemImage: "wifi.slash")
+          .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+      }
       if busy || loadingKinds { ProgressView().frame(maxWidth: .infinity) }
       if failed { Text(tr("操作失败，请重试")).font(.subheadline).foregroundStyle(.secondary) }
       if catalogFailed {
@@ -375,6 +384,10 @@ import UniformTypeIdentifiers
           Label(tr("站点加载失败，请重试"), systemImage: "arrow.clockwise")
         }.parkSecondary().controlSize(.large)
       }
+    }
+    .task(id: queue.ruleRevision) {
+      let enabled = try? await session.downloadsOnlyOnWiFi()
+      if !Task.isCancelled { onlyWiFi = enabled == true }
     }
     .task(id: CatalogRequest(sources: untyped, retry: catalogRetry)) {
       catalogFailed = false
@@ -503,7 +516,7 @@ import UniformTypeIdentifiers
   @State private var editing = false
   @State private var confirming = false
   @State private var working = false
-  @State private var failed = false
+  @Binding var failed: Bool
   @State private var choosingLine = false
   let videoInfo: DownloadRowInfo?
   let editCategory: () -> Void
@@ -550,7 +563,6 @@ import UniformTypeIdentifiers
         Text(work.title + "\n" + tr(work.source == "local" ? "将删除书库中的导入副本，原始归档会保留。" : "已下载的文件也会一并删除。"))
       }
     }
-    if failed { Text(tr("删除失败，请重试")) }
   }
 
   private func remove(_ chapters: [String]) {
@@ -1211,6 +1223,7 @@ import UniformTypeIdentifiers
   #if os(iOS)
   @State private var photos: DownloadPhotoRequest?
   #endif
+  @State private var removalFailed = false
   private var selected: Bool { selection.selected.contains(work.libraryID) }
   private var status: Int32 { info?.status ?? work.downloadStatus ?? 0 }
   private var complete: Bool { status == 3 }
@@ -1330,6 +1343,9 @@ import UniformTypeIdentifiers
       else {
         content
         actions
+        if removalFailed {
+          Text(tr("删除失败，请重试")).font(.callout).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
+        }
       }
     }
     .padding(grid ? 0 : 14)
@@ -1423,7 +1439,7 @@ import UniformTypeIdentifiers
         }
         #endif
       }
-      DownloadRemovalMenu(work: work, session: session, tr: tr, videoInfo: info, editCategory: { category = true })
+      DownloadRemovalMenu(work: work, session: session, tr: tr, failed: $removalFailed, videoInfo: info, editCategory: { category = true })
     }
   }
 

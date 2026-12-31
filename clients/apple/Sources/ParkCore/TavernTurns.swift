@@ -38,6 +38,11 @@ extension AuthorPlaylistFiles {
             }
         }
     }
+    func releaseUnwrittenTurn(_ turn: TavernTurn) {
+        // Only release the matching in-memory lease. Never rewrite a revoked
+        // session or delete a checkpoint which did reach disk.
+        if activeTavernTurns[turn.key] == turn.id { activeTavernTurns[turn.key] = nil }
+    }
     func checkTurn(_ turn:TavernTurn)throws{
         try tavernOperation(turn.session){}
         guard activeTavernTurns[turn.key]==turn.id else{throw StorageError.Conflict}
@@ -100,6 +105,11 @@ public extension ProgressSession {
         guard directory==turn.session.directory else{throw StorageError.Conflict}
         _=try await AuthorPlaylistFiles.shared.changeTurn(turn,status:nil)
     }
+    func abandonUnwrittenTavernTurn(_ turn: TavernTurn) async {
+        guard directory == turn.session.directory else { return }
+        await AuthorPlaylistFiles.shared.releaseUnwrittenTurn(turn)
+    }
+
     func finishTavernTurn(_ turn:TavernTurn,status:TavernTurnStatus)async throws->TavernConversation{
         guard directory==turn.session.directory else{throw StorageError.Conflict}
         return try await AuthorPlaylistFiles.shared.changeTurn(turn,status:status)

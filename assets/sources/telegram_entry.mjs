@@ -90,7 +90,13 @@ class Transport extends EventEmitter {
         return;
       }
       this.emit('message', body.buffer);
-    } catch {
+    } catch (error) {
+      if (error?.code === 'CANCELLED') {
+        // RPCs are serialized. Reject the current waiters but keep this
+        // transport usable when the next invocation supplies its own source.
+        if (this.isAvailable && this.source.http === http) this.onFailure(error);
+        return;
+      }
       this.fail(Park.error('NETWORK', '请求失败，请稍后重试'));
     }
   }
@@ -236,7 +242,7 @@ function addPeer(ch) {
       peers.set(alias.username.toLowerCase(), p);
   }
 }
-async function joined(source) {
+async function joined(source, target) {
   const channels = new Map(), offsets = new Set();
   let offset_date = 0, offset_id = 0, offset_peer = {_: 'inputPeerEmpty'};
   const peerKey = p => p?.channel_id != null ? 'channel:' + p.channel_id
@@ -259,33 +265,45 @@ async function joined(source) {
         });
       }
     }
-    if (d._ === 'messages.dialogs' || !d.dialogs.length) return [...channels.values()];
-    const last = [...d.dialogs].reverse().find(dialog => dialog._ === 'dialog' && !dialog.pinned);
-    const key = peerKey(last?.peer);
-    const message = (d.messages || []).find(m => m.id === last?.top_message && peerKey(m.peer_id) === key);
-    if (!last || !key || !Number.isInteger(message?.date))
-      throw Park.error('PARSE', '分页链接无效');
-    if (last.peer.channel_id != null) {
-      offset_peer = peers.get(key);
-    } else if (last.peer.chat_id != null) {
-      offset_peer = {_: 'inputPeerChat', chat_id: last.peer.chat_id};
-    } else {
-      const user = (d.users || []).find(user => String(user.id) === String(last.peer.user_id));
-      offset_peer = user?.self ? {_: 'inputPeerSelf'} : user?.access_hash
-        ? {_: 'inputPeerUser', user_id: user.id, access_hash: user.access_hash} : null;
+    if ((target && peers.has(target)) || d._ === 'messages.dialogs' || !d.dialogs.length ||
+        (!page && d.count === d.dialogs.length))
+      return [...channels.values()];
+    // A forbidden channel can supply a pagination offset, never a usable
+    // subscription peer. If its hash or message is absent, overlap the tail.
+    let next;
+    for (const row of [...d.dialogs].reverse()) {
+      if (row._ !== 'dialog' || row.pinned) continue;
+      const key = peerKey(row.peer);
+      const message = (d.messages || []).find(m => m.id === row.top_message && peerKey(m.peer_id) === key);
+      if (!key || !Number.isInteger(message?.date)) continue;
+      let input;
+      if (row.peer.channel_id != null) {
+        const ch = d.chats.find(ch => ['channel', 'channelForbidden'].includes(ch._) &&
+          String(ch.id) === String(row.peer.channel_id));
+        if (ch?.access_hash) input = {_: 'inputPeerChannel', channel_id: ch.id, access_hash: ch.access_hash};
+      } else if (row.peer.chat_id != null) {
+        input = {_: 'inputPeerChat', chat_id: row.peer.chat_id};
+      } else {
+        const user = (d.users || []).find(user => String(user.id) === String(row.peer.user_id));
+        if (user?.self) input = {_: 'inputPeerSelf'};
+        else if (user?.access_hash) input = {_: 'inputPeerUser', user_id: user.id, access_hash: user.access_hash};
+      }
+      if (!input) continue;
+      const cursor = `${key}:${row.top_message}:${message.date}`;
+      if (offsets.has(cursor)) throw Park.error('PARSE', '分页链接无效');
+      offsets.add(cursor);
+      next = {offset_date: message.date, offset_id: row.top_message, offset_peer: input};
+      break;
     }
-    offset_date = message.date;
-    offset_id = last.top_message;
-    const cursor = `${key}:${offset_id}:${offset_date}`;
-    if (!offset_peer || offsets.has(cursor)) throw Park.error('PARSE', '分页链接无效');
-    offsets.add(cursor);
+    if (!next) throw Park.error('PARSE', '分页链接无效');
+    ({offset_date, offset_id, offset_peer} = next);
   }
   throw Park.error('PARSE', '分页链接无效');
 }
 async function peer(source, id) {
   if (peers.has(id)) return peers.get(id);
   if (id.startsWith('channel:')) {
-    await joined(source);
+    await joined(source, id);
     if (peers.has(id)) return peers.get(id);
     throw Park.error('BLOCKED', '访问受限，请在原站检查权限或手动关注、加入');
   }
@@ -415,8 +433,35 @@ async function albumCommentPost(source, originalPeer, message) {
   const anchor = members.find(item => item.replies?.comments === true);
   if (anchor) return anchor;
   const ids = members.map(item => item.id);
-  if (ids.length && messages.some(item => item.id > Math.max(...ids)) &&
-      messages.some(item => item.id < Math.min(...ids))) return message;
+  if (!ids.includes(message.id)) throw Park.error('PARSE', '评论数据无效');
+  const first = Math.min(...ids), last = Math.max(...ids);
+  const exact = !nearby.inexact && messages.length === nearby.messages.length &&
+    new Set(messages.map(item => item.id)).size === messages.length;
+  if (exact && (nearby._ === 'messages.messages' || nearby.count === messages.length))
+    return message;
+  const start = nearby.offset_id_offset;
+  let latest = messages.some(item => item.id > last) || (exact && start === 0);
+  let oldest = messages.some(item => item.id < first) ||
+    (exact && Number.isInteger(start) && start >= 0 && start + messages.length === nearby.count);
+  // A slice can be full even when the album is at a channel edge. Without
+  // explicit offsets, verify just that edge instead of assuming truncation.
+  if (exact && (!latest || !oldest)) {
+    const edge = async offset_id => {
+      const page = await rpc(source, 'messages.getHistory', {
+        peer: originalPeer, offset_id, offset_date: 0, add_offset: 0,
+        limit: 1, max_id: 0, min_id: 0, hash: '0',
+      });
+      if (!Array.isArray(page.messages) || page.inexact) throw Park.error('PARSE', '评论数据无效');
+      return page.messages;
+    };
+    if (!latest) {
+      const [top] = await edge(0);
+      latest = top?.id === last && String(top.peer_id?.channel_id) === String(originalPeer.channel_id) &&
+        String(top.grouped_id) === String(message.grouped_id);
+    }
+    if (!oldest) oldest = first === 1 || !(await edge(first)).length;
+  }
+  if (latest && oldest) return message;
   // 没有取得完整相册边界时仍属未知，不能把缺失的讨论成员误报为关闭评论。
   throw Park.error('PARSE', '评论数据无效');
 }
@@ -590,7 +635,7 @@ Park.register({
   },
   key: 'telegram',
   name: 'Telegram',
-  version: '0.0.17', minAppVersion: '0.17.3',
+  version: '0.0.18', minAppVersion: '0.17.3',
   postShortVideos: true,
   type: 'video',
   category: 'other',

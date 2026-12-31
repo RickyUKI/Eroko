@@ -8,7 +8,6 @@ import WebKit
   // always requires both the approved account partition and the exact URL.
   private static let pending = NSMapTable<NSString, Detail91Player>.strongToWeakObjects()
   private var requestKey: NSString { (partition + address) as NSString }
-  private static var compiled: WKContentRuleList?
   public let session: SiteDocumentSession
   public let work: String
   let rules: WKContentRuleList
@@ -33,12 +32,8 @@ import WebKit
     guard VerifiedVideoPage.work(source: "porn91", address: address) == work,
           let url = URL(string: address), session.allows(address: address),
           let key = session.browserPartition() else { return nil }
-    if compiled == nil {
-      let json = try SitePagePolicy.original91(url).resourceRules()
-      compiled = try await WKContentRuleListStore.default().compileContentRuleList(
-        forIdentifier: "Eroko.inline91", encodedContentRuleList: json)
-    }
-    guard let compiled, !Task.isCancelled, session.browserPartition() == key else { return nil }
+    let compiled = try await SitePagePolicy.original91(url).compiledResourceRules()
+    guard !Task.isCancelled, session.browserPartition() == key else { return nil }
     let ticket = Detail91Player(session, work: work, address: address, partition: key, rules: compiled)
     guard pending.object(forKey: ticket.requestKey) == nil else { return nil }
     pending.setObject(ticket, forKey: ticket.requestKey)
@@ -122,6 +117,8 @@ import WebKit
 
   public func close() {
     stopWaiting()
+    claimed = false
+    verifiedRead = nil
     view?.pauseAllMediaPlayback(completionHandler: nil)
     view?.stopLoading()
     view = nil

@@ -300,42 +300,36 @@ pub(crate) async fn connect(
     if addresses.is_empty() {
         return Err(Error::AddressRejected);
     }
-    let ordered = interleave_addresses(addresses);
+    race_addresses(addresses, |addr| {
+        connect_addr(addr, host.to_owned(), proxy.cloned(), https, config.clone())
+    })
+    .await
+}
+
+// Reuse the same stagger and cancellation for site connections and resolver
+// bootstrap. The caller has already applied its own address policy.
+pub(crate) async fn race_addresses<F>(
+    addresses: Vec<SocketAddr>,
+    dial: impl Fn(SocketAddr) -> F,
+) -> Result<(Socket, bool), Error>
+where
+    F: std::future::Future<Output = Result<(Socket, bool), Error>> + Send + 'static,
+{
     let mut set = JoinSet::new();
-    let mut iter = ordered.into_iter();
-    if let Some(first) = iter.next() {
-        set.spawn(connect_addr(
-            first,
-            host.to_owned(),
-            proxy.cloned(),
-            https,
-            config.clone(),
-        ));
-    }
+    let mut iter = interleave_addresses(addresses).into_iter().peekable();
     let mut last = Error::Connection;
-    let stagger = tokio::time::sleep(Duration::from_millis(250));
+    let stagger = tokio::time::sleep(Duration::ZERO);
     tokio::pin!(stagger);
-    let mut next_pending = iter.next();
 
     loop {
         if set.is_empty() {
-            if let Some(addr) = next_pending.take() {
-                set.spawn(connect_addr(
-                    addr,
-                    host.to_owned(),
-                    proxy.cloned(),
-                    https,
-                    config.clone(),
-                ));
-                next_pending = iter.next();
-                if next_pending.is_some() {
-                    stagger
-                        .as_mut()
-                        .reset(tokio::time::Instant::now() + Duration::from_millis(250));
-                }
-            } else {
-                break;
-            }
+            let Some(addr) = iter.next() else {
+                return Err(last);
+            };
+            set.spawn(dial(addr));
+            stagger
+                .as_mut()
+                .reset(tokio::time::Instant::now() + Duration::from_millis(250));
         }
         tokio::select! {
             biased;
@@ -344,26 +338,17 @@ pub(crate) async fn connect(
                     Some(Ok(Ok(conn))) => return Ok(conn),
                     Some(Ok(Err(err))) => last = err,
                     Some(Err(_)) => last = Error::Network,
-                    None => break,
+                    None => return Err(last),
                 }
             }
-            _ = &mut stagger, if next_pending.is_some() => {
-                if let Some(addr) = next_pending.take() {
-                    set.spawn(connect_addr(
-                        addr,
-                        host.to_owned(),
-                        proxy.cloned(), https,
-                        config.clone(),
-                    ));
-                    next_pending = iter.next();
-                    if next_pending.is_some() {
-                        stagger.as_mut().reset(tokio::time::Instant::now() + Duration::from_millis(250));
-                    }
+            _ = &mut stagger, if iter.peek().is_some() => {
+                if let Some(addr) = iter.next() {
+                    set.spawn(dial(addr));
+                    stagger.as_mut().reset(tokio::time::Instant::now() + Duration::from_millis(250));
                 }
             }
         }
     }
-    Err(last)
 }
 
 #[cfg(test)]

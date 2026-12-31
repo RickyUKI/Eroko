@@ -3,7 +3,9 @@ import hashlib
 import io
 import plistlib
 import subprocess
+import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 from zipfile import ZipFile
 
@@ -68,6 +70,40 @@ class ReleaseChecks(unittest.TestCase):
                 self.assertEqual(self.github.verify("0.12.0"), (self.digest, "120"))
                 self.assertFalse(inspect.call_args.args[0].parent.exists())
         self.assertEqual(self.open.call_count, 6)
+
+    def test_public_download_bounds_short_reads_and_rejects_size_mismatch(self):
+        class Stream(io.BytesIO):
+            def geturl(self):
+                return "https://example.org/demo.ipa"
+
+            def read(stream, limit=-1):
+                self.assertGreater(limit, 0)
+                self.assertLessEqual(limit, 1024 * 1024)
+                return super(Stream, stream).read(min(limit, 32 * 1024))
+
+        size = 2 * 1024 * 1024 + 13
+        asset = {"browser_download_url": "https://example.org/demo.ipa", "size": size}
+        with tempfile.TemporaryDirectory() as directory:
+            for delta in (-1, 0, 1):
+                path = Path(directory) / f"demo-{delta}.ipa"
+                self.open.return_value = Stream(b"x" * (size + delta))
+                if delta:
+                    with self.assertRaisesRegex(RuntimeError, "大小"):
+                        assets._download(asset, path, False)
+                else:
+                    assets._download(asset, path, False)
+                    self.assertEqual(path.stat().st_size, size)
+
+    def test_verify_hashes_ipa_and_sidecar_without_reading_whole_files(self):
+        self.open.side_effect = self.response
+        self.api.return_value = self.release
+        for asset in self.release["assets"]:
+            asset["digest"] = "sha256:" + hashlib.sha256(self.files[asset["name"]]).hexdigest()
+        with patch.object(Path, "read_bytes", side_effect=AssertionError("unexpected whole-file read")):
+            self.assertEqual(self.github.verify("0.12.0"), (self.digest, "120"))
+            self.release["assets"][1]["digest"] = "sha256:" + "0" * 64
+            with self.assertRaisesRegex(RuntimeError, "摘要"):
+                self.github.verify("0.12.0")
 
     def test_reject_bad_checksum_wrong_app_version_and_unpublished(self):
         self.open.side_effect = self.response

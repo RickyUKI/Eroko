@@ -66,7 +66,7 @@ struct TavernTextInput: View {
     }
     private func setting(_ title: String, value: Binding<String>) -> some View {
         HStack(spacing: 12) {
-            Text(tr(title)).fixedSize(horizontal: false, vertical: true)
+            Text(tr(title)).fixedSize(horizontal: false, vertical: true).accessibilityHidden(true)
             TextField(tr(title), text: value)
                 .multilineTextAlignment(.trailing).monospacedDigit()
                 .frame(minWidth: 68)

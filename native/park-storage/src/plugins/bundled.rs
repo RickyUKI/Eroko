@@ -51,8 +51,15 @@ const PATCHES: &[Patch] = &[
         key: "fansly",
         before: "0.0.15",
         old_hash: "3ffd632707d27e08054099bfb34f1be6553f8d862b884f831b374424b780cc7b",
-        after: "0.0.16",
-        new_hash: "69508e3af5eda9b645c5ff92aab1996c7f0152f5ba1bc3ce5d6df4452d3e4b03",
+        after: "0.0.17",
+        new_hash: "b42208c22b3dfe7a51ad95f65414b9e079d3887588876e231212fb516c5b7130",
+    },
+    Patch {
+        key: "fansly",
+        before: "0.0.16",
+        old_hash: "69508e3af5eda9b645c5ff92aab1996c7f0152f5ba1bc3ce5d6df4452d3e4b03",
+        after: "0.0.17",
+        new_hash: "b42208c22b3dfe7a51ad95f65414b9e079d3887588876e231212fb516c5b7130",
     },
 ];
 

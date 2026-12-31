@@ -561,29 +561,19 @@ public struct SiteWork: Decodable, Identifiable, Sendable {
   let voiceTrackKinds: [String: String]?
   let voiceSubtitles: [String: [String]]?
   fileprivate var listingSource: String?
-  // A page is decoded once. Share its immutable bytes between the rows so
-  // plugin-specific fields survive without serializing each work on scroll.
+  // Preserve plugin-specific fields without retaining a full response for
+  // each surviving item (e.g. filtered results, previews or a reader route).
   struct ListingSeed: Sendable {
     let bytes: Data
-    let section: Int?
-    let index: Int?
 
     func fields() throws -> [String: Any] {
-      guard var root = try JSONSerialization.jsonObject(with: bytes) as? [String: Any] else {
+      guard let row = try JSONSerialization.jsonObject(with: bytes) as? [String: Any] else {
         throw SiteReadError.malformed
       }
-      guard let index else { return root }
-      if let section {
-        guard let groups = root["sections"] as? [Any], groups.indices.contains(section),
-              let group = groups[section] as? [String: Any] else { throw SiteReadError.malformed }
-        root = group
-      }
-      guard let rows = root["items"] as? [Any], rows.indices.contains(index),
-            let row = rows[index] as? [String: Any] else { throw SiteReadError.malformed }
       return row
     }
   }
-  fileprivate var listingSeed: ListingSeed?
+  private(set) var listingSeed: ListingSeed?
   private(set) var listingCode: String?
   private(set) var listingTimestamp: Double?
   private(set) var listingDate: String?
@@ -660,7 +650,7 @@ public struct SiteWork: Decodable, Identifiable, Sendable {
   static func listing(_ fields: [String: Any], source: String, ranking: Bool = false) throws -> SiteWork {
     let bytes = try JSONSerialization.data(withJSONObject: fields)
     return try JSONDecoder().decode(Listing.self, from: bytes)
-      .work(source: source, ranking: ranking, seed: ListingSeed(bytes: bytes, section: nil, index: nil))
+      .work(source: source, ranking: ranking, seed: ListingSeed(bytes: bytes))
   }
 
   public func articleBlocks() throws -> [SiteArticleBlock] {
@@ -1441,30 +1431,34 @@ extension ProgressSession {
         }
       }
     }
-    struct Group: Decodable {
-      let title: String?
-      let items: [SiteWork.Listing]
-    }
     struct Response: Decodable {
       let hasNext: Bool?
       let cursor: Cursor?
       let total: FlexibleIntValue?
-      let items: [SiteWork.Listing]?
-      let sections: [Group]?
     }
     let bytes = Data(raw.utf8)
     let result = try JSONDecoder().decode(Response.self, from: bytes)
     if strictCursor,result.hasNext==true,let next=result.cursor?.value,next==cursor {throw SiteReadError.malformed}
-    guard result.items != nil || result.sections != nil else { throw SiteReadError.malformed }
-    func works(_ rows: [SiteWork.Listing], section: Int?) -> [SiteWork] {
-      rows.enumerated().map { index, row in
-        row.work(source: sourceKey, ranking: ranking, seed: .init(bytes: bytes, section: section, index: index))
+    guard let page = try JSONSerialization.jsonObject(with: bytes) as? [String: Any] else { throw SiteReadError.malformed }
+    let rows = page["items"] as? [[String: Any]]
+    let groups = page["sections"] as? [[String: Any]]
+    guard rows != nil || groups != nil,
+          rows != nil || page["items"] == nil || page["items"] is NSNull,
+          groups != nil || page["sections"] == nil || page["sections"] is NSNull else { throw SiteReadError.malformed }
+    func works(_ rows: [[String: Any]]) throws -> [SiteWork] {
+      try rows.map { row in
+        try Task.checkCancellation()
+        return try SiteWork.listing(row, source: sourceKey, ranking: ranking)
       }
     }
-    let topItems = works(result.items ?? [], section: nil)
-    let decodedSections = (result.sections ?? []).enumerated().map { idx, section in
-      let title = section.title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-      return SiteWorkPage.Section(id: "\(idx):\(title)", title: title, items: works(section.items, section: idx))
+    let topItems = try works(rows ?? [])
+    let decodedSections = try (groups ?? []).enumerated().map { idx, section in
+      guard let rows = section["items"] as? [[String: Any]],
+            section["title"] == nil || section["title"] is String || section["title"] is NSNull else {
+        throw SiteReadError.malformed
+      }
+      let title = (section["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+      return SiteWorkPage.Section(id: "\(idx):\(title)", title: title, items: try works(rows))
     }
     let receivedCount = decodedSections.reduce(topItems.count) { $0 + $1.items.count }
     let file = directory.appendingPathComponent("park/settings.json")

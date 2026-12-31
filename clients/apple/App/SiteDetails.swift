@@ -130,10 +130,14 @@ private struct FavoriteFolderSelection: View {
   }
 }
 
-private enum DetailDestination: Hashable, Identifiable {
+private enum DetailLink {
   case author(String, String)
   case search(DetailSearchTag)
   case editions(String)
+  case related(SiteWork)
+}
+
+private enum DetailDestination: Hashable, Identifiable {
   case similar(source: String, id: String, title: String)
   case existing(source: String, id: String, title: String)
   case category([FavoriteFolder])
@@ -176,7 +180,9 @@ private enum DetailDestination: Hashable, Identifiable {
   @State private var progressAttempt = 0
   @State private var article: [SiteArticleBlock] = []
   @State private var selectedBlock: Int?
-  @State private var relatedWork: SiteWork?
+  @State private var link: DetailLink?
+  @State private var titleScrolledAway = false
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @State private var destination: DetailDestination?
   @State private var dictionary: SearchDictionary?
   @State private var dictionaryRevision = 0
@@ -214,12 +220,13 @@ private enum DetailDestination: Hashable, Identifiable {
   @State private var prompt = SitePrompt()
 
   private var showingContent: Bool {
-    (detail != nil && (selectedBlock != nil || browsingVoice)) || playingGame ||
+    link != nil || (detail != nil && (selectedBlock != nil || browsingVoice)) || playingGame ||
       (work != nil && (browsingGameResources || chapter != nil))
   }
 
   private func closeContent() {
-    if selectedBlock != nil { selectedBlock = nil }
+    if link != nil { link = nil }
+    else if selectedBlock != nil { selectedBlock = nil }
     else if browsingVoice { browsingVoice = false }
     else if browsingGameResources { browsingGameResources = false }
     else if playingGame { playingGame = false }
@@ -240,6 +247,13 @@ private enum DetailDestination: Hashable, Identifiable {
     } destination: {
       content
     }
+    .onDisappear {
+      // A successful handoff belongs to the reader until closeContent().
+      if detail91?.started != true || !showingContent {
+        detail91?.close()
+        detail91 = nil
+      }
+    }
     .onReceive(NotificationCenter.default.publisher(for: .parkFavoritesChanged)) { event in
       guard let ids = event.object as? Set<LibraryWorkID>, !ids.isEmpty else { return }
       if work.map({ ids.contains($0.libraryID) }) ?? true { favoriteRevision += 1 }
@@ -247,7 +261,22 @@ private enum DetailDestination: Hashable, Identifiable {
   }
 
   @ViewBuilder private var content: some View {
-    if let index = selectedBlock, let detail {
+    if let link {
+      switch link {
+      case .author(let address, let label):
+        AnyView(ContentLinkDestination(session: session, library: library, site: site, address: address, locale: locale,
+          incognito: incognito, tr: tr, authorLabel: label, close: closeContent))
+      case .search(let tag):
+        AnyView(SourceResults(session: session, library: library, site: site, locale: locale, incognito: incognito,
+          tr: tr, startingTag: tag, close: closeContent))
+      case .editions(let code):
+        AnyView(AggregateSearchPage(session: session, locale: locale, incognito: incognito, tr: tr,
+          back: closeContent, initialKeyword: code, category: site.category))
+      case .related(let selected):
+        AnyView(SiteDetails(session: session, library: library, site: site, workId: selected.id, preview: selected,
+          locale: locale, incognito: incognito, tr: tr, close: closeContent).id(selected.id))
+      }
+    } else if let index = selectedBlock, let detail {
       ArticleGallery(session: session, library: library, site: site.key, work: detail,
         blocks: article, selection: index, tr: tr, select: { selectedBlock = $0 })
     } else if browsingVoice, let detail {
@@ -273,7 +302,7 @@ private enum DetailDestination: Hashable, Identifiable {
           incognito: incognito,
           showBack: true, tr: tr, back: closeContent, library: library, liveStream: liveKey != nil,
           launched91: detail91?.started == true ? detail91 : nil,
-          playbackStore91: site.key == "porn91" ? session : nil
+          playbackStore: session
         ).id(chapter)
       } else {
         PageReader(
@@ -310,14 +339,14 @@ private enum DetailDestination: Hashable, Identifiable {
   }
 
   private func searchDetail(_ tag: DetailSearchTag) {
-    destination = .search(tag)
+    link = .search(tag)
   }
 
   private func tagRow(_ tag: DetailSearchTag, link: String? = nil, isAuthor: Bool = false) -> some View {
     DetailTagRow(session: session, library: library, site: site, tag: tag, locale: locale,
       localText: dictionary?.translation(name: tag.name, namespace: tag.namespace), tr: tr, translationPage: translationPage,
       isAuthor: isAuthor, canOpen: link != nil || site.search == true) {
-        if let link { destination = .author(link, tag.name) } else { searchDetail(tag) }
+        if let link { self.link = .author(link, tag.name) } else { searchDetail(tag) }
       }
   }
 
@@ -325,7 +354,7 @@ private enum DetailDestination: Hashable, Identifiable {
     let cache = ParkArtwork.shared
     let urls = detail?.coverAddresses(source: site.key, preview: preview) ?? []
     let keys = urls.map {
-      ParkImageKey(session: session.artworkID, source: site.key, address: $0, size: 1200, revision: cache.revision)
+      ParkImageKey(session: session.artworkID, source: site.key, address: $0, size: 1200, revision: cache.revision(for: site.key))
     }
     return CoverRequest(work: workId, keys: keys, attempt: imageAttempt, verification: cache.verificationID(site.key))
   }
@@ -466,7 +495,7 @@ private enum DetailDestination: Hashable, Identifiable {
         }.opacity(translationObscured ? 0 : 1).accessibilityHidden(translationObscured)
       }
       .onChange(of: translationObscured) { _, hidden in if hidden { imageSheet = nil } }
-      .onChange(of: ParkArtwork.shared.revision) { imageSheet = nil }
+      .onChange(of: ParkArtwork.shared.revision(for: site.key)) { imageSheet = nil }
       .sheet(isPresented: $presentingArtwork) {
         VStack(spacing: 0) {
           HStack {
@@ -495,6 +524,9 @@ private enum DetailDestination: Hashable, Identifiable {
       remote(item.title).font(compact ? .title2.bold() : .title.bold())
         .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
         .accessibilityAddTraits(.isHeader)
+        .onGeometryChange(for: Bool.self) { proxy in
+          proxy.frame(in: .scrollView).maxY <= 0
+        } action: { titleScrolledAway = $0 }
       if let subtitle = item.subtitle, !subtitle.isEmpty, subtitle != item.title {
         remote(subtitle).font(.subheadline).foregroundStyle(.secondary)
           .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
@@ -638,7 +670,9 @@ private enum DetailDestination: Hashable, Identifiable {
       ParkBack(tr("返回"), action: close)
       HStack(spacing: 8) {
         ParkSiteAvatar(key: site.key, name: site.name ?? site.key, brandColor: site.brandColor, size: 26)
-        Text(site.name ?? site.key).font(.headline).lineLimit(2).minimumScaleFactor(0.85)
+        Text(titleScrolledAway ? (detail?.title ?? site.name ?? site.key) : (site.name ?? site.key))
+          .font(.headline).lineLimit(1).truncationMode(.tail)
+          .contentTransition(.opacity).animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: titleScrolledAway)
       }.frame(maxWidth: .infinity)
       TranslationControls(page: translationPage, tr: tr, compact: true).parkRoundButton()
     }.parkHeader()
@@ -658,17 +692,18 @@ private enum DetailDestination: Hashable, Identifiable {
       Group {
         #if os(iOS)
         if let ticket = detail91, ticket.valid {
-          Detail91Button(ticket: ticket, onPlay: {
-            guard detail91 === ticket, !showingContent, progressReady, !translationObscured else {
+          Detail91Button(ticket: ticket, onPlay: { [weak ticket] in
+            guard let ticket, detail91 === ticket else { return }
+            guard !showingContent, progressReady, !translationObscured else {
               ticket.close()
               detail91 = nil
               return
             }
             open()
-          }, onFailure: {
-            ticket.close()
-            detail91 = nil
+          }, onFailure: { [weak ticket] in
+            if detail91 === ticket { detail91 = nil }
           })
+          .id(ObjectIdentifier(ticket))
           .frame(maxWidth: .infinity).frame(height: 50).clipShape(Capsule())
           .disabled(translationObscured || showingContent)
         } else { regular }
@@ -772,7 +807,7 @@ private enum DetailDestination: Hashable, Identifiable {
             if !detail.variants.isEmpty || detail.workCode?.isEmpty == false {
               Label(tr("其他版本"), systemImage: "square.stack.3d.up.fill").font(.headline)
               ForEach(detail.variants) { variant in
-                Button { relatedWork = variant } label: {
+                Button { link = .related(variant) } label: {
                   Label(variant.editions?.isEmpty == false ? variant.editions!.joined(separator: " · ") : variant.title,
                         systemImage: "square.on.square").frame(maxWidth: .infinity)
                 }.parkSecondary().controlSize(.large)
@@ -785,7 +820,7 @@ private enum DetailDestination: Hashable, Identifiable {
                     }.parkSecondary().controlSize(.large)
                   }
                   if site.category != nil {
-                    Button { destination = .editions(code) } label: {
+                    Button { link = .editions(code) } label: {
                       Label(tr("跨站查找版本"), systemImage: "globe").frame(maxWidth: .infinity)
                     }.parkSecondary().controlSize(.large)
                   }
@@ -813,13 +848,14 @@ private enum DetailDestination: Hashable, Identifiable {
             }
             if site.comments && detail.allowsComments {
               DetailEntriesPanel(session: session, library: library, site: site, work: detail, kind: .comments,
-                locale: locale, incognito: incognito, tr: tr, prompt: prompt, select: { relatedWork = $0 })
+                locale: locale, incognito: incognito, tr: tr, prompt: prompt, select: { link = .related($0) })
             }
             if (site.related && detail.relatedAvailable != false) || !detail.recommendations.isEmpty {
               DetailEntriesPanel(session: session, library: library, site: site, work: detail, kind: .related,
-                locale: locale, incognito: incognito, tr: tr, prompt: prompt, select: { relatedWork = $0 })
+                locale: locale, incognito: incognito, tr: tr, prompt: prompt, select: { link = .related($0) })
             }
-          }.frame(maxWidth: 760, alignment: .leading).padding(.horizontal, ParkGap.page).padding(.top, 14).padding(.bottom, 32)
+          }.frame(maxWidth: 760, alignment: .leading).frame(maxWidth: .infinity)
+            .padding(.horizontal, ParkGap.page).padding(.top, 14).padding(.bottom, 32)
         }.parkScroll()
         .task(id: "\(site.key)/\(locale)/\(dictionaryRevision)") {
           let result = try? await session.tagDictionary(source: site.key, locale: locale)
@@ -875,22 +911,7 @@ private enum DetailDestination: Hashable, Identifiable {
       case .category(let folders):
         FavoriteFolderSelection(folders: folders, saving: saving, failed: saveFailed, tr: tr,
           cancel: { destination = nil }, save: { changeFavorite(to: true, checkSimilar: false, categories: $0) })
-      case .author(let link, let label):
-        AnyView(ContentLinkDestination(session: session, library: library, site: site, address: link, locale: locale,
-          incognito: incognito, tr: tr, authorLabel: label, close: { destination = nil })).parkModalRoot()
-      case .search(let tag):
-        AnyView(SourceResults(session: session, library: library, site: site, locale: locale, incognito: incognito,
-          tr: tr, startingTag: tag, close: { destination = nil })).parkModalRoot()
-      case .editions(let code):
-        AnyView(AggregateSearchPage(session: session, locale: locale, incognito: incognito, tr: tr,
-          back: { destination = nil }, initialKeyword: code, category: site.category)).parkModalRoot()
-        #if os(macOS)
-        .frame(minWidth: 420, idealWidth: 560, minHeight: 320, idealHeight: 440)
-        #endif
       }
-    }.sheet(item: $relatedWork) { selected in
-      AnyView(SiteDetails(session: session, library: library, site: site, workId: selected.id, preview: selected,
-        locale: locale, incognito: incognito, tr: tr, close: { relatedWork = nil }).id(selected.id)).parkModalRoot()
     }.task(id: attempt) {
       guard detail == nil else { return }
       problem = nil
@@ -902,7 +923,7 @@ private enum DetailDestination: Hashable, Identifiable {
           ticket = try? await Detail91Player.reserve(document, work: workId)
         }
         #endif
-        defer { ticket?.stopWaiting() }
+        defer { ticket?.close() }
         try Task.checkCancellation()
         let found: SiteWork
         if let openedDetail { found = openedDetail }
@@ -913,15 +934,19 @@ private enum DetailDestination: Hashable, Identifiable {
         }
         let opened = try await session.openSiteWork(
           library, site: site, item: found, incognito: incognito)
-        if let ticket, opened.media == "video", opened.workId == ticket.work, opened.chapters.count == 1,
-           await ticket.prepareButton(label: tr("播放")) {
-          detail91 = ticket
-        }
         if opened.media == "article" { article = try found.articleBlocks() }
         try Task.checkCancellation()
         if let openedEvent, startChapter == nil || opened.chapters.contains(where: { $0.id == startChapter }) {
           try await session.readSubscriptionEvent(openedEvent)
         }
+        if let candidate = ticket, opened.media == "video", opened.workId == candidate.work,
+           opened.chapters.count == 1, await candidate.prepareButton(label: tr("播放")) {
+          try Task.checkCancellation()
+          candidate.stopWaiting()
+          detail91 = candidate
+          ticket = nil
+        }
+        try Task.checkCancellation()
         work = opened
         previewPager = PreviewPager(local: found.thumbnails ?? [], remote: site.thumbnails, total: found.thumbnailsTotal)
         previewError = nil
@@ -1113,7 +1138,7 @@ private enum DetailDestination: Hashable, Identifiable {
   var body: some View {
     let artwork = ParkArtwork.shared
     let key = ParkImageKey(session: session.artworkID, source: source, address: item.url,
-                           size: 320, revision: artwork.revision)
+                           size: 320, revision: artwork.revision(for: source))
     Group {
       if let image { Image(decorative: image, scale: 1).resizable().scaledToFit() }
       else { Image(systemName: "photo").foregroundStyle(.secondary) }

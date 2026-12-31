@@ -188,3 +188,19 @@ public func playbackSeconds(_ value: Double, duration: Int64? = nil) -> Int64? {
   if let duration, duration > 0 { return min(seconds, duration) }
   return seconds
 }
+
+/// Subtitle parsers return cues sorted by start time. Keep playback updates
+/// logarithmic even with long transcripts, and respect gaps in timed captions.
+public extension Array where Element == VoiceCue {
+  func voiceCueIndex(at milliseconds: Int64, includeExpired: Bool = false) -> Int? {
+    var low = 0, high = count
+    while low < high {
+      let mid = low + (high - low) / 2
+      if self[mid].startMs <= milliseconds { low = mid + 1 } else { high = mid }
+    }
+    guard low > 0 else { return nil }
+    let index = low - 1
+    if !includeExpired, let end = self[index].endMs, milliseconds >= end { return nil }
+    return index
+  }
+}

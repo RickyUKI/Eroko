@@ -554,7 +554,7 @@ private func telegramWebRequired(_ message: String) -> Bool {
             Toggle(tr("已加入频道"), isOn: Binding(get: { communities }, set: { communities = $0; reset() }))
           }
           HStack(spacing: 8) {
-            ParkSearchField(title: tr("搜索"), text: $input, clearTitle: tr("清空"), submit: search)
+            ParkSearchField(title: tr("搜索"), text: $input, clearTitle: tr("清空"), embedded: true, submit: search)
             ParkSearchSubmit(title: tr("搜索"), action: search)
           }.parkListRow(.regular)
           ForEach(rows) { row in Button(row.label ?? row.id) { target = row } }

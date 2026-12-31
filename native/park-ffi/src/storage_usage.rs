@@ -35,10 +35,10 @@ fn file_bytes(root: &Path) -> Result<u64, StorageError> {
 
 fn records(path: &Path) -> Result<Vec<Value>, StorageError> {
     match fs::symlink_metadata(path) {
-        Ok(meta) if meta.is_file() => {
-            serde_json::from_reader(fs::File::open(path).map_err(|_| StorageError::IoFailure)?)
-                .map_err(|_| StorageError::InvalidDownload)
-        }
+        Ok(meta) if meta.is_file() => serde_json::from_reader(std::io::BufReader::new(
+            fs::File::open(path).map_err(|_| StorageError::IoFailure)?,
+        ))
+        .map_err(|_| StorageError::InvalidDownload),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(vec![]),
         _ => Err(StorageError::IoFailure),
     }
@@ -88,9 +88,7 @@ impl ProgressStore {
             ));
         }
         for row in records(&self.root.join("recordings.json"))? {
-            let dir = row["id"]
-                .as_str()
-                .and_then(|id| park_storage::recordings::directory(&self.root, id).ok());
+            let dir = park_storage::recordings::path_for(&row).ok();
             dirs.push((
                 row["item"]["source"]
                     .as_str()

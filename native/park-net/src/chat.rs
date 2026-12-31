@@ -218,6 +218,7 @@ impl Chat {
             let url = endpoint(&desc["url"], domains, if ws { "wss" } else { "https" })?;
             let mut head = headers(&desc["headers"])?;
             let stream = if ws {
+                session.prepare_cookies().await?;
                 let mut https = url.clone();
                 https.set_scheme("https").map_err(|_| Error::Blocked)?;
                 let cookie = session.header(&https, &epoch)?;

@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 
 /// A flat inner display still reports an inactive division. Only use a
@@ -27,7 +28,9 @@ public struct MoviePaneLayout: Equatable, Sendable {
   public let verticalGap: CGRect?
   public var isSeparated: Bool { picture != controls }
 
-  public init(bounds: CGRect, fold: DisplayFold?) {
+  public static let minimumPanelHeight: CGFloat = 190
+
+  public init(bounds: CGRect, fold: DisplayFold?, safe: CGRect? = nil) {
     let gap = fold.flatMap { $0.isActive && bounds.intersects($0.frame) ? bounds.intersection($0.frame) : nil }
     verticalGap = fold?.isVertical == true ? gap : nil
     guard let gap, verticalGap == nil else {
@@ -37,7 +40,8 @@ public struct MoviePaneLayout: Equatable, Sendable {
     }
     let first = bounds.divided(atDistance: gap.minY - bounds.minY, from: .minYEdge).slice
     let second = bounds.divided(atDistance: bounds.maxY - gap.maxY, from: .maxYEdge).slice
-    if first.width >= 160, first.height >= 100, second.width >= 300, second.height >= 190 {
+    let usable = second.intersection(safe ?? bounds)
+    if first.width >= 160, first.height >= 100, usable.width >= 300, usable.height >= Self.minimumPanelHeight {
       picture = first
       controls = second
     } else {
@@ -53,6 +57,16 @@ public struct MovieOverlayLayout: Equatable, Sendable {
   public let area: CGRect
   public let gap: CGRect?
   public let feedbackArea: CGRect
+
+  /// Keep the middle third for play/pause on a symmetric screen. On an
+  /// offset book spread reserve the inside third of *each* page instead.
+  public static func skipDirection(at x: CGFloat, in bounds: CGRect, gap: CGRect?) -> Int {
+    let left = gap?.minX ?? bounds.midX
+    let right = gap?.maxX ?? bounds.midX
+    if x < bounds.minX + (left - bounds.minX) * 2 / 3 { return -1 }
+    if x > bounds.maxX - (bounds.maxX - right) * 2 / 3 { return 1 }
+    return 0
+  }
 
   public init(safe: CGRect, verticalGap: CGRect) {
     let crease = verticalGap.insetBy(dx: -12, dy: 0).intersection(safe)
@@ -101,5 +115,20 @@ public struct MovieRailScale: Equatable, Sendable {
   public func fraction(at x: CGFloat) -> Double {
     let skipped = gap.map { min(max(x, $0.lowerBound), $0.upperBound) - $0.lowerBound } ?? 0
     return Double(min(1, max(0, (x - skipped) / max(1, length))))
+  }
+}
+
+extension DisplayFold {
+  /// A single, unbroken surface for controls and embedded content. Resolve ties
+  /// toward the bottom for tabletop use and the left in book posture.
+  public func preferredPane(in bounds: CGRect) -> CGRect {
+    guard isActive, bounds.intersects(frame) else { return bounds }
+    let first = isVertical ? frame.minX - bounds.minX : frame.minY - bounds.minY
+    let last = isVertical ? bounds.maxX - frame.maxX : bounds.maxY - frame.maxY
+    let start = first > last || (first == last && isVertical)
+    let edge: CGRectEdge = isVertical ? (start ? .minXEdge : .maxXEdge) : (start ? .minYEdge : .maxYEdge)
+    let available = max(first, last)
+    guard available > 0 else { return bounds }
+    return bounds.divided(atDistance: max(available - 8, available / 2), from: edge).slice
   }
 }

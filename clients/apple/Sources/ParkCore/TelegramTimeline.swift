@@ -33,8 +33,27 @@ extension TelegramWeb {
     }
 
     @MainActor static func timeline(in view: WKWebView, chat: JoinedChat, profileID: UUID?) async throws -> [TimelineMessage] {
+        let json = try await sample(in: view, chat: chat, profileID: profileID, operation: "capture")
+        let messages = try await Task.detached { try decodeTimeline(json) }.value
         try Task.checkCancellation()
-        guard !view.isLoading else { return [] }
+        return messages
+    }
+
+    /// Probe only DOM readiness. A video can be playable without a poster.
+    @MainActor public static func timelineReady(in view: WKWebView, chat: JoinedChat) async throws -> Bool {
+        try await sample(in: view, chat: chat, profileID: profile, operation: "ready") == "yes"
+    }
+
+    @MainActor public static func hasAttachment(in view: WKWebView, chat: JoinedChat, mid: String,
+                                                index: Int, isVideo: Bool) async throws -> Bool {
+        try await sample(in: view, chat: chat, profileID: profile, operation: "attachment",
+                         mid: mid, index: index, isVideo: isVideo) == "yes"
+    }
+
+    @MainActor static func sample(in view: WKWebView, chat: JoinedChat, profileID: UUID?, operation: String,
+                                  mid: String = "", index: Int = 0, isVideo: Bool = false) async throws -> String {
+        try Task.checkCancellation()
+        guard !view.isLoading else { return "[]" }
         guard let url = view.url, allows(url), view.configuration.websiteDataStore.identifier == profileID,
               chatURL(id: chat.id) != nil, let fragment = url.fragment(percentEncoded: true),
               fragment == chat.id || (fragment.hasPrefix("@") && subscriptionUsername(fragment) != nil)
@@ -44,16 +63,17 @@ extension TelegramWeb {
             guard current.id == chat.id, current.isGroup == chat.isGroup else { throw SourceFailure.AccessDenied }
         }
         try Task.checkCancellation()
-        guard view.url == url, !view.isLoading else { return [] }
+        guard view.url == url, !view.isLoading else { return "[]" }
         let raw = try await view.callAsyncJavaScript(timelineDOM + "\n" + timelineRead, arguments: [
             "expectedID": chat.id, "expectedGroup": chat.isGroup, "fragment": fragment,
-            "verified": target != .unavailable
+            "verified": target != .unavailable, "operation": operation,
+            "mid": mid, "index": index, "isVideo": isVideo
         ], in: nil, contentWorld: .defaultClient)
         try Task.checkCancellation()
-        guard view.url == url, !view.isLoading else { return [] }
+        guard view.url == url, !view.isLoading else { return "[]" }
         guard let json = raw as? String else { throw SiteReadError.malformed }
         if json == "denied" { throw SourceFailure.AccessDenied }
-        return try decodeTimeline(json)
+        return json
     }
 
     static func decodeTimeline(_ json: String) throws -> [TimelineMessage] {
@@ -177,9 +197,9 @@ extension TelegramWeb {
           return {isVideo, image, video, box};
         });
       }
-      function mediaFor(mid, index, isVideo) {
+      function mediaFor(mid, index, isVideo, page) {
         if (!timelineMID(mid) || !Number.isInteger(index) || index < 0 || index >= 10) return null;
-        const entry = timelineRows(String(mid))?.rows.find(item => item.id === String(mid));
+        const entry = (page || timelineRows(String(mid)))?.rows.find(item => item.id === String(mid));
         if (!entry) return null;
         const media = timelineAttachments(entry)[index];
         if (!media || media.isVideo !== isVideo) return null;
@@ -188,9 +208,22 @@ extension TelegramWeb {
       """#
 
     private static let timelineRead = #"""
-      const page = timelineRows();
-      if (!page) return 'denied';
+      const attachment = operation === 'attachment';
+      if (attachment && !timelineMID(mid)) return '[]';
+      const page = timelineRows(attachment ? String(mid) : undefined);
+      if (!page || (page.blocked && !page.rows.length)) return 'denied';
       if (!verified) return '[]';
+      if (attachment) return mediaFor(mid, index, isVideo, page) ? 'yes' : '[]';
+      if (operation === 'ready') {
+        const rows = page.rows.slice(0, 15);
+        if (!rows.length) return '[]';
+        for (const entry of rows) {
+          const items = timelineAttachments(entry);
+          if (!items.length && (entry.row.matches('.photo,.video,.is-album') || !textFor(entry.content))) return '[]';
+          if (items.some(item => !item.isVideo && !item.image?.naturalWidth)) return '[]';
+        }
+        return 'yes';
+      }
       function textFor(content) {
         const message = content.querySelector(':scope > .message');
         if (!timelineShown(message)) return '';

@@ -175,6 +175,8 @@ fn base64_encode(text: String) -> Option<String> {
 
 pub struct SourceRuntime {
     timers: Persistent<Function<'static>>,
+    invoke_fn: Persistent<Function<'static>>,
+    flush_fn: Persistent<Function<'static>>,
     reusable: bool,
     context: Context,
     runtime: Runtime,
@@ -370,10 +372,12 @@ impl SourceRuntime {
                 let manifest:Function=ctx.eval("expected => {const key=Park.__pending?.key;if(!key||(expected && key!==expected))throw Error();return JSON.stringify(Park.manifest(key))}")?;
                 manifest.call((key,))?
             };
-            Ok((value,Persistent::save(&ctx,timers)))
+            let invoke: Function = ctx.eval("(k,m,args) => Park.invoke(k,m,JSON.parse(args)).then(JSON.stringify)")?;
+            let flush: Function = ctx.eval("() => Park.__pending.store.flush().then(() => 'ok')")?;
+            Ok((value,Persistent::save(&ctx,timers),Persistent::save(&ctx,invoke),Persistent::save(&ctx,flush)))
         });
         active.borrow().check()?;
-        let (value, timers) = result.map_err(|_| Error::Script)?;
+        let (value, timers, invoke_fn, flush_fn) = result.map_err(|_| Error::Script)?;
         let mut manifest: Value = serde_json::from_str(&value).map_err(|_| Error::Script)?;
         if manifest["domains"].as_array().is_some_and(Vec::is_empty) {
             manifest["domains"] = json!(park_storage::cookies::declared_domains(&manifest));
@@ -385,6 +389,8 @@ impl SourceRuntime {
             .to_owned();
         Ok(Self {
             timers,
+            invoke_fn,
+            flush_fn,
             reusable: true,
             context,
             runtime,
@@ -420,12 +426,11 @@ impl SourceRuntime {
                 });
         *self.active.borrow_mut() = call.clone();
         let result = self.context.with(|ctx| -> rquickjs::Result<String> {
-            let invoke: Function =
-                ctx.eval("(k,m,args) => Park.invoke(k,m,JSON.parse(args)).then(JSON.stringify)")?;
+            let invoke = self.invoke_fn.clone().restore(&ctx)?;
             let promise: Promise = invoke.call((
                 self.key.as_str(),
                 method,
-                Value::Array(args.to_vec()).to_string(),
+                serde_json::to_string(args).expect("JSON values are serializable"),
             ))?;
             settle(
                 &ctx,
@@ -449,8 +454,7 @@ impl SourceRuntime {
         }
         *self.active.borrow_mut() = call.clone();
         let outcome = self.context.with(|ctx| -> rquickjs::Result<String> {
-            let flush: Function =
-                ctx.eval("() => Park.__pending.store.flush().then(() => 'ok')")?;
+            let flush = self.flush_fn.clone().restore(&ctx)?;
             settle(
                 &ctx,
                 flush.call(())?,
@@ -514,9 +518,18 @@ mod tests {
     fn porn91_feed_detail_and_playback_in_apple_runtime() {
         struct Fixture;
         impl Capabilities for Fixture {
-            fn call(&self, _: &str, op: &str, args: Value, _: &Invocation) -> Result<Value, Error> {
+            fn call(
+                &self,
+                _: &str,
+                op: &str,
+                args: Value,
+                call: &Invocation,
+            ) -> Result<Value, Error> {
                 match op {
                     "persist" => return Ok(Value::Null),
+                    "crypto" if args["op"] == "sha256Hex" => {
+                        return crate::crypto::run("sha256Hex", &args["args"], call)
+                    }
                     "cookies" if args["op"] == "get" => return Ok(json!({"fixture":"demo"})),
                     "request" if args["method"] == "GET" => (),
                     _ => return Err(Error::Blocked),

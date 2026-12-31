@@ -13,21 +13,42 @@ import WebKit
     let onPlay: () -> Void
     let onFailure: () -> Void
 
-    final class Coordinator: NSObject, WKScriptMessageHandler {
+    // WebKit retains registered handlers even while moving the page into the player.
+    private final class Handler: NSObject, WKScriptMessageHandler {
+      weak var owner: Coordinator?
+      init(_ owner: Coordinator) { self.owner = owner }
+      func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+        owner?.receive(message)
+      }
+    }
+
+    @MainActor final class Coordinator {
+      weak var ticket: Detail91Player?
+      private var transfer: Task<Void, Never>?
+      private weak var cover: UIView?
       weak var web: WKWebView?
       weak var host: UIView?
-      var action: Detail91Button?
+      var onPlay: (() -> Void)?
+      var onFailure: (() -> Void)?
+
       func detach() {
+        transfer?.cancel()
+        transfer = nil
+        cover?.removeFromSuperview()
         web?.configuration.userContentController.removeScriptMessageHandler(
           forName: "erokoPlay91", contentWorld: .defaultClient)
         web = nil
-        action = nil
+        ticket = nil
+        onPlay = nil
+        onFailure = nil
       }
-      func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
-        guard message.frameInfo.isMainFrame, message.body as? Int == 1,
-              let action, let web, message.webView === web, web === action.ticket.view,
+
+      func receive(_ message: WKScriptMessage) {
+        guard transfer == nil, message.frameInfo.isMainFrame, message.body as? Int == 1,
+              let ticket, let web, message.webView === web, web === ticket.view,
               let host, host.window != nil, host.isUserInteractionEnabled, web.superview === host else { return }
-        Task { @MainActor in
+        transfer = Task { @MainActor [weak self] in
+          guard let self, !Task.isCancelled else { return }
           // The site restores the full player on activation. Keep it out
           // of the button until the reader has taken ownership of the view.
           let cover = UIView(frame: host.bounds)
@@ -40,12 +61,15 @@ import WebKit
           cover.addSubview(spinner)
           cover.isUserInteractionEnabled = false
           host.addSubview(cover)
-          let accepted = await action.ticket.acceptTap()
-          if !accepted { cover.removeFromSuperview() }
-          guard self.web === web, web.superview === host, host.window != nil else { return }
+          self.cover = cover
+          let accepted = await ticket.acceptTap()
+          let canPlay = accepted && !Task.isCancelled && self.web === web && web.superview === host &&
+            host.window != nil && host.isUserInteractionEnabled
+          let callback = canPlay ? onPlay : onFailure
+          transfer = nil
           detach()
-          if accepted && host.isUserInteractionEnabled { action.onPlay() }
-          else { action.onFailure() }
+          if !canPlay { ticket.close() }
+          callback?()
         }
       }
     }
@@ -62,15 +86,19 @@ import WebKit
         web.frame = host.bounds
         web.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         host.addSubview(web)
+        context.coordinator.ticket = ticket
         context.coordinator.web = web
         context.coordinator.host = host
-        web.configuration.userContentController.add(context.coordinator, contentWorld: .defaultClient, name: "erokoPlay91")
+        web.configuration.userContentController.add(Handler(context.coordinator), contentWorld: .defaultClient, name: "erokoPlay91")
       }
       return host
     }
     func updateUIView(_ host: UIView, context: Context) {
       host.isUserInteractionEnabled = context.environment.isEnabled && !ticket.started
-      if context.coordinator.web != nil { context.coordinator.action = self }
+      if context.coordinator.ticket === ticket {
+        context.coordinator.onPlay = onPlay
+        context.coordinator.onFailure = onFailure
+      }
     }
     static func dismantleUIView(_ host: UIView, coordinator: Coordinator) {
       coordinator.detach()
@@ -148,8 +176,6 @@ import WebKit
     let controls: GamePageControls?
     let verification: VerificationWindow?
     let state: (Bool, Bool) -> Void
-    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(
-      UUID().uuidString, isDirectory: true)
     private var active = true
     private var suspended = false
     private var mainNavigation: WKNavigation?
@@ -241,21 +267,7 @@ import WebKit
         }
       }
       do {
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        guard let store = WKContentRuleListStore(url: directory) else {
-          throw SiteReadError.malformed
-        }
-        let json = try policy.resourceRules()
-        let compiled: WKContentRuleList = try await withCheckedThrowingContinuation { result in
-          store.compileContentRuleList(forIdentifier: "resources", encodedContentRuleList: json) {
-            list, error in
-            if let list {
-              result.resume(returning: list)
-            } else {
-              result.resume(throwing: error ?? SiteReadError.malformed)
-            }
-          }
-        }
+        let compiled = try await policy.compiledResourceRules()
         guard active else { return }
         view.configuration.userContentController.add(compiled)
         let request: URLRequest
@@ -277,7 +289,6 @@ import WebKit
       view.pauseAllMediaPlayback(completionHandler: nil)
       view.configuration.userContentController.removeAllContentRuleLists()
     }
-    deinit { try? FileManager.default.removeItem(at: directory) }
     func webView(
       _ view: WKWebView, decidePolicyFor action: WKNavigationAction,
       decisionHandler: @escaping @MainActor @Sendable (WKNavigationActionPolicy) -> Void

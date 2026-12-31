@@ -44,6 +44,26 @@ def project(folder, platforms):
             put(folder / "Generated/park_ffiFFI.xcframework" / platform / suffix)
 
 
+class ProcessVisibility(unittest.TestCase):
+    def test_incomplete_file_inventory_is_not_a_clean_scan(self):
+        with patch.object(c, "run", return_value="python3"), patch.object(c.subprocess, "run") as scan:
+            scan.return_value = Mock(stdout=b"p1\x00n/tmp/demo\x00", stderr=b"\n")
+            self.assertEqual(c.busy_paths(), {Path("/tmp/demo")})
+            scan.return_value.stderr = b"lsof: WARNING: Output information may be incomplete."
+            with self.assertRaisesRegex(RuntimeError, "不能完整"):
+                c.busy_paths()
+
+
+    def test_transient_warning_rechecks_processes_and_uses_only_the_clean_scan(self):
+        with patch.object(c, "run", return_value="python3") as processes, patch.object(
+                c.subprocess, "run", side_effect=[
+                    Mock(stdout=b"n/tmp/first\x00", stderr=b"lsof: WARNING: cannot stat"),
+                    Mock(stdout=b"n/tmp/current\x00", stderr=b""),
+                ]):
+            self.assertEqual(c.busy_paths(), {Path("/tmp/current")})
+            self.assertEqual(processes.call_count, 2)
+
+
 class ReleaseFlow(unittest.TestCase):
     def setUp(self):
         tmp = self.enterContext(tempfile.TemporaryDirectory())
@@ -138,6 +158,87 @@ class ReleaseFlow(unittest.TestCase):
                                                     expected_commit="a" * 40)
         self.remote.verify.assert_any_call(self.cur.name)
         self.assertFalse(self.stage.exists())
+
+    def test_publish_hashes_upgrade_files_at_each_boundary_only(self):
+        self.remote.versions.side_effect = [self.order[1:], self.order, self.order]
+        with patch.object(c, "sha", wraps=c.sha) as digest:
+            self.execute("publish")
+        files = [call.args[0] for call in digest.call_args_list]
+        # Pre-publish, pre-deletion, post-deletion. Planning must not hash the tree again.
+        for v in (self.prev, self.cur):
+            bundle, project_dir = v.inputs(self.root)
+            self.assertEqual(files.count(bundle / "Eroko"), 3)
+            self.assertEqual(files.count(project_dir / "Sources/ParkCore/park_ffi.swift"), 3)
+        self.assertEqual(files.count(self.packages[self.old.name]), 1)
+        self.assertEqual(files.count(self.test_ipa), 1)
+
+    def test_changed_upgrade_input_after_planning_stops_before_any_deletion(self):
+        program = self.cur.inputs(self.root)[0] / "Eroko"
+        def versions():
+            if self.remote.versions.call_count == 2:
+                original = program.stat()
+                put(program, b"edit")
+                os.utime(program, ns=(original.st_atime_ns, original.st_mtime_ns))
+            return self.order
+        self.remote.versions.side_effect = versions
+        with self.assertRaisesRegex(RuntimeError, "清理前"):
+            self.execute()
+        self.assert_untouched()
+
+    def test_after_cleanup_check_does_not_reuse_input_digests(self):
+        scan = caches.scan
+        def mutate(root):
+            if caches.scan.call_count == 2:
+                put(self.prev.inputs(self.root)[0] / "Eroko", b"changed")
+            return scan(root)
+        with patch.object(caches, "scan", side_effect=mutate):
+            with self.assertRaisesRegex(RuntimeError, "清理后"):
+                self.execute()
+        self.assertIn("未通过", self.report.checks["升级测试输入完整性"])
+
+    def test_each_group_gets_fresh_process_and_change_checks(self):
+        program = self.stage / "Eroko"
+        def busy():
+            if self.busy.call_count == 1:
+                original = program.stat()
+                put(program, b"edit")
+                os.utime(program, ns=(original.st_atime_ns, original.st_mtime_ns))
+                return set()
+            return {self.test_ipa}
+        self.busy.side_effect = busy
+        with patch.object(c, "remove_checked", wraps=c.remove_checked) as remove:
+            report = self.execute()
+        self.assertGreater(remove.call_count, 1)
+        self.assertEqual(self.busy.call_count, remove.call_count)
+        self.assertTrue(program.is_file() and self.test_ipa.is_file())
+        self.assertIn("在用", report.render())
+        self.assertIn("发生变化", report.render())
+
+    def test_replaced_local_pair_during_online_check_is_retained(self):
+        ipa = self.packages[self.old.name]
+        def verify(name):
+            if name == self.old.name:
+                pair(put(ipa, b"replaced during verification"))
+            return self.digests[name]
+        self.remote.verify.side_effect = verify
+        report = self.execute()
+        self.assertTrue(ipa.is_file() and ipa.with_suffix(".sha256").is_file())
+        self.assertIn("核验期间", report.render())
+
+    def test_lost_visibility_mid_cleanup_stops_remaining_groups_and_rechecks_inputs(self):
+        self.busy.side_effect = [set(), RuntimeError("lsof")]
+        report = self.execute()
+        self.assertEqual(report.status, "已中止清理")
+        self.assertEqual(self.busy.call_count, 2)
+        self.assertTrue(self.test_ipa.is_file())
+        self.assertEqual(set(report.checks.values()), {"通过"})
+
+    def test_missing_staging_registration_cannot_authorize_removal(self):
+        record = c.read_receipt(self.root, self.cur)
+        record["extra"] = None
+        put(c.receipt(self.cur, self.root), json.dumps(record).encode())
+        self.execute()
+        self.assertTrue(self.stage.is_dir())
 
     def test_changed_upgrade_script_prevents_publishing(self):
         put(self.driver, b"exit 3\n")

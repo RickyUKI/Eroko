@@ -259,11 +259,16 @@ impl BlockFilter {
             if preset.is_some() && rule.scope == "title" {
                 continue;
             }
-            // ASCII literals have the same case mapping in the legacy JS
-            // non-Unicode regexp mode. Keep non-ASCII and title rules intact.
+            // Only use ASCII folding on literals whose other characters are
+            // uncased. Keep other scripts on the legacy JS regexp path.
             if rule.scope != "title"
                 && !rule.text.is_empty()
-                && rule.text.is_ascii()
+                && rule.text.chars().all(|c| {
+                    c.is_ascii()
+                        || matches!(c,
+                    '\u{3040}'..='\u{30ff}' | '\u{3400}'..='\u{4dbf}' |
+                    '\u{4e00}'..='\u{9fff}' | '\u{ac00}'..='\u{d7a3}')
+                })
                 && !rule.glob
                 && !rule.regex
             {
@@ -325,7 +330,7 @@ impl BlockFilter {
                 let (namespace, text) = tag.trim().split_once(':').unwrap_or(("", tag));
                 let namespace = namespace.trim().to_lowercase();
                 let text = text.trim();
-                if !self.exact.is_empty() && text.is_ascii() {
+                if !self.exact.is_empty() {
                     if let Some(rules) = self.exact.get(&text.to_ascii_lowercase()) {
                         for rule in rules {
                             if rule.scope.is_empty()
@@ -384,4 +389,23 @@ fn indexed_tag_rules_keep_namespace_alias_and_priority() {
     assert_eq!(hit("mountain", &["foo:lake"]).as_deref(), Some("lake"));
     assert_eq!(hit("", &["foo:swan", "bluebird"]), None);
     assert_eq!(hit("", &["蓝色"]).as_deref(), Some("蓝色"));
+}
+
+#[test]
+fn uncased_exact_tags_preserve_case_and_precedence() {
+    let filter = BlockFilter::from_settings(&serde_json::json!({
+        "blockedTags":["tag:插画ABC", "tag:カメラ", "tag:한글", "tag:École"]
+    }));
+    assert_eq!(filter.exact_count, 3);
+    for (tag, expected) in [
+        ("插画abc", "tag:插画abc"),
+        ("カメラ", "tag:カメラ"),
+        ("한글", "tag:한글"),
+        ("école", "tag:école"),
+    ] {
+        assert_eq!(
+            filter.first_match("", &[tag.into()]).as_deref(),
+            Some(expected)
+        );
+    }
 }

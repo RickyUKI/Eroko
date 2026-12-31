@@ -8,6 +8,29 @@ pub struct SourceState {
     snapshot: Value,
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn equal_data_skips_disk_without_ignoring_cancellation() {
+        let root = tempfile::tempdir().unwrap();
+        let mut state = SourceState::open(root.path(), "fixture").unwrap();
+        let call = Invocation::new(Duration::from_secs(2));
+        state.persist(json!({}), &call).unwrap();
+        assert!(!state.file.exists());
+        park_storage::privacy::install(vec![7; 32]).unwrap();
+        let data = json!({"items": [{"value": 1}]});
+        state.persist(data.clone(), &call).unwrap();
+        let before = std::fs::read(&state.file).unwrap();
+        state.persist(data.clone(), &call).unwrap();
+        assert_eq!(std::fs::read(&state.file).unwrap(), before);
+        call.cancel();
+        assert_eq!(state.persist(data, &call), Err(Error::Cancelled));
+    }
+}
+
 impl SourceState {
     pub fn open(root: &Path, key: &str) -> Result<Self, Error> {
         if !crate::source_key(key) {
@@ -33,6 +56,10 @@ impl SourceState {
     pub fn persist(&mut self, data: Value, call: &Invocation) -> Result<(), Error> {
         if !data.is_object() {
             return Err(Error::Config);
+        }
+        call.check()?;
+        if self.snapshot["data"] == data {
+            return Ok(());
         }
         let mut next = self.snapshot.clone();
         next["data"] = data;

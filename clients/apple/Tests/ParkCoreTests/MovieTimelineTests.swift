@@ -115,3 +115,18 @@ final class ShortMoviePlanTests: XCTestCase {
     XCTAssertNil(ShortMoviePlan(rows: rows, focus: "3", recent: [], preload: 1, retained: 1, constrained: false))
   }
 }
+
+final class VoiceCueLookupTests: XCTestCase {
+  func testLookupRespectsGapsAndSeeks() {
+    let lines = [VoiceCue(startMs: 100, endMs: 250, text: "A"),
+                 VoiceCue(startMs: 300, endMs: nil, text: "B"),
+                 VoiceCue(startMs: 500, endMs: nil, text: "C")]
+    XCTAssertNil([VoiceCue]().voiceCueIndex(at: 100))
+    XCTAssertNil(lines.voiceCueIndex(at: 99))
+    XCTAssertEqual(lines.voiceCueIndex(at: 100), 0)
+    XCTAssertNil(lines.voiceCueIndex(at: 250))
+    XCTAssertEqual(lines.voiceCueIndex(at: 250, includeExpired: true), 0)
+    XCTAssertEqual(lines.voiceCueIndex(at: 500), 2)
+    XCTAssertEqual(lines.voiceCueIndex(at: 499), 1)
+  }
+}

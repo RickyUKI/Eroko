@@ -248,7 +248,7 @@ enum VerifiedVideoPage {
         if (n.matches('input[type=password]')) return n.getClientRects().length>0;
         if (n.closest('.comment-body,.comments,.thumbnail,.video-item,aside,#v_desc,.related,nav,footer')) return false;
         const message=n.matches(gateArea) ?
-          Array.from(n.childNodes).filter(c=>c.nodeType===3).map(c=>c.textContent).join(' ') : (n.innerText||'').trim();
+          Array.from(n.childNodes).filter(c=>c.nodeType===3).map(c=>c.textContent).join(' ') : (n.childElementCount ? n.innerText : n.textContent).trim();
         return /(?:[请請]先|需要|必[须須])登[录錄陆入]|(?:观看|觀看|每日|今天|播放).{0,12}(?:上限|限制|[额額]度)|(?:视频|影片|視頻)(?:已被|已|被)?(?:刪除|删除|移除|下架|不存在)|请确认您已满|請確認您已滿|at least 18 years|please (?:log|sign) in|(?:daily|viewing) limit|guests can watch videos/i.test(message) ||
           /(?:付[费費]|[购購][买買]|[会會][员員]|VIP).{0,8}(?:[观觀]看|播放|[专專]享)|(?:[请請]先|需要|必[须須])(?:付[费費]|[购購][买買])|members? only|payment required|subscribe to watch/i.test(message);
       };
@@ -288,11 +288,11 @@ enum VerifiedVideoPage {
       const main=only?.closest('main,[role=main]');
       const titles=main ? all('h1',main).filter(n=>inWork(n) && n.closest('main,[role=main]')===main &&
         !n.querySelector('input,textarea,select,script,style,iframe,[contenteditable]') &&
-        n.innerText.trim().length>0 && n.innerText.trim().length<=2048) : [];
+        n.textContent.trim().length>0 && n.textContent.trim().length<=2048) : [];
       const mainTitle=titles.length===1 ? titles[0] : null;
       const separatePlayer=only?.closest('video-js,.video-js,video[controls]') &&
         all('#videodetails h1,#videodetails h2,#videodetails h3,#videodetails h4,#videodetails .video-title')
-          .some(n=>inWork(n) && n.innerText.trim());
+          .some(n=>inWork(n) && n.textContent.trim());
       // A generic container may corroborate a lone tech, never break a tie.
       const selected=primary.length===1 ? primary[0] :
         (!primary.length && (ogTitle || mainTitle || separatePlayer || only?.closest('.video-container')) ? only : null);
@@ -333,7 +333,7 @@ enum VerifiedVideoPage {
           // On mobile the label may be a loose text node outside the player.
           const label=node.matches('.video-info-span') ? node.previousSibling?.textContent?.slice(-32) || '' : '';
           const match=/(?:时长|時長|片长|片長|duration|runtime)\s*[:：]?\s*(?:(\d{1,2}):)?(\d{1,2}):([0-5]\d)/i.exec(
-            label+(node.innerText || '').slice(0,2048));
+            label+(node.childElementCount ? node.innerText : node.textContent).slice(0,2048));
           if (match) result.push(Number(match[1]||0)*3600+Number(match[2])*60+Number(match[3]));
         }
         return result;

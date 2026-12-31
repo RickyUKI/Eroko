@@ -117,7 +117,7 @@ impl ProgressStore {
         request: Arc<Request>,
     ) -> Result<String, StorageError> {
         let _gate = self.backup_gate(&request)?;
-        let db = self.lock()?;
+        let db = self.reader()?;
         let installed = serde_json::from_str(&registry).map_err(|_| StorageError::InvalidBackup)?;
         Ok(backup::save_desktop(
             &db,
@@ -146,7 +146,7 @@ impl ProgressStore {
     ) -> Result<String, StorageError> {
         let scope = scope.into();
         let _gate = self.backup_gate(&request)?;
-        let db = self.lock()?;
+        let db = self.reader()?;
         Ok(backup::save(
             &db,
             &self.root,
@@ -169,7 +169,7 @@ impl ProgressStore {
         request: Arc<Request>,
     ) -> Result<Option<String>, StorageError> {
         let _gate = self.backup_gate(&request)?;
-        let db = self.lock()?;
+        let db = self.reader()?;
         let installed = serde_json::from_str(&registry).map_err(|_| StorageError::InvalidBackup)?;
         Ok(backup::automatic_desktop_if_due(
             &db,
@@ -188,7 +188,7 @@ impl ProgressStore {
         request: Arc<Request>,
     ) -> Result<Option<String>, StorageError> {
         let _gate = self.backup_gate(&request)?;
-        let db = self.lock()?;
+        let db = self.reader()?;
         Ok(backup::automatic_if_due(
             &db,
             &self.root,

@@ -127,6 +127,8 @@ private extension UIWindow {
 struct ReaderCanvasGestures: ViewModifier {
     @Binding var zoomed: Bool
     let vertical: Bool
+    var continuous = false
+    let pageTap: (UnitPoint) -> Bool
     let tap: (UnitPoint) -> Void
     var swipe: ((CGFloat) -> Void)? = nil
     var aspect: CGFloat? = nil
@@ -205,19 +207,24 @@ struct ReaderCanvasGestures: ViewModifier {
         GeometryReader { area in
             let base = zoomed ? settled : Pose()
             let display = live ?? base
+            // The strip keeps its native scroll view and row coordinates.
+            // Its visible height in *unscaled* points shrinks with zoom so
+            // the last row and the reading progress reach the same stop.
             content
-                .scrollDisabled(vertical && (zoomed || live != nil))
-                .scaleEffect(display.scale)
-                .offset(display.offset)
-                .frame(width: area.size.width, height: area.size.height)
+                .frame(height: continuous ? area.size.height / base.scale : nil)
+                .scaleEffect(display.scale, anchor: continuous ? .top : .center)
+                .offset(x: display.offset.width, y: continuous ? 0 : display.offset.height)
+                .frame(width: area.size.width, height: area.size.height, alignment: continuous ? .top : .center)
                 .clipped().contentShape(Rectangle())
-                .modifier(ReaderTaps(tap: { point in
-                    if !zoomed && live == nil { tap(point) }
+                .modifier(ReaderTaps(immediate: { !zoomed && pageTap($0) }, tap: { point in
+                    if live == nil { tap(point) }
                 }, doubleTap: { point in
                     commit(base.adjusted(to: zoomed ? 1 : 2, around: point, viewport: area.size, aspect: aspect))
                 }))
                 .simultaneousGesture(interaction(area.size, from: base))
-                .onChange(of: area.size) { commit(Pose()) }
+                .onChange(of: area.size) { old, next in
+                    if old.width != next.width || continuous { commit(Pose()) }
+                }
         }
     }
 }
@@ -268,7 +275,7 @@ private extension EnvironmentValues {
             }
         }
         .onChange(of: obscured) { _, value in if value { showing = false } }
-        .onChange(of: ParkArtwork.shared.revision) { showing = false; gate = nil }
+        .onChange(of: context.map { ParkArtwork.shared.revision(for: $0.source) }) { showing = false; gate = nil }
         .onChange(of: context.map { ParkArtwork.shared.verificationID($0.source) }) { retry() }
         .task(id: index) {
             gate = nil
@@ -278,6 +285,33 @@ private extension EnvironmentValues {
             let visit = await session.pendingImageVisit(context.library, source: context.source, address: item.url)
             if !Task.isCancelled { gate = visit }
         }
+    }
+}
+
+/// Private to the open chapter. The original file is still used for export.
+@MainActor private final class PagedImages {
+    private let cache = NSCache<NSString, CGImage>()
+
+    init() {
+        cache.countLimit = 4
+        cache.totalCostLimit = min(48 << 20, ErokoBudget.artworkBytes)
+    }
+
+    func clear() { cache.removeAllObjects() }
+
+    func page(_ index: Int32, in chapter: ChapterImages, session: ProgressSession,
+              crop: Bool, size: Int) async throws -> CGImage {
+        try Task.checkCancellation()
+        let key = "\(index)/\(crop)/\(size)" as NSString
+        if let pixels = cache.object(forKey: key) { return pixels }
+        let asset = try await session.pageImage(chapter, index: index, crop: crop)
+        let pixels = try await decodedPage(asset, maxSize: size)
+        try Task.checkCancellation()
+        let cost = pixels.bytesPerRow * pixels.height
+        if cost <= cache.totalCostLimit, !ErokoBudget.constrained {
+            cache.setObject(pixels, forKey: key, cost: cost)
+        }
+        return pixels
     }
 }
 
@@ -294,6 +328,10 @@ private extension EnvironmentValues {
     var imagePreviews: [SiteThumbnail] = []
     var changeChapter: ((ChapterKey) -> Void)?
     @State private var images: ChapterImages?
+    @State private var pagedImages = PagedImages()
+    @State private var pageSize = 2560
+    @State private var decodedSize = 0
+    @Environment(\.displayScale) private var pixelScale
     @State private var image: CGImage?
     @State private var current: Int32 = 0
     @State private var count: Int32 = 0
@@ -311,14 +349,17 @@ private extension EnvironmentValues {
     private var vertical: Bool { readingSettings?.effective == .vertical }
     // Even in continuous mode a single image uses the fitted, zoomable canvas.
     private var usesStrip: Bool { vertical && count > 1 }
+    @State private var stripEnd: ClosedRange<Int32>?
+    private var hasPageStops: Bool { count > 1 && !(usesStrip && stripEnd?.lowerBound == 0) }
     private var hasPageActions: Bool {
-        count > 1 || (count == 1 && (canAdvance(-1) || canAdvance(1)))
+        hasPageStops || (count > 0 && (canAdvance(-1) || canAdvance(1)))
     }
     @State private var headerHeight: CGFloat = 50
     @State private var footerHeight: CGFloat = 54
     @State private var prefetch:Task<Void,Never>?
     @State private var appearance: ComicAppearance?
     @State private var showAppearance = false
+    @State private var showingDirectory = false
     @State private var orientationBeforeAppearance: String?
     @State private var controlsVisible = true
     @State private var display = ReaderDisplayActivity()
@@ -432,16 +473,14 @@ private extension EnvironmentValues {
 
     var body: some View {
         VStack(spacing: 0) {
-            if modeError {
-                Button(tr("保存失败，请重试")) { modeError = false; settingsRevision += 1 }
-                    .padding(.top, controlsVisible ? 58 : 4)
-            }
             if failed {
                 VStack(spacing: 16) {
                     Image(systemName: "photo.badge.exclamationmark").font(.largeTitle).foregroundStyle(.secondary)
                     Text(tr("加载失败")).font(.headline)
                     ComicImageRetry(session: session, index: failedIndex, tr: tr) { retry += 1 }.parkPrimary()
                 }.frame(maxWidth: .infinity, maxHeight: .infinity)
+                .padding(excludedEdge, viewport.excludedWidth)
+                .padding(.bottom, viewport.reservedBottom)
             } else if usesStrip, let images {
                 ComicPageStrip(session: session, images: images, appearance: appearance, count: count, aspects: pageAspects,
                                initial: current, jump: scrollTarget, tr: tr,
@@ -456,12 +495,13 @@ private extension EnvironmentValues {
                                    if pageAspects.indices.contains(Int(page)), pageAspects[Int(page)] == 0 {
                                        pageAspects[Int(page)] = aspect
                                    }
-                               }) { index in
-                    if !busy, current != index { turn(index, scroll: false) }
-                }.background(readerBackground)
+                               }, visible: trackStrip)
+                .background(readerBackground)
                 .task(id:visibleRead?.token){await saveVisiblePage()}
-                .modifier(ReaderCanvasGestures(zoomed: $zoomed, vertical: true, tap: tapped))
+                .modifier(ReaderCanvasGestures(zoomed: $zoomed, vertical: true, continuous: true,
+                                               pageTap: isPageTap, tap: tapped))
                 .padding(excludedEdge, viewport.excludedWidth)
+                .padding(.bottom, viewport.reservedBottom)
                 .background(readerBackground)
             } else if let image {
                 GeometryReader { area in
@@ -470,9 +510,10 @@ private extension EnvironmentValues {
                     let bounds = pane?.size ?? area.size
                     // Match the zoom viewport to the visible artwork area. Symmetric
                     // clearance keeps the centre fixed when the controls disappear.
-                    let bar = max(headerHeight, hasPageActions ? footerHeight : 0)
+                    let bar = max(headerHeight, viewport.lowerPane == nil && hasPageActions ? footerHeight : 0)
                     let inset = count == 1 && controlsVisible ? min(bar + 8, bounds.height / 2) : 0
-                    let size = CGSize(width: bounds.width, height: max(0, bounds.height - 2 * inset))
+                    let bottom = viewport.lowerPane == nil ? inset : 0
+                    let size = CGSize(width: bounds.width, height: max(0, bounds.height - inset - bottom))
                     HStack(spacing: viewport.gutter) {
                         if let spread, let other = spread.second, let images {
                             let pair = readingSettings?.effective == .rightToLeft ? [other, spread.first] : [spread.first, other]
@@ -484,7 +525,8 @@ private extension EnvironmentValues {
                                 Group {
                                     if page == current { ReaderArtwork(image: image, appearance: appearance) }
                                     else {
-                                        ComicStripImage(session: session, chapter: images, index: page, tr: tr, appearance: appearance) { aspect in
+                                        ComicStripImage(session: session, chapter: images, index: page, tr: tr, appearance: appearance,
+                                                        pagedImages: pagedImages, pageSize: zoomed ? 4096 : pageSize) { aspect in
                                             if pageAspects.indices.contains(Int(page)), pageAspects[Int(page)] == 0 {
                                                 pageAspects[Int(page)] = aspect
                                             }
@@ -510,7 +552,7 @@ private extension EnvironmentValues {
                     }.environment(\.layoutDirection, .leftToRight)
                     .accessibilityElement(children: .contain)
                     .accessibilityIdentifier("reading-canvas")
-                    .modifier(ReaderCanvasGestures(zoomed: $zoomed, vertical: vertical, tap: tapped,
+                    .modifier(ReaderCanvasGestures(zoomed: $zoomed, vertical: vertical, pageTap: isPageTap, tap: tapped,
                         swipe: { delta in
                             guard !busy else { return }
                             let next = (delta < 0) != (readingSettings?.effective == .rightToLeft)
@@ -518,7 +560,7 @@ private extension EnvironmentValues {
                         }, aspect: spread?.second == nil
                             ? CGFloat(image.width) / CGFloat(image.height) * (spread?.half == nil ? 1 : 0.5)
                             : nil))
-                    .padding(.vertical, inset)
+                    .padding(.top, inset).padding(.bottom, bottom)
                     .padding(excludedEdge, pane == nil ? 0 : viewport.excludedWidth)
                     .padding(.bottom, max(0, area.size.height - bounds.height))
                     .background(readerBackground)
@@ -526,9 +568,21 @@ private extension EnvironmentValues {
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("reader-viewport")
                 .task(id:visibleRead?.token){await saveVisiblePage()}
-            } else { ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity) }
+            } else {
+                ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .padding(excludedEdge, viewport.excludedWidth).padding(.bottom, viewport.reservedBottom)
+            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(readerBackground.ignoresSafeArea())
+        .overlay(alignment: .bottom) { tabletopGestures }
+        .overlay(alignment: .top) {
+            if modeError {
+                Button(tr("保存失败，请重试")) { modeError = false; settingsRevision += 1 }
+                    .padding(8).parkGlass().padding(.top, controlsVisible ? headerHeight + 4 : 4)
+                    .padding(excludedEdge, viewport.excludedWidth)
+            }
+        }
         .environment(\.readerImages, library.map { ReaderImageContext(source: key.source, library: $0, previews: imagePreviews) })
         .parkEdgeBack(enabled: showBack && !controlsVisible && !failed, back)
         .overlay(alignment: .top) {
@@ -553,7 +607,7 @@ private extension EnvironmentValues {
         .overlay(alignment: .bottom) {
             if controlsVisible && !failed && hasPageActions {
                 VStack(spacing: 0) {
-                if count > 1 {
+                if hasPageStops {
                     ParkScrubber(value: Double(current), limit: Double(count - 1), preview: $sliderPage,
                                  title: tr("页码"), describe: { String(Int($0.rounded()) + 1) }) {
                         turn(Int32($0.rounded()))
@@ -569,6 +623,8 @@ private extension EnvironmentValues {
                     Spacer()
                     if changeChapter != nil && work.chapters.count > 1 {
                         Menu {
+                            Button(tr("章节目录")) { showingDirectory = true }
+                            Divider()
                             Button(tr("上一章")) { openAdjacent(-1) }.disabled(adjacent(-1) == nil)
                             Button(tr("下一章")) { openAdjacent(1) }.disabled(adjacent(1) == nil)
                         } label: {
@@ -598,9 +654,10 @@ private extension EnvironmentValues {
             }
         }
         #if os(iOS)
+        .preferredColorScheme(appearance?.background == "white" || appearance?.background == "gray" ? .light : .dark)
         .statusBar(hidden: !controlsVisible)
         .background {
-            if phase == .active, !obscured, originalSelection == nil, !showAppearance, !zoomed {
+            if phase == .active, !obscured, originalSelection == nil, !showAppearance, !showingDirectory, !zoomed {
                 ReaderHardwareKeys(rtl: readingSettings?.effective == .rightToLeft,
                                    vertical: readingSettings?.effective == .vertical,
                                    showsPageButtons: controlsVisible,
@@ -610,12 +667,13 @@ private extension EnvironmentValues {
         .background(ReaderSceneOrientation(preference: obscured ? "auto" : orientationBeforeAppearance ?? appearance?.orientation ?? "auto") { orientationDenied = $0 })
         .overlay(alignment: .top) {
             if controlsVisible && orientationDenied {
-                Text(tr("当前窗口的方向由系统管理")).font(.caption).padding(8).parkGlass().padding(.top, 58)
+                Text(tr("当前窗口的方向由系统管理")).font(.caption).padding(8).parkGlass().padding(.top, headerHeight + 4)
+                    .padding(excludedEdge, viewport.excludedWidth)
             }
         }
         #else
         .background(ReaderKeyboard { keyCode in
-            guard !busy, !obscured, originalSelection == nil, !showAppearance, !zoomed else { return false }
+            guard !busy, !obscured, originalSelection == nil, !showAppearance, !showingDirectory, !zoomed else { return false }
             let delta: Int32
             switch keyCode {
             case 123: delta = readingSettings?.effective == .rightToLeft ? 1 : -1
@@ -632,13 +690,33 @@ private extension EnvironmentValues {
         #endif
         .background(GeometryReader { area in
             let next = ComicViewport(size: area.size, fold: DisplayFold.read(in: area))
-            Color.clear.onChange(of: next, initial: true) { _, value in
+            let pane = next.singlePane?.size ?? area.size
+            let edge = max(pane.width, pane.height) * pixelScale
+            let bucket = min(4096, max(1024, Int((edge / 256).rounded(.up)) * 256))
+            Color.clear.onChange(of: bucket, initial: true) { _, value in
+                if edge > 0 { pageSize = value }
+            }.onChange(of: next, initial: true) { _, value in
                 // Changing display never turns a source page or commits a read.
                 viewport = value
             }
         })
         .onChange(of: useSpreads) { zoomed = false }
         .task(id: retry) { if settingsLoaded { await load() } }
+        .task(id: [Int(current), zoomed ? 4096 : pageSize, busy ? 1 : 0]) {
+            let size = zoomed ? 4096 : pageSize
+            guard !busy, !failed, image != nil, let images, !usesStrip, size > decodedSize else { return }
+            // Allow resize and zoom gestures to settle. A failed upgrade must
+            // leave the current image, position and progress untouched.
+            do {
+                try await Task.sleep(for: .milliseconds(180))
+                let pixels = try await pagedImages.page(current, in: images, session: session,
+                                                       crop: appearance?.crop == true, size: size)
+                try Task.checkCancellation()
+                image = pixels
+                decodedSize = size
+            } catch {}
+        }
+        .onChange(of: ParkArtwork.shared.revision(for: key.source)) { pagedImages.clear() }
          .task(id: settingsRevision) {
             defer {
                 if !Task.isCancelled && !settingsLoaded { settingsLoaded = true; retry += 1 }
@@ -655,6 +733,7 @@ private extension EnvironmentValues {
                     zoomed = false
                     renderedPages.removeAll()
                     scrollTarget = nil
+                    stripEnd = nil
                     requested = current
                     retry += 1
                 }
@@ -662,6 +741,14 @@ private extension EnvironmentValues {
             } catch { if !Task.isCancelled { modeError = true } }
          }
          .onReceive(NotificationCenter.default.publisher(for: .parkReaderModeChanged)) { _ in settingsRevision += 1 }
+         .sheet(isPresented: $showingDirectory) {
+            ReaderChapterDirectory(chapters: work.chapters, currentID: key.chapterId, tr: tr,
+                                   close: { showingDirectory = false }) { next in
+                showingDirectory = false
+                guard next != key.chapterId, !busy else { return }
+                changeChapter?(ChapterKey(source: key.source, workId: key.workId, chapterId: next))
+            }
+         }
          .sheet(isPresented: $showAppearance, onDismiss: { orientationBeforeAppearance = nil }) {
             if let appearance {
                 ReaderAppearanceForm(original: appearance, vertical: vertical, session: session, tr: tr, innerDual: innerDualSetting)
@@ -672,7 +759,7 @@ private extension EnvironmentValues {
          }
          .onAppear { display.set(holdingDisplay) }
          .onChange(of: holdingDisplay) { _, value in display.set(value) }
-         .onDisappear { display.set(false); stopPrefetch() }
+         .onDisappear { display.set(false); stopPrefetch(); pagedImages.clear() }
          .onChange(of:phase){ _, state in if state != .active {stopPrefetch()} else {recheckVisiblePage()}}
          .onChange(of:obscured){ _, hidden in if hidden {stopPrefetch()} else {recheckVisiblePage()}}
          .onChange(of:incognito){ visibleRead=nil;stopPrefetch()}
@@ -731,17 +818,64 @@ private extension EnvironmentValues {
         changeChapter?(ChapterKey(source: key.source, workId: key.workId, chapterId: next.id))
     }
 
+    private func trackStrip(_ reading: ComicStripReading, following: Bool) {
+        let end = reading.endPages
+        if stripEnd != end { stripEnd = end }
+        // A jump can reach the physical end before the requested row reaches
+        // the top. Ignore stale geometry when jumping back out of that range.
+        guard !busy, let page = reading.page, current != page,
+              following || end?.contains(current) == true else { return }
+        turn(page, scroll: false)
+    }
+
+    private func pageAfterStep(_ delta: Int32) -> Int32? {
+        if usesStrip, let stripEnd, stripEnd.contains(current) {
+            return delta < 0 && stripEnd.lowerBound > 0 ? stripEnd.lowerBound - 1 : nil
+        }
+        let next = current + delta
+        return (0..<count).contains(next) ? next : nil
+    }
+
     private func canAdvance(_ delta: Int32) -> Bool {
         if readingSettings?.effective != .vertical {
             let pages = spreads
             if let i = ordinal(in: pages) { return pages.indices.contains(i + Int(delta)) || adjacent(Int(delta)) != nil }
         }
-        return (0..<count).contains(current + delta) || adjacent(Int(delta)) != nil
+        return pageAfterStep(delta) != nil || adjacent(Int(delta)) != nil
+    }
+
+    @ViewBuilder private var tabletopGestures: some View {
+        if let lower = viewport.lowerPane, !failed {
+            Color.clear.frame(height: lower.height).contentShape(Rectangle())
+                .onTapGesture { controlsVisible.toggle() }
+                .gesture(DragGesture(minimumDistance: 30).onEnded { drag in
+                    guard !zoomed, !busy else { return }
+                    let delta = drag.translation
+                    if abs(delta.width) > abs(delta.height) {
+                        let rtl = layoutDirection == .rightToLeft
+                        let edge = rtl ? lower.width - drag.startLocation.x : drag.startLocation.x
+                        if edge < 24, rtl ? delta.width < 0 : delta.width > 0 { return }
+                        advance((delta.width < 0) != (readingSettings?.effective == .rightToLeft) ? 1 : -1)
+                    } else if vertical {
+                        advance(delta.height < 0 ? 1 : -1)
+                    }
+                })
+                .accessibilityHidden(true)
+        }
+    }
+
+    private func isPageTap(_ point: UnitPoint) -> Bool {
+        guard hasPageActions, let appearance else { return false }
+        return appearance.tap(x: Double(point.x), y: Double(point.y),
+                              mode: readingSettings?.effective ?? .leftToRight) != .controls
     }
 
     private func tapped(_ point: UnitPoint) {
-        guard !zoomed else { return }
-        if count == 1 && !hasPageActions {
+        if zoomed {
+            if (1.0/3...2.0/3).contains(point.x) { controlsVisible.toggle() }
+            return
+        }
+        if !hasPageActions {
             controlsVisible.toggle()
             return
         }
@@ -772,16 +906,18 @@ private extension EnvironmentValues {
                 return
             }
         }
-        let next = current + delta
-        if (0..<count).contains(next) { turn(next) }
+        if let next = pageAfterStep(delta) { turn(next) }
         else { openAdjacent(Int(delta)) }
     }
 
     private func turn(_ index: Int32, scroll: Bool = true, trailing: Bool = false) {
         guard (0..<count).contains(index) else { return }
+        // Scrubbing between rows already at the same stop should not call
+        // scrollTo again (it can push the last row past the safe area).
+        if scroll, usesStrip, let stripEnd, stripEnd.contains(current), stripEnd.contains(index) { return }
         stopPrefetch();visibleRead=nil
         trailingHalf = trailing
-        zoomed = false
+        if scroll || !usesStrip { zoomed = false }
         scrollTarget = scroll ? index : nil
         // The strip already owns its image. Scrolling must never start a second
         // full-resolution read or replace the entire strip on a single failed page.
@@ -836,8 +972,10 @@ private extension EnvironmentValues {
             if vertical && total > 1 { pixels = nil }
             else {
                 failedIndex = index
-                let asset = try await session.pageImage(chapter, index: index, crop: appearance?.crop == true)
-                pixels = try await decodedPage(asset, maxSize: 4096)
+                let size = pageSize
+                pixels = try await pagedImages.page(index, in: chapter, session: session,
+                                                    crop: appearance?.crop == true, size: size)
+                decodedSize = size
             }
             try Task.checkCancellation()
             if (requested != nil || count == 0 && (initialPage != nil || work.historyChapter != key.chapterId)) && !incognito {
@@ -859,10 +997,16 @@ private extension EnvironmentValues {
     }
 }
 
-private struct ComicContentTop: PreferenceKey {
-    static var defaultValue: CGFloat? { nil }
-    static func reduce(value: inout CGFloat?, nextValue: () -> CGFloat?) {
-        if let next = nextValue() { value = next }
+private struct ComicStripLocation: PreferenceKey {
+    struct Value: Equatable {
+        var reading = ComicStripReading()
+        var top: CGFloat?
+    }
+    static var defaultValue: Value { Value() }
+    static func reduce(value: inout Value, nextValue: () -> Value) {
+        let next = nextValue()
+        value.reading.merge(next.reading)
+        value.top = next.top ?? value.top
     }
 }
 
@@ -878,9 +1022,10 @@ private struct ComicContentTop: PreferenceKey {
     let original: (Int32) -> Void
     let rendered: (Int32, Bool) -> Void
     let measured: (Int32, Double) -> Void
-    let visible: (Int32) -> Void
+    let visible: (ComicStripReading, Bool) -> Void
     @State private var initialized = false
     @State private var aligningTo: Int32?
+    @State private var followingScroll = false
     @State private var openingAspect: Double?
 
     @State private var lastTop: CGFloat?
@@ -919,50 +1064,61 @@ private struct ComicContentTop: PreferenceKey {
         return column
     }
 
-    private func align(_ page: Int32, positions: ComicColumn, height: CGFloat, using reader: ScrollViewProxy) {
-        let offset = positions.scrollOffset(of: page, viewport: height)
-        if let lastTop {
-            aligningTo = abs(lastTop + offset) <= 2 ? nil : page
-        } else {
-            aligningTo = offset == 0 ? nil : page
+    private func align(_ page: Int32, positions: ComicColumn?, height: CGFloat, using reader: ScrollViewProxy) {
+        followingScroll = false
+        if let positions {
+            let offset = positions.scrollOffset(of: page, viewport: height)
+            aligningTo = abs((lastTop ?? 0) + offset) <= 2 ? nil : page
         }
-        if !needsLegacyTracker { aligningTo = nil }
         reader.scrollTo(Int(page), anchor: .top)
+    }
+
+    private func stripPage(_ n: Int, size: CGSize, positions: ComicColumn?) -> some View {
+        let width = max(0, size.width)
+        let index = Int32(n)
+        // Quantize the decode width to avoid reloading on every resize step.
+        let fitWidth = width > 0 ? Int((width * displayScale / 256).rounded(.up)) * 256 : nil
+        return ComicStripImage(session: session, chapter: images, index: index, tr: tr, appearance: appearance,
+                               measured: { aspect in
+                                   if loaded[n] != aspect {
+                                       positions?.update(page: n, aspect: aspect)
+                                       loaded[n] = aspect
+                                   }
+                                   measured(index, aspect)
+                               },
+                               onReady: { rendered(index, $0) }, fitWidth: fitWidth)
+            .frame(width: width, height: pageHeight(n, width: width))
+            .background {
+                GeometryReader { row in
+                    let reading = ComicStripReading(index: index, count: count, frame: row.frame(in: .named(viewport)),
+                                                    viewport: size.height, gap: gap)
+                    Color.clear.preference(key: ComicStripLocation.self, value: .init(reading: reading))
+                }
+            }
+            .accessibilityIdentifier("reader-page-" + String(n + 1))
+            .contentShape(Rectangle()).contextMenu {
+                Button { original(index) } label: {
+                    Label(tr("第 {value0} 页").replacingOccurrences(of: "{value0}", with: String(n + 1)) + " · " + tr("导出"),
+                          systemImage: "square.and.arrow.up")
+                }
+            }
     }
 
     var body: some View {
         GeometryReader { area in
-            let positions = layout(width: area.size.width)
+            let positions = needsLegacyTracker ? layout(width: area.size.width) : nil
             ScrollViewReader { reader in
                 ScrollView {
                     LazyVStack(spacing: gap) {
                         ForEach(0..<Int(count), id: \.self) { n in
-                            ComicStripImage(session: session, chapter: images, index: Int32(n), tr: tr, appearance: appearance,
-                                            measured: { aspect in
-                                                if loaded[n] != aspect {
-                                                    column.update(page: n, aspect: aspect)
-                                                    loaded[n] = aspect
-                                                }
-                                                measured(Int32(n), aspect)
-                                            },
-                                            onReady: { rendered(Int32(n), $0) },
-                                            // Rounded up to 256 px so resizing a window does not re-decode on every frame.
-                                            fitWidth: area.size.width > 0 ? Int((area.size.width * displayScale / 256).rounded(.up)) * 256 : nil)
-                                .frame(width: max(0, area.size.width), height: pageHeight(n, width: max(0, area.size.width)))
-                                .accessibilityIdentifier("reader-page-" + String(n + 1))
-                                .contentShape(Rectangle()).contextMenu {
-                                    Button { original(Int32(n)) } label: {
-                                        Label(tr("第 {value0} 页").replacingOccurrences(of: "{value0}", with: String(n + 1)) + " · " + tr("导出"),
-                                              systemImage: "square.and.arrow.up")
-                                    }
-                                }
+                            stripPage(n, size: area.size, positions: positions)
                         }
                     }
                     .background {
                         if needsLegacyTracker {
                             GeometryReader { content in
-                                Color.clear.preference(key: ComicContentTop.self,
-                                                       value: content.frame(in: .named(viewport)).minY)
+                                Color.clear.preference(key: ComicStripLocation.self,
+                                    value: .init(top: content.frame(in: .named(viewport)).minY))
                             }
                         }
                     }
@@ -979,7 +1135,9 @@ private struct ComicContentTop: PreferenceKey {
                         align(value, positions: positions, height: area.size.height, using: reader)
                     }
                 }
-                .onChange(of: area.size) {
+                // A height-only change includes pinch zoom. Keep the native
+                // scroll offset rather than snapping to the row's beginning.
+                .onChange(of: area.size.width) {
                     align(aligningTo ?? jump ?? initial, positions: positions, height: area.size.height, using: reader)
                 }
                 .onChange(of: gap) {
@@ -992,41 +1150,50 @@ private struct ComicContentTop: PreferenceKey {
                     if let aligningTo { align(aligningTo, positions: positions, height: area.size.height, using: reader) }
                 }
                 .modifier(ComicScrollProgress(positions: positions, height: area.size.height,
+                                              target: initial, reader: reader,
                                               initialized: initialized, aligningTo: $aligningTo,
-                                              lastTop: $lastTop, visible: visible))
+                                              lastTop: $lastTop, followingScroll: $followingScroll, visible: visible))
             }
         }
     }
 }
 
 @MainActor private struct ComicScrollProgress: ViewModifier {
-    let positions: ComicColumn
+    let positions: ComicColumn?
     let height: CGFloat
+    let target: Int32
+    let reader: ScrollViewProxy
     let initialized: Bool
     @Binding var aligningTo: Int32?
     @Binding var lastTop: CGFloat?
-    let visible: (Int32) -> Void
-    @State private var userScrolling = false
+    @Binding var followingScroll: Bool
+    let visible: (ComicStripReading, Bool) -> Void
+    @State private var observed: ComicStripReading?
+    @State private var correction: Int32?
 
     func body(content: Content) -> some View {
         #if os(iOS)
         if #available(iOS 18, *) {
             content
-                .onScrollGeometryChange(for: Int32.self) { geometry in
-                    positions.visiblePage(top: -geometry.visibleRect.minY,
-                                               viewport: height, waitingFor: nil) ?? 0
-                } action: { _, page in
-                    if initialized && userScrolling { visible(page) }
+                .onPreferenceChange(ComicStripLocation.self) { location in
+                    observed = location.reading
+                    // Decoding replaces placeholder heights. If that displaces
+                    // a restored page, re-anchor once per loss of alignment.
+                    correction = !followingScroll && !location.reading.isAligned(to: target) ? target : nil
+                    if initialized { visible(location.reading, followingScroll) }
                 }
-                .onScrollPhaseChange { _, phase, context in
-                    let following = phase == .interacting || phase == .decelerating
-                    if initialized, following || userScrolling,
-                       let page = positions.visiblePage(top: -context.geometry.visibleRect.minY,
-                                                            viewport: height, waitingFor: nil) {
-                        aligningTo = nil
-                        visible(page)
-                    }
-                    userScrolling = following
+                .task(id: correction) {
+                    guard let correction, initialized, !followingScroll, target == correction,
+                          !Task.isCancelled else { return }
+                    reader.scrollTo(Int(correction), anchor: .top)
+                }
+                .onScrollPhaseChange { _, phase in
+                    // Keep following final layout corrections after deceleration.
+                    // A button, scrub or restore owns the page until the next gesture.
+                    guard initialized, !followingScroll, phase == .interacting || phase == .decelerating else { return }
+                    followingScroll = true
+                    correction = nil
+                    if let observed { visible(observed, true) }
                 }
         } else { measured(content) }
         #else
@@ -1040,13 +1207,16 @@ private struct ComicContentTop: PreferenceKey {
             guard let target = aligningTo else { return }
             try? await Task.sleep(nanoseconds: 500_000_000)
             if !Task.isCancelled && aligningTo == target { aligningTo = nil }
-        }.onPreferenceChange(ComicContentTop.self) { top in
-            lastTop = top
-            guard initialized, let top,
-                  let page = positions.visiblePage(top: top, viewport: height,
-                                                       waitingFor: aligningTo) else { return }
-            aligningTo = nil
-            visible(page)
+        }.onPreferenceChange(ComicStripLocation.self) { location in
+            lastTop = location.top
+            guard initialized, let top = location.top, let positions else { return }
+            if let target = aligningTo {
+                if location.reading.endPages?.contains(target) == true ||
+                    positions.visiblePage(top: top, viewport: height, waitingFor: target) != nil { aligningTo = nil }
+                visible(location.reading, false)
+            } else {
+                visible(location.reading, true)
+            }
         }
     }
 }
@@ -1057,6 +1227,8 @@ private struct ComicContentTop: PreferenceKey {
     let index: Int32
     let tr: (String) -> String
     let appearance: ComicAppearance?
+    var pagedImages: PagedImages? = nil
+    var pageSize = 2560
     var measured: ((Double) -> Void)? = nil
     var onReady: ((Bool) -> Void)? = nil
     /// Target width in pixels for the vertical strip; nil keeps the long-edge bound used by paged layouts.
@@ -1069,14 +1241,18 @@ private struct ComicContentTop: PreferenceKey {
             if let pixels { ReaderArtwork(image: pixels, appearance: appearance) }
             else if failed { ComicImageRetry(session: session, index: index, tr: tr) { attempt += 1 } }
             else { ProgressView() }
-        }.task(id: "\(index)-\(attempt)-\(appearance?.crop == true)-\(fitWidth ?? 0)") {
+        }.task(id: "\(index)-\(attempt)-\(appearance?.crop == true)-\(fitWidth ?? pageSize)") {
             failed = false
             onReady?(false)
             do {
-                let asset = try await session.pageImage(chapter, index: index, crop: appearance?.crop == true)
                 let image: CGImage
-                if let fitWidth { image = try await decodedPage(asset, fitWidth: fitWidth) }
-                else { image = try await decodedPage(asset, maxSize: 4096) }
+                if let pagedImages {
+                    image = try await pagedImages.page(index, in: chapter, session: session,
+                                                       crop: appearance?.crop == true, size: pageSize)
+                } else {
+                    let asset = try await session.pageImage(chapter, index: index, crop: appearance?.crop == true)
+                    image = try await decodedPage(asset, fitWidth: fitWidth ?? pageSize)
+                }
                 try Task.checkCancellation()
                 measured?(Double(image.width) / Double(image.height))
                 pixels = image

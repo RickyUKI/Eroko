@@ -2,10 +2,11 @@ use crate::backup::Error;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     fs, io,
     path::{Component, Path, PathBuf},
-    sync::LazyLock,
+    sync::{LazyLock, Mutex},
+    time::{Duration, Instant},
 };
 
 type Result<T> = std::result::Result<T, Error>;
@@ -106,13 +107,43 @@ fn target(row: &Value) -> Option<PathBuf> {
     Some(directory(row)?.join(name))
 }
 
+// Attempts are unique within this process, not across restarts. UI reads merge
+// the counters only for the same library, session, identity and live attempt.
+struct Progress {
+    root: PathBuf,
+    key: [String; 4],
+    bytes: u64,
+    total: u64,
+    checkpoint: Instant,
+}
+
+static ACTIVE: LazyLock<Mutex<HashMap<u64, Progress>>> = LazyLock::new(Default::default);
+
+fn running(row: &Value) -> Option<u64> {
+    (row["status"] == "running" && row["queueSession"] == *SESSION)
+        .then(|| row["attempt"].as_u64())
+        .flatten()
+}
+
 fn read(root: &Path) -> Result<Vec<Value>> {
     let path = root.join(INDEX);
-    match fs::symlink_metadata(&path) {
-        Ok(meta) if meta.is_file() => Ok(serde_json::from_reader(fs::File::open(path)?)?),
+    let mut rows: Vec<Value> = match fs::symlink_metadata(&path) {
+        Ok(meta) if meta.is_file() => Ok(serde_json::from_reader(std::io::BufReader::new(
+            fs::File::open(path)?,
+        ))?),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(vec![]),
         _ => Err(Error::Invalid),
+    }?;
+    let active = ACTIVE.lock().map_err(|_| Error::Invalid)?;
+    for row in &mut rows {
+        if let Some(p) = running(row).and_then(|id| active.get(&id)) {
+            if p.root == root && identity(row) == Some(p.key.each_ref().map(String::as_str)) {
+                row["bytes"] = p.bytes.into();
+                row["total"] = p.total.into();
+            }
+        }
     }
+    Ok(rows)
 }
 
 fn edit<T>(root: &Path, action: impl FnOnce(&mut Vec<Value>) -> Result<T>) -> Result<T> {
@@ -121,6 +152,20 @@ fn edit<T>(root: &Path, action: impl FnOnce(&mut Vec<Value>) -> Result<T>) -> Re
     let result = action(&mut rows)?;
     crate::recovery::atomic(root, INDEX, &serde_json::to_vec(&rows)?)
         .map_err(|_| Error::Invalid)?;
+    // Publish state changes only after the durable index has been replaced.
+    let mut active = ACTIVE.lock().map_err(|_| Error::Invalid)?;
+    active.retain(|id, p| p.root != root || rows.iter().any(|row| running(row) == Some(*id)));
+    for row in &rows {
+        if let (Some(id), Some(key)) = (running(row), identity(row)) {
+            active.entry(id).or_insert_with(|| Progress {
+                root: root.into(),
+                key: key.map(str::to_owned),
+                bytes: row["bytes"].as_u64().unwrap_or_default(),
+                total: row["total"].as_u64().unwrap_or_default(),
+                checkpoint: Instant::now(),
+            });
+        }
+    }
     Ok(result)
 }
 
@@ -297,16 +342,26 @@ pub fn progress(
     bytes: u64,
     total: Option<u64>,
 ) -> Result<()> {
+    {
+        let mut active = ACTIVE.lock().map_err(|_| Error::Invalid)?;
+        let p = active
+            .get_mut(&attempt)
+            .filter(|p| p.root == root && p.key.each_ref().map(String::as_str) == key)
+            .ok_or(Error::Cancelled)?;
+        p.bytes = bytes;
+        p.total = total.unwrap_or(0);
+        if p.checkpoint.elapsed() < Duration::from_secs(20) {
+            return Ok(());
+        }
+        p.checkpoint = Instant::now();
+    }
+    // Recheck on disk under the restore gate before checkpointing. A pause
+    // or a new attempt must never be overwritten by an old callback.
     edit(root, |rows| {
         let i = index(rows, &key)?;
-        let row = &mut rows[i];
-        if row["attempt"] != attempt
-            || status(row, &target(row).ok_or(Error::Invalid)?) != Some("running")
-        {
+        if running(&rows[i]) != Some(attempt) {
             return Err(Error::Cancelled);
         }
-        row["bytes"] = json!(bytes);
-        row["total"] = json!(total.unwrap_or(0));
         Ok(())
     })
 }
@@ -374,5 +429,44 @@ pub fn publish(
     rows[i]["total"] = json!(len);
     rows[i].as_object_mut().unwrap().remove("publishingBytes");
     rows[i].as_object_mut().unwrap().remove("publishingSha256");
-    save(&rows)
+    save(&rows)?;
+    ACTIVE.lock().map_err(|_| Error::Invalid)?.remove(&attempt);
+    Ok(())
+}
+
+#[test]
+fn progress_is_live_until_transition_and_rejects_stale_attempts() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let key = ["source", "book", "edition", "channel"];
+    enqueue(
+        root,
+        root,
+        json!({"source":"source","id":"book"}),
+        "edition",
+        "channel",
+        "demo.zip",
+        "now",
+    )
+    .unwrap();
+    let attempt = claim(root, key).unwrap();
+    let before = fs::read(root.join(INDEX)).unwrap();
+    for n in 1..=24 {
+        progress(root, key, attempt, n, Some(100)).unwrap();
+    }
+    assert_eq!(before, fs::read(root.join(INDEX)).unwrap());
+    assert_eq!(list(root).unwrap()[0]["bytes"], 24);
+    ACTIVE.lock().unwrap().get_mut(&attempt).unwrap().checkpoint -= Duration::from_secs(21);
+    progress(root, key, attempt, 25, Some(100)).unwrap();
+    let saved: Vec<Value> = serde_json::from_slice(&fs::read(root.join(INDEX)).unwrap()).unwrap();
+    assert_eq!(saved[0]["bytes"], 25);
+    progress(root, key, attempt, 26, Some(100)).unwrap();
+    change(root, key, "pause").unwrap();
+    assert_eq!(list(root).unwrap()[0]["bytes"], 26);
+    change(root, key, "resume").unwrap();
+    let second = claim(root, key).unwrap();
+    assert!(progress(root, key, attempt, 33, Some(100)).is_err());
+    assert_eq!(list(root).unwrap()[0]["bytes"], 0);
+    finish_error(root, key, second, false).unwrap();
+    assert!(progress(root, key, second, 55, None).is_err());
 }

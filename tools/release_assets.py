@@ -104,7 +104,16 @@ def _download(asset, path, draft):
         try:
             with urlopen(url, timeout=90) as response:
                 _check(response.geturl().startswith("https://"), "附件跳转到非 HTTPS 链接")
-                path.write_bytes(response.read(asset["size"] + 1))
+                # Read one byte beyond the declared length to catch oversized
+                # responses, including streams that return short reads.
+                remaining = asset["size"] + 1
+                with path.open("xb") as output:
+                    while remaining > 0:
+                        chunk = response.read(min(remaining, 1024 * 1024))
+                        if not chunk:
+                            break
+                        output.write(chunk)
+                        remaining -= len(chunk)
         except URLError:
             # A Python built against a removed OpenSSL library has no HTTPS handler.
             # Never retry a certificate error or a failed HTTP response via another client.
@@ -117,7 +126,9 @@ def _download(asset, path, draft):
                                timeout=90, check=True)
     _check(path.stat().st_size == asset["size"], f"{path.name} 下载大小不符")
     if path.suffix != ".ipa" and asset.get("digest"):
-        _check("sha256:" + hashlib.sha256(path.read_bytes()).hexdigest() == asset["digest"],
+        with path.open("rb") as source:
+            digest = hashlib.file_digest(source, "sha256").hexdigest()
+        _check("sha256:" + digest == asset["digest"],
                "校验文件摘要不符")
 
 

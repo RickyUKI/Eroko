@@ -255,6 +255,7 @@ private struct MissingRestoredSite:Identifiable {
                 return
             }
             // 导入已提交，不因后续刷新失败而提示再次导入同一文件。
+            selectedBackup = nil
             restored = true
             downloads.refresh()
             await didRestore()
@@ -291,7 +292,7 @@ private struct MissingRestoredSite:Identifiable {
             Section {
                 Text(tr("未安装站点的设置已保留，安装后自动恢复")).font(.subheadline).foregroundStyle(.secondary)
                 if missingSites.count > 4 || !siteFilter.isEmpty {
-                    ParkSearchField(title: tr("搜索"), text: $siteFilter, clearTitle: tr("清空"), submit: {})
+                    ParkSearchField(title: tr("搜索"), text: $siteFilter, clearTitle: tr("清空"), embedded: true, submit: {})
                 }
                 ForEach(filtered) { item in
                     Button { reviewingSite = item } label: {
@@ -310,7 +311,7 @@ private struct MissingRestoredSite:Identifiable {
     @ViewBuilder private var backupFiles: some View {
         Section {
             if inventory.files.count > 3 || !inventory.query.isEmpty {
-                ParkSearchField(title: tr("搜索"), text: $inventory.query, clearTitle: tr("清空"), submit: {})
+                ParkSearchField(title: tr("搜索"), text: $inventory.query, clearTitle: tr("清空"), embedded: true, submit: {})
             }
             if inventory.matching.isEmpty {
                 Text(tr(inventory.files.isEmpty ? "暂无内容" : "没有匹配的记录")).foregroundStyle(.secondary)
@@ -414,8 +415,8 @@ private struct MissingRestoredSite:Identifiable {
         ErokoSheet(title: tr("恢复备份？"), closeTitle: tr("取消"), close: { selectedBackup = nil }) {
             Button(tr("恢复")) {
                 guard let url = selectedBackup, !busy else { return }
-                selectedBackup = nil
                 restore(url, password: password.isEmpty ? nil : password)
+                password = ""
             }.accessibilityIdentifier("backup-restore-confirm")
         } content: {
             AppleSettingsForm {
@@ -427,6 +428,10 @@ private struct MissingRestoredSite:Identifiable {
                 }
                 Section {
                     SecureField(tr("备份密码"), text: $password).privacySensitive()
+                    if busy { ProgressView() }
+                    else if retryBackup == selectedBackup {
+                        Text(tr(message ?? "操作失败，请重试")).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
+                    }
                 } footer: {
                     Text(tr("备份密码（本机或未加密备份留空）"))
                 }
@@ -615,7 +620,10 @@ extension Notification.Name {
                 if clearing == kind || amount == .measuring {
                     ProgressView().controlSize(.small).accessibilityLabel(tr("计算中…"))
                 } else if case .bytes(let bytes) = amount {
-                    Text(verbatim: size(bytes)).monospacedDigit().foregroundStyle(.secondary)
+                    HStack {
+                        Text(verbatim: size(bytes)).monospacedDigit().foregroundStyle(.secondary)
+                        if bytes > 0 { Image(systemName: "trash").foregroundStyle(.tint).accessibilityLabel(tr("清除")) }
+                    }
                 } else {
                     Text(tr("无法计算，点按重试")).multilineTextAlignment(.trailing)
                 }
@@ -768,7 +776,7 @@ private struct AppleSettingsForm<Content: View>: View {
 /// Store only the validated device preference. Keep the unsaved URL and the
 /// endpoint's path out of settings search, row summaries and diagnostics.
 @MainActor private struct SiteDohSettings: View {
-    @ObservedObject var access: LibraryAccess
+    let access: LibraryAccess
     @AppStorage("siteDoh") private var savedEndpoint = ""
     @State private var editing = false
     @State private var draft = ""
@@ -825,7 +833,7 @@ private struct AppleSettingsForm<Content: View>: View {
 }
 
 @MainActor private struct AppUpdateSection: View {
-    @ObservedObject var access: LibraryAccess
+    let access: LibraryAccess
     @State private var requested = false
     private var updates: AppUpdateModel { access.appUpdates }
     private var failed: Bool { updates.status == .failed || updates.status == .invalid }
@@ -912,7 +920,7 @@ private struct AppleSettingsForm<Content: View>: View {
 
 #if os(iOS)
 @MainActor private struct AppUpdateActions: View {
-    @ObservedObject var access: LibraryAccess
+    let access: LibraryAccess
     let release: AppRelease
     @Environment(\.openURL) private var openURL
     @State private var confirmHandoff = false
@@ -1006,7 +1014,7 @@ private struct AppleSettingsForm<Content: View>: View {
 #endif
 
 @MainActor struct ScreenPrivacyPicker: View {
-    @ObservedObject var access: LibraryAccess
+    let access: LibraryAccess
 
     var body: some View {
         Picker(selection: Binding(
@@ -1025,7 +1033,7 @@ private struct AppleSettingsForm<Content: View>: View {
 }
 
 @MainActor struct ScreenPrivacyHint: View {
-    @ObservedObject var access: LibraryAccess
+    let access: LibraryAccess
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -1041,7 +1049,7 @@ private struct AppleSettingsForm<Content: View>: View {
 }
 
 @MainActor private struct SubscriptionPreferences: View {
-    @ObservedObject var access: LibraryAccess
+    let access: LibraryAccess
     let session: ProgressSession?
     private var hours: Int { access.privacy?.subscriptionHours ?? 0 }
     private var enabled: Bool { access.privacy?.subscriptionNotifications == true }
@@ -1114,7 +1122,7 @@ private struct AppleSettingsForm<Content: View>: View {
 }
 
 @MainActor struct AppleSettingsPanel: View {
-    @ObservedObject var access: LibraryAccess
+    let access: LibraryAccess
     let session: ProgressSession?
     let scheduledBackupFailed: Bool
     let back: () -> Void
@@ -1242,7 +1250,7 @@ private struct AppleSettingsForm<Content: View>: View {
                 group([.appearance, .interests, .reading, .language].filter(visible.contains))
                 group([.privacy, .network, .storage].filter(visible.contains))
                 if scheduledBackupFailed && visible.contains(.storage) {
-                    Label(access.tr("导出失败，请重试"), systemImage: "exclamationmark.circle")
+                    Label(access.tr("自动备份失败，请检查存储空间后重试"), systemImage: "exclamationmark.circle")
                         .foregroundStyle(.orange)
                 }
                 group([.about].filter(visible.contains))
@@ -1282,7 +1290,7 @@ private struct AppleSettingsForm<Content: View>: View {
                 if let session {
                     AppleStorageSettings(session: session, tr: access.tr)
                     AppleBackupSettings(session: session, tr: access.tr) { await access.load(afterRestore: true) }
-                    if scheduledBackupFailed { Text(access.tr("导出失败，请重试")) }
+                    if scheduledBackupFailed { Text(access.tr("自动备份失败，请检查存储空间后重试")) }
                 }
             case .language: language
             case .interests: interests
@@ -1493,7 +1501,7 @@ private struct AppleSettingsForm<Content: View>: View {
             search.matches(search.interests, labels: [$0.label], translate: access.tr)
         }
         Section {
-            ParkSearchField(title: access.tr("搜索"), text: $search.interests, clearTitle: access.tr("清空"), submit: {})
+            ParkSearchField(title: access.tr("搜索"), text: $search.interests, clearTitle: access.tr("清空"), embedded: true, submit: {})
             if options.isEmpty { Text(access.tr("没有匹配的记录")).foregroundStyle(.secondary) }
         } header: {
             Text(access.tr("已选择 {value0} 项").replacingOccurrences(of: "{value0}", with: String(categories.count)))

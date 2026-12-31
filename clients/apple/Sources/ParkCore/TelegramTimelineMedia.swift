@@ -17,7 +17,7 @@ import WebKit
     private var jobs = [ObjectIdentifier: Task<Void, Never>]()
     private var length: Int64 = 0
     private var type: String?
-    static let chunkSize = 256 * 1024
+    nonisolated static let chunkSize = 256 * 1024
 
     public init(view: WKWebView, chat: TelegramWeb.JoinedChat, mid: String, index: Int) {
         self.view = view
@@ -60,9 +60,14 @@ import WebKit
                 try await Task.sleep(for: .milliseconds(200))
                 continue
             }
-            guard let encoded = result["data"] as? String, encoded.utf8.count <= 6_000_000,
-                  let data = Data(base64Encoded: encoded), data.starts(with: [0xff, 0xd8, 0xff])
-            else { throw URLError(.cannotDecodeContentData) }
+            guard let encoded = result["data"] as? String else { throw URLError(.cannotDecodeContentData) }
+            let data = try await Task.detached {
+                guard encoded.utf8.count <= 6_000_000, let data = Data(base64Encoded: encoded),
+                      data.starts(with: [0xff, 0xd8, 0xff]) else { throw URLError(.cannotDecodeContentData) }
+                return data
+            }.value
+            try Task.checkCancellation()
+            guard !stopped else { throw CancellationError() }
             return data
         }
         throw URLError(.timedOut)
@@ -114,9 +119,14 @@ import WebKit
     static func decode(_ result: [String: Any], start: Int64, count: Int, length: Int64) -> Data? {
         guard start >= 0, start < length, (1...chunkSize).contains(count),
               result["size"] as? Int64 == length, result["start"] as? Int64 == start,
-              let encoded = result["data"] as? String, encoded.utf8.count <= (count + 2) / 3 * 4,
+              let encoded = result["data"] as? String else { return nil }
+        return decodeChunk(encoded, count: count, remaining: length - start)
+    }
+
+    nonisolated static func decodeChunk(_ encoded: String, count: Int, remaining: Int64) -> Data? {
+        guard (1...chunkSize).contains(count), encoded.utf8.count <= (count + 2) / 3 * 4,
               let bytes = Data(base64Encoded: encoded), !bytes.isEmpty, bytes.count <= count,
-              Int64(bytes.count) <= length - start else { return nil }
+              Int64(bytes.count) <= remaining else { return nil }
         return bytes
     }
 
@@ -145,8 +155,14 @@ import WebKit
                     guard !stopped, !request.isCancelled else { throw CancellationError() }
                     let count = Int(min(Int64(Self.chunkSize), end - offset))
                     let result = try await read(operation: "range", start: offset, count: count)
-                    guard !request.isCancelled, let bytes = Self.decode(result, start: offset, count: count, length: length)
-                    else { throw URLError(.cannotDecodeContentData) }
+                    let remaining = length - offset
+                    guard result["size"] as? Int64 == length, result["start"] as? Int64 == offset,
+                          let encoded = result["data"] as? String,
+                          let bytes = await Task.detached(operation: {
+                              Self.decodeChunk(encoded, count: count, remaining: remaining)
+                          }).value else { throw URLError(.cannotDecodeContentData) }
+                    try Task.checkCancellation()
+                    guard !stopped, !request.isCancelled else { throw CancellationError() }
                     range.respond(with: bytes)
                     offset += Int64(bytes.count)
                 }

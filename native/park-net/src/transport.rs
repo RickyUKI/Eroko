@@ -1,4 +1,4 @@
-mod pool;
+pub(crate) mod pool;
 
 use crate::{
     connect::{connect, AddressPolicy},
@@ -482,6 +482,8 @@ impl Transport {
         read: Option<(&crate::ReadScope, bool)>,
     ) -> Result<WireResponse, Error> {
         let epoch = &budget.epoch;
+        session.prepare_cookies().await?;
+        budget.check()?;
         let allow_h2 = session.purpose() != Purpose::Translation;
         let tls = self.tls_for(session.purpose());
         let original = request.url.origin();

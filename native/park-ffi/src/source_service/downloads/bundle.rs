@@ -15,11 +15,11 @@ fn read_local(dir: &Path, name: &str, max: u64) -> Result<Option<Value>> {
     let path = dir.join(name);
     match fs::symlink_metadata(&path) {
         Ok(s) if s.is_file() && s.len() <= max => Ok(Some(
-            serde_json::from_reader(
+            serde_json::from_reader(std::io::BufReader::new(
                 fs::File::open(path)
                     .map_err(|_| SourceFailure::Storage)?
                     .take(max + 1),
-            )
+            ))
             .map_err(|_| SourceFailure::Storage)?,
         )),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),

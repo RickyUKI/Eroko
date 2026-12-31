@@ -118,6 +118,19 @@ public struct SiteLoginForm: Decodable, Sendable {
   }
   public var canOpenWebLogin: Bool { method == .web }
 
+  /// Retry a password form without retaining passwords, OTPs, tokens or unknown fields.
+  public func retryValues(_ submitted: [String: String]) -> [String: String] {
+    guard method == .password else { return [:] }
+    var result: [String: String] = [:]
+    for field in fields ?? [] where field.secret != true {
+      switch field.key.lowercased() {
+      case "username", "user", "email", "account", "login": result[field.key] = submitted[field.key]
+      default: continue
+      }
+    }
+    return result
+  }
+
   fileprivate static func webHost(_ url: URL) -> String? {
     guard url.scheme?.lowercased() == "https", (url.port ?? 443) == 443,
           url.user == nil, url.password == nil, let host = url.host?.lowercased(),

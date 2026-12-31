@@ -5,6 +5,63 @@ import MediaPlayer
 import ParkCore
 import UIKit
 
+/// Hinge status is only an orientation guard. Geometry always comes from
+/// reserved regions in each viewport, including when the screen is flat.
+@MainActor final class DisplayHingeMonitor {
+  private static let openWindows = NSMapTable<UIWindow, NSNumber>.weakToStrongObjects()
+  private weak var observed: UIView?
+  private var lastOpen: Bool?
+  private(set) var hasHinge = false
+  private(set) var awaitingSample = false
+
+  func observe(in view: UIView, changed: @escaping () -> Void) {
+    guard observed !== view else { return }
+    observed = view
+    #if canImport(SwiftUI, _version: 8.1)
+    if #available(iOS 27.1, *) {
+      awaitingSample = true
+      view.addInteraction(UIHingeInteraction { [weak self, weak view] _, update in
+        guard let self, let window = view?.window else { return }
+        let first = self.awaitingSample
+        self.awaitingSample = false
+        guard let hinge = update.hinge else {
+          if first { changed() }
+          return
+        }
+        let detected = !self.hasHinge
+        self.hasHinge = true
+        let open = hinge.status == .partiallyOpen || hinge.status == .fullyOpen
+        let previous = self.lastOpen
+        if hinge.status != .unknown {
+          self.lastOpen = open
+          Self.openWindows.setObject(NSNumber(value: open), forKey: window)
+        }
+        // All observers of a window need the transition, even if another
+        // observer has already updated the shared window state.
+        if detected || previous != self.lastOpen { changed() }
+      })
+    }
+    #endif
+  }
+
+  static func isInner(in window: UIWindow) -> Bool {
+    guard window.windowScene?.traitCollection.userInterfaceIdiom == .phone else { return false }
+    if DisplayFold.read(in: window) != nil { return true }
+    if let open = openWindows.object(forKey: window) { return open.boolValue }
+    // A cold-start split window can receive its first hinge event after
+    // presentation. A phone scene narrower than its display cannot rotate it.
+    guard let scene = window.windowScene else { return false }
+    let screen = scene.screen.bounds
+    let sceneBounds = scene.coordinateSpace.bounds
+    return sceneBounds.width + 1 < screen.width || sceneBounds.height + 1 < screen.height
+  }
+
+  func isInner(in view: UIView) -> Bool {
+    guard let window = view.window else { return false }
+    return Self.isInner(in: window)
+  }
+}
+
 /// A mute should not be lost when a preloaded clip becomes the active one.
 /// This mix lasts for this app process and never changes device or voice volume.
 @MainActor enum MovieAudioMix {
@@ -112,6 +169,26 @@ import UIKit
   let feedback = MovieFeedback()
   let controls = MovieControls()
   var separationChanged: (() -> Void)?
+  let hinge = DisplayHingeMonitor()
+  var keyboard: ((String) -> Void)?
+  var pager = false
+  var fullscreen = false
+  override var canBecomeFirstResponder: Bool { keyboard != nil && !isHidden }
+  override var keyCommands: [UIKeyCommand]? {
+    var keys = [" "]
+    if !pager || fullscreen { keys += [UIKeyCommand.inputLeftArrow, UIKeyCommand.inputRightArrow] }
+    if fullscreen { keys.append(UIKeyCommand.inputEscape) }
+    return keys.map { UIKeyCommand(input: $0, modifierFlags: [], action: #selector(handleKey(_:))) }
+  }
+
+  @objc private func handleKey(_ command: UIKeyCommand) {
+    if let input = command.input { keyboard?(input) }
+  }
+
+  override func didMoveToWindow() {
+    super.didMoveToWindow()
+    if window != nil && canBecomeFirstResponder { becomeFirstResponder() }
+  }
   private var videoRectObservation: AnyCancellable?
   var chatView: UIView? {
     didSet {
@@ -121,6 +198,7 @@ import UIKit
       chatView.backgroundColor = .clear
       chatView.isOpaque = false
       chatView.isUserInteractionEnabled = false
+      chatView.accessibilityElementsHidden = true
       chatView.clipsToBounds = true
       insertSubview(chatView, belowSubview: feedback)
       // The first frame and stream size changes can arrive without a view resize.
@@ -145,14 +223,14 @@ import UIKit
     super.layoutSubviews()
     // UIKit observes reserved-region changes here even if bounds stay fixed.
     let fold = DisplayFold.read(in: self)
-    let layout = MoviePaneLayout(bounds: bounds, fold: fold)
+    let layout = MoviePaneLayout(bounds: bounds, fold: fold, safe: bounds.inset(by: safeAreaInsets))
     picture.frame = layout.picture
     if let chatView {
       let visible = picture.video.videoRect.intersection(picture.bounds)
       chatView.frame = visible.isEmpty ? .zero : picture.convert(visible, to: self)
     }
     controls.frame = layout.controls
-    controls.onInnerDisplay = fold != nil
+    controls.onInnerDisplay = fold != nil || hinge.isInner(in: self)
     let book = layout.verticalGap.map {
       MovieOverlayLayout(safe: controls.bounds.inset(by: safeAreaInsets),
                          verticalGap: convert($0, to: controls))
@@ -180,6 +258,7 @@ import UIKit
   private let label = UILabel()
   private let icon = UIImageView()
   private var action: Action?
+  private var atTop = false
   var bookLayout: MovieOverlayLayout? {
     didSet { if bookLayout != oldValue { setNeedsLayout() } }
   }
@@ -206,7 +285,8 @@ import UIKit
 
   required init?(coder: NSCoder) { fatalError() }
 
-  func show(_ text: String, action: Action?) {
+  func show(_ text: String, action: Action?, atTop: Bool) {
+    self.atTop = atTop
     self.action = action
     label.isHidden = action != nil
     icon.isHidden = action == nil
@@ -250,6 +330,10 @@ import UIKit
       ? CGSize(width: min(max(0, area.width - 24), ceil(label.intrinsicContentSize.width) + 24),
                height: ceil(label.font.lineHeight) + 14)
       : CGSize(width: 56, height: 56)
+    if atTop {
+      center.y = min(area.midY, max(area.minY, safeAreaInsets.top) + 60 + size.height / 2)
+      center.x = max(area.midX, min(area.maxX, bounds.maxX - safeAreaInsets.right) - 18 - size.width / 2)
+    }
     surface.bounds.size = size
     surface.center = center
     if #unavailable(iOS 26) { surface.layer.cornerRadius = size.height / 2 }
@@ -271,8 +355,13 @@ import UIKit
     coverOrientation ?? super.supportedInterfaceOrientations
   }
   private var initialOrientation: UIInterfaceOrientationMask?
-  private var foldActive: Bool?
-  var hasHinge = false
+  private var inner = false
+  private let hinge: DisplayHingeMonitor
+  init(hinge: DisplayHingeMonitor) {
+    self.hinge = hinge
+    super.init(nibName: nil, bundle: nil)
+  }
+  required init?(coder: NSCoder) { fatalError() }
   private var pendingResize: ((UIViewControllerTransitionCoordinator?) -> Void)?
   private var resizeTimeout: Task<Void, Never>?
 
@@ -296,9 +385,13 @@ import UIKit
     super.viewDidLayoutSubviews()
     // An explicit rotation on one display must not lock the next display
     // into that orientation, or rotate it back when the user exits full screen.
-    let active = DisplayFold.read(in: view)?.isActive
-    guard active != foldActive else { return }
-    foldActive = active
+    updateDisplay()
+  }
+
+  func updateDisplay() {
+    let active = hinge.isInner(in: view)
+    guard active != inner || (hinge.hasHinge && orientation.requestedOrientations != nil) else { return }
+    inner = active
     coverOrientation = nil
     initialOrientation = nil
     orientation.preferred = "auto"
@@ -329,11 +422,11 @@ import UIKit
     let current = currentOrientation(in: scene)
     let needsRotation: Bool
     if entering {
-      foldActive = DisplayFold.read(in: view)?.isActive
+      inner = hinge.isInner(in: view)
       // The outer display follows iPhone conventions. Even a flat inner
       // display reports a division and keeps its current window orientation.
       needsRotation = scene.traitCollection.userInterfaceIdiom == .phone && current == .portrait
-        && foldActive == nil && (!hasHinge || scene.traitCollection.horizontalSizeClass == .compact)
+        && !inner
       initialOrientation = needsRotation ? current : nil
     } else {
       needsRotation = initialOrientation != nil && initialOrientation != current
@@ -367,14 +460,15 @@ import UIKit
   }
 
   func rotate() {
-    guard foldActive == nil, let scene = view.window?.windowScene else { return }
+    guard !hinge.isInner(in: view), let scene = view.window?.windowScene else { return }
     let current = currentOrientation(in: scene)
     if initialOrientation == nil { initialOrientation = current }
     request(current == .landscape ? .portrait : .landscape)
   }
 
   private func request(_ next: UIInterfaceOrientationMask) {
-    if hasHinge {
+    guard !hinge.isInner(in: view) else { return }
+    if hinge.hasHinge || hinge.awaitingSample {
       coverOrientation = next
       return
     }
@@ -392,7 +486,7 @@ import UIKit
   private var controls: MovieControls { viewport.controls }
   private var feedback: MovieFeedback { viewport.feedback }
   private var screen: MovieScreen?
-  private var hasHinge = false
+  private var inlineInsets: UIEdgeInsets = .zero
   private var switching = false
   private var fullScreenChanged: ((Bool) -> Void)?
   private var tr: (String) -> String = { $0 }
@@ -407,6 +501,7 @@ import UIKit
   private var timeToken: Any?
   private var hideJob: Task<Void, Never>?
   private var feedbackJob: Task<Void, Never>?
+  private var jumpFeedback: (time: Double, seconds: Int)?
   private var trackJob: Task<Void, Never>?
   private var restoreRate: Float?
   private var scrub: MovieTimeline?
@@ -436,13 +531,20 @@ import UIKit
 
   override func viewDidLoad() {
     super.viewDidLoad()
-    #if canImport(SwiftUI, _version: 8.1)
-    if #available(iOS 27.1, *) {
-      view.addInteraction(UIHingeInteraction { [weak self] _, update in
-        if update.hinge != nil { self?.hasHinge = true }
-      })
+    viewport.hinge.observe(in: view) { [weak self] in
+      self?.viewport.setNeedsLayout()
+      self?.screen?.updateDisplay()
     }
-    #endif
+    viewport.keyboard = { [weak self] input in
+      guard let self, self.enabled, !self.switching, self.scrub == nil else { return }
+      switch input {
+      case " ": self.toggle()
+      case UIKeyCommand.inputLeftArrow: self.jump(-1)
+      case UIKeyCommand.inputRightArrow: self.jump(1)
+      case UIKeyCommand.inputEscape where self.full: self.toggleScreen()
+      default: break
+      }
+    }
     view.backgroundColor = .black
     picture.backgroundColor = .black
     stage.view = viewport
@@ -487,10 +589,13 @@ import UIKit
   }
 
   func configure(player: AVPlayer, enabled: Bool, short: Bool, inMediaPager: Bool, tr: @escaping (String) -> String,
-                 nowPlaying: Bool, startup: MovieStart91? = nil, fullScreenChanged: @escaping (Bool) -> Void) {
+                 nowPlaying: Bool, startup: MovieStart91? = nil, inlineInsets: UIEdgeInsets = .zero, fullScreenChanged: @escaping (Bool) -> Void) {
     loadViewIfNeeded()
     self.fullScreenChanged = fullScreenChanged
     self.short = short
+    self.inlineInsets = inlineInsets
+    viewport.pager = inMediaPager
+    controls.overlayInsets = full ? .zero : inlineInsets
     self.inMediaPager = inMediaPager
     self.tr = tr
     let changed = self.player !== player
@@ -519,6 +624,7 @@ import UIKit
     // This surface can be presented above SwiftUI's privacy cover.
     viewport.isHidden = !enabled
     if changed || reactivated {
+      if enabled, viewport.window != nil { viewport.becomeFirstResponder() }
       relabel()
       refreshStatus()
       setShown(true)
@@ -600,6 +706,8 @@ import UIKit
     scrub = nil
     target = nil
     panStart = nil
+    viewport.transform = .identity
+    jumpFeedback = nil
     endHold()
     hideJob?.cancel()
     feedbackJob?.cancel()
@@ -643,8 +751,7 @@ import UIKit
     } else {
       guard view.window != nil, presentedViewController == nil, !isBeingDismissed,
             transitionCoordinator == nil, pip?.isPictureInPictureActive != true else { return }
-      let destination = MovieScreen()
-      destination.hasHinge = hasHinge
+      let destination = MovieScreen(hinge: viewport.hinge)
       destination.modalPresentationStyle = .overFullScreen
       destination.modalPresentationCapturesStatusBarAppearance = true
       beginSwitch()
@@ -742,6 +849,8 @@ import UIKit
   }
 
   private func relabel() {
+    viewport.fullscreen = full
+    controls.overlayInsets = full ? .zero : inlineInsets
     controls.configure(full: full, filled: picture.video.videoGravity == .resizeAspectFill, tr: tr)
     controls.play.accessibilityCustomActions = [
       UIAccessibilityCustomAction(name: tr("后退 10 秒")) { [weak self] _ in self?.jump(-1); return true },
@@ -832,9 +941,11 @@ import UIKit
     }
   }
 
-  private func toast(_ value: String, action: MovieFeedback.Action? = nil, sticky: Bool = false) {
+  private func toast(_ value: String, action: MovieFeedback.Action? = nil, sticky: Bool = false,
+                     atTop: Bool = false, skipping: Bool = false) {
+    if !skipping { jumpFeedback = nil }
     feedbackJob?.cancel()
-    feedback.show(value, action: action)
+    feedback.show(value, action: action, atTop: atTop)
     guard !sticky else { return }
     feedbackJob = Task { [weak self] in
       do { try await Task.sleep(for: .milliseconds(750)) } catch { return }
@@ -944,7 +1055,15 @@ import UIKit
     let next = span.clamped(time + Double(step * 10))
     guard time.isFinite, time != next else { return }
     seek(to: next)
-    toast(step > 0 ? tr("前进 10 秒") : tr("后退 10 秒"), action: step > 0 ? .forward : .backward)
+    let now = ProcessInfo.processInfo.systemUptime
+    let previous = jumpFeedback.flatMap { now - $0.time < 0.75 && $0.seconds.signum() == step ? $0.seconds : nil } ?? 0
+    let seconds = previous + step * 10
+    jumpFeedback = (now, seconds)
+    if previous == 0 {
+      toast(step > 0 ? tr("前进 10 秒") : tr("后退 10 秒"), action: step > 0 ? .forward : .backward, skipping: true)
+    } else {
+      toast((seconds > 0 ? "+" : "−") + String(abs(seconds)) + "s", skipping: true)
+    }
   }
 
   /// Commit once on touch-up. Keep the user's chosen position on screen while
@@ -995,9 +1114,9 @@ import UIKit
 
   @objc private func doubleTap(_ sender: UITapGestureRecognizer) {
     endHold()
-    let fraction = sender.location(in: picture).x / max(1, picture.bounds.width)
-    if fraction < 1 / 3 { jump(-1) }
-    else if fraction > 2 / 3 { jump(1) }
+    let step = MovieOverlayLayout.skipDirection(at: sender.location(in: picture).x, in: picture.bounds,
+                                                gap: feedback.bookLayout?.gap)
+    if step != 0 { jump(step) }
     else {
       guard player?.currentItem?.status == .readyToPlay else { return }
       let pause = playing
@@ -1014,7 +1133,7 @@ import UIKit
       restoreRate = playing ? player.rate : 0
       startup?.cancel()
       player.rate = 2
-      toast("2×", sticky: true)
+      toast("2×", sticky: true, atTop: true)
     case .ended, .cancelled, .failed: endHold()
     default: break
     }
@@ -1030,7 +1149,7 @@ import UIKit
 
   @objc private func swipe() {
     guard let player else { return }
-    let delta = pan.translation(in: picture)
+    let delta = pan.translation(in: screen?.view ?? picture)
     if pan.state == .began {
       panStart = (target ?? player.currentTime().seconds, controls.volume.value)
       if horizontal { beginScrub() }
@@ -1045,8 +1164,21 @@ import UIKit
       }
     } else if adjustingVolume && (full || !short) {
       changeVolume(origin.volume - delta.y / max(100, min(300, picture.bounds.height * 0.65)))
-    } else if full, pan.state == .ended, delta.y > 70 {
-      toggleScreen()
+    } else if full {
+      if finished {
+        // A transformed view cannot safely be assigned a frame during the
+        // rotation handoff. Restore its model geometry before resizing.
+        let commit = pan.state == .ended && delta.y > 70
+        UIView.animate(withDuration: UIAccessibility.isReduceMotionEnabled ? 0 : 0.16,
+                       delay: 0, options: [.beginFromCurrentState, .allowUserInteraction]) {
+          self.viewport.transform = .identity
+        }
+        if commit { toggleScreen() }
+      } else if !UIAccessibility.isReduceMotionEnabled && !controls.separated {
+        let progress = min(1, max(0, delta.y / max(1, viewport.bounds.height * 0.4)))
+        let scale = 1 - progress * 0.18
+        viewport.transform = CGAffineTransform(translationX: 0, y: progress * 72).scaledBy(x: scale, y: scale)
+      }
     }
     if finished { panStart = nil; scheduleHide() }
   }

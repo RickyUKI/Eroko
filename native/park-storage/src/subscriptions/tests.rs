@@ -82,3 +82,20 @@ fn other_sources_and_non_posts_keep_the_original_event_key() {
         assert_eq!(events[0]["key"], format!("{key:x}"));
     }
 }
+
+#[test]
+fn cursor_seeks_past_ties_without_skipping_older_events() {
+    let (mut db, channels) = setup("telegram");
+    for channel in &channels {
+        record(&mut db, channel, "post", "2");
+        record(&mut db, channel, "post", "3");
+    }
+    db.execute("UPDATE subscription_events SET created_at = 10 WHERE event_key = (SELECT MIN(event_key) FROM subscription_events)", []).unwrap();
+    let all = event_page(&db, None, "", 10).unwrap();
+    assert_eq!(all.len(), 4);
+    assert_eq!(event_page(&db, None, "ignored", 1).unwrap(), all[..1]);
+    let key = |i: usize| all[i]["key"].as_str().unwrap();
+    assert_eq!(event_page(&db, Some(11), key(0), 3).unwrap(), all[1..]);
+    assert_eq!(event_page(&db, Some(11), key(2), 1).unwrap(), all[3..]);
+    assert!(event_page(&db, Some(10), key(3), 1).unwrap().is_empty());
+}

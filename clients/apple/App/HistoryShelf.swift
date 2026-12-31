@@ -548,6 +548,7 @@ private struct HistoryDay: Identifiable {
     @Environment(\.sizeCategory) private var size
     @Environment(\.colorScheme) private var scheme
     @State private var history = HistoryIndex()
+    @FocusState private var searching: Bool
     @State private var scope: Scope
     @State private var source: String?
     @State private var query = ""
@@ -593,6 +594,8 @@ private struct HistoryDay: Identifiable {
                     if selecting { selectionBar }
                 }
                 .nextCanvas()
+                .libraryShortcuts(tr: tr, find: history.snapshot.works.isEmpty ? nil : { searching = true },
+                                  refresh: { revision += 1 })
         } destination: {
             if let work = target {
                 StoredSiteDetails(session: session, source: work.source, workId: work.workId, title: work.title,
@@ -654,7 +657,8 @@ private struct HistoryDay: Identifiable {
 
     private var filters: some View {
         VStack(spacing: 6) {
-            ParkSearchField(title: tr("搜索历史"), text: $query, clearTitle: tr("清空"), submit: {})
+            ParkSearchField(title: tr("搜索历史"), text: $query, clearTitle: tr("清空"), submit: { searching = false })
+                .focused($searching)
                 .onChange(of: query) { changedFilter() }
             ParkAdaptiveActions(spacing: 8) {
                 Menu {
@@ -728,13 +732,14 @@ private struct HistoryDay: Identifiable {
         ForEach(rows, id: \.libraryID) { work in
             let saved = history.card(work)
             let chapter = ProgressSession.historyResumeChapter(work, saved?.history)
-            HistoryEntry(work: work, card: saved,
+            HistoryEntry(session: session, work: work, card: saved,
                          site: history.snapshot.siteNames[work.source] ?? work.source,
                          grid: history.grid, marked: selected.contains(work.libraryID), selecting: selecting,
                          tr: tr, chapter: chapter,
                          primary: {
                              if selecting { mark(work) }
-                             else if let chapter, history.grid || work.source == "tavern-session" || work.source == "local" {
+                             // Local files and conversations have no site detail route.
+                             else if let chapter, work.source == "tavern-session" || work.source == "local" {
                                  resume(work, chapter)
                              } else { target = work }
                          },
@@ -810,6 +815,8 @@ private struct HistoryDay: Identifiable {
 }
 
 @MainActor private struct HistoryEntry: View {
+    @Environment(\.dataSavingMode) private var savingMode
+    let session: ProgressSession
     let work: LibraryWork
     let card: WorkCardHistory?
     let site: String
@@ -833,45 +840,34 @@ private struct HistoryDay: Identifiable {
         }
     }
 
+    private var stacked: Bool { grid || size.isAccessibilityCategory }
+    private var layout: AnyLayout {
+        stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 10))
+                : AnyLayout(HStackLayout(alignment: .center, spacing: 10))
+    }
+
     var body: some View {
-        HStack(alignment: .center, spacing: 10) {
+        layout {
             Button(action: primary) {
-                VStack(alignment: .leading, spacing: 9) {
-                    if !selecting, let ms = work.historyMs {
-                        CollectionMetadata {
-                            siteName
-                        } trailing: {
-                            Text(Date(timeIntervalSince1970: Double(ms) / 1000), style: .time)
-                                .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                        }
-                    } else {
-                        HStack(spacing: 6) {
-                            siteName
-                            Spacer(minLength: 0)
-                            if selecting { CollectionMark(selected: marked) }
-                        }
-                    }
-                    Text(work.title).font(grid ? .subheadline.bold() : .headline)
-                        .lineLimit(size.isAccessibilityCategory ? nil : grid ? 3 : 2).frame(maxWidth: .infinity, alignment: .leading)
-                    if let title = card?.history.chapterTitle, !title.isEmpty && title != work.title {
-                        Text(title).font(.footnote).foregroundStyle(.secondary).lineLimit(size.isAccessibilityCategory ? nil : 2)
-                    }
-                    if let card, card.fraction > 0 {
-                        ProgressView(value: Double(card.fraction)).tint(NextTheme.tint(scheme))
-                            .accessibilityLabel(Text(tr("阅读进度")))
-                    }
+                layout {
+                    let aspect = ParkAspect.defaultAspect(mediaType: work.media, category: work.contentDomain)
+                    DownloadArtwork(session: session, work: work, allowRemote: savingMode.showsHomeFeeds, aspect: aspect)
+                        .frame(width: grid ? nil : aspect > 1 ? 86 : 64)
+                    summary
                 }.multilineTextAlignment(.leading).contentShape(Rectangle())
             }.buttonStyle(.plain).accessibilityAddTraits(marked ? .isSelected : [])
-            if !grid && !selecting && chapter != nil {
+            if !selecting && chapter != nil && work.source != "local" && work.source != "tavern-session" {
                 Button(action: open) {
-                    Image(systemName: work.media == "video" || work.media == "voice" ? "play.fill" : "arrow.forward")
-                        .font(.system(size: 17, weight: .semibold)).frame(width: 44, height: 44)
-                        .foregroundStyle(NextTheme.tint(scheme))
-                        .contentShape(Circle())
-                }.parkRoundButton().accessibilityLabel(Text(tr("继续") + " " + work.title))
+                    HStack(spacing: 6) {
+                        Image(systemName: work.media == "video" || work.media == "voice" ? "play.fill" : "arrow.forward")
+                        if stacked { Text(tr("继续")).fixedSize(horizontal: false, vertical: true) }
+                    }.font(.subheadline.weight(.semibold)).foregroundStyle(NextTheme.tint(scheme))
+                        .frame(minWidth: 44, maxWidth: stacked ? .infinity : 44, minHeight: 44)
+                        .contentShape(Rectangle())
+                }.buttonStyle(.plain).accessibilityLabel(Text(tr("继续") + " " + work.title))
             }
         }
-        .padding(15).frame(maxWidth: .infinity, alignment: .leading)
+        .padding(grid ? 10 : 15).frame(maxWidth: .infinity, alignment: .leading)
         .background(NextTheme.paper(scheme), in: RoundedRectangle(cornerRadius: 19, style: .continuous))
         .overlay {
             if marked {
@@ -881,8 +877,36 @@ private struct HistoryDay: Identifiable {
         }
         .contextMenu {
             Button(action: toggle) { Label(tr("批量选择"), systemImage: "checkmark.circle") }
-            if !selecting && work.source != "tavern-session" {
+            if !selecting && work.source != "tavern-session" && work.source != "local" {
                 Button(action: details) { Label(tr("详情"), systemImage: "info.circle") }
+            }
+        }
+    }
+
+    private var summary: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            if !selecting, let ms = work.historyMs {
+                CollectionMetadata {
+                    siteName
+                } trailing: {
+                    Text(Date(timeIntervalSince1970: Double(ms) / 1000), style: .time)
+                        .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                }
+            } else {
+                HStack(spacing: 6) {
+                    siteName
+                    Spacer(minLength: 0)
+                    if selecting { CollectionMark(selected: marked) }
+                }
+            }
+            Text(work.title).font(grid ? .subheadline.bold() : .headline)
+                .lineLimit(size.isAccessibilityCategory ? nil : grid ? 3 : 2).frame(maxWidth: .infinity, alignment: .leading)
+            if let title = card?.history.chapterTitle, !title.isEmpty && title != work.title {
+                Text(title).font(.footnote).foregroundStyle(.secondary).lineLimit(size.isAccessibilityCategory ? nil : 2)
+            }
+            if let card, card.fraction > 0 {
+                ProgressView(value: Double(card.fraction)).tint(NextTheme.tint(scheme))
+                    .accessibilityLabel(Text(tr("阅读进度")))
             }
         }
     }

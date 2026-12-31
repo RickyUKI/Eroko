@@ -354,6 +354,9 @@
         throw new ParkError(ErrorCode.CONFIRM_REQUIRED, '站点验证暂未完成', {url: address.href, status: res.status});
       }
       res.ok = res.status >= 200 && res.status < 300;
+      // Browser fallbacks and verified replays may own a one-use player
+      // selection. They cannot be treated as an ordinary native document.
+      res.transport = fallbackAttempted || o.mode === 'browser' ? 'browser' : 'native';
       res.json = () => {
         try {
           return JSON.parse(res.body);
@@ -669,24 +672,46 @@
   const sources = {};
 
   function createStore(source, initial) {
-    const data = Object.assign({}, initial || {});
-    let pending = Promise.resolve();
-    const snapshot = () => JSON.parse(JSON.stringify(data));
+    const data = Object.assign(Object.create(null), initial || {});
+    let pending = Promise.resolve(), queued = false, revision = 0, saved = 0;
+    // Serialize durable snapshots. Writes made while a save is in flight must
+    // remain dirty, and a failed background save must be retryable by flush.
+    async function save() {
+      const target = revision;
+      if (target === saved) return;
+      const snapshot = JSON.parse(JSON.stringify(data));
+      await native().persist(source.key, snapshot, true);
+      saved = target;
+    }
     return {
       get(key, fallback) {
         return Object.prototype.hasOwnProperty.call(data, key) ? data[key] : fallback;
       },
       set(key, value) {
-        if (value === undefined || value === null) delete data[key];
-        else data[key] = value;
-        const next = snapshot();
-        pending = pending.then(() => native().persist(source.key, next, false)).catch(() => {});
+        if (value === undefined || value === null) {
+          if (!Object.prototype.hasOwnProperty.call(data, key)) return;
+          delete data[key];
+        } else {
+          if (typeof value !== 'object' && value === data[key]) return;
+          data[key] = value;
+        }
+        revision++;
+        if (queued) return;
+        queued = true;
+        pending = pending.then(() => {
+          queued = false;
+          return save();
+        }).catch(() => {});
       },
       /** Flush must succeed before externally creating an account whose credentials cannot be lost. */
       async flush() {
-        const next = snapshot();
-        pending = pending.catch(() => {}).then(() => native().persist(source.key, next, true));
-        return pending;
+        const target = revision;
+        if (saved === target) return;
+        await pending;
+        if (saved >= target) return;
+        const retry = pending.then(save);
+        pending = retry.catch(() => {});
+        await retry;
       },
       all: () => Object.assign({}, data),
     };

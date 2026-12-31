@@ -61,8 +61,8 @@ extension TelegramWeb {
 
     /// Used during a foreground, user-requested read. Callers must match
     /// the settled chat to the requested subscription before reading messages.
-    @MainActor public static func currentJoinedChat(in view: WKWebView) async throws -> JoinedChat? {
-        guard case .chat(let chat) = try await settledChat(in: view, selection: nil, localOnly: true) else { return nil }
+    @MainActor public static func currentJoinedChat(in view: WKWebView, previousPeer: String? = nil) async throws -> JoinedChat? {
+        guard case .chat(let chat) = try await settledChat(in: view, selection: nil, localOnly: true, previousPeer: previousPeer) else { return nil }
         return chat
     }
 
@@ -73,7 +73,7 @@ extension TelegramWeb {
 
     // The header and fragment can change on different frames without a navigation callback.
     @MainActor private static func settledChat(in view: WKWebView, selection: JoinedChannel?,
-                                               localOnly: Bool = false) async throws -> ChatTarget {
+                                               localOnly: Bool = false, previousPeer: String? = nil) async throws -> ChatTarget {
         let deadline = ContinuousClock.now.advanced(by: .seconds(2))
         var previous: ChatTarget = .unavailable
         var previousURL: URL?
@@ -81,7 +81,7 @@ extension TelegramWeb {
             try Task.checkCancellation()
             guard view.configuration.websiteDataStore.identifier == profile,
                   let url = view.url, allows(url) else { return .unavailable }
-            let candidate = try await chatTarget(in: view, profileID: profile, selection: selection, localOnly: localOnly)
+            let candidate = try await chatTarget(in: view, profileID: profile, selection: selection, localOnly: localOnly, previousPeer: previousPeer)
             if previousURL == url {
                 switch (previous, candidate) {
                 case (.chat(let a), .chat(let b)) where a.id == b.id && a.title == b.title && a.isGroup == b.isGroup:
@@ -104,7 +104,7 @@ extension TelegramWeb {
     }
 
     @MainActor static func chatTarget(in view: WKWebView, profileID: UUID?, selection: JoinedChannel? = nil,
-                                     localOnly: Bool = false) async throws -> ChatTarget {
+                                     localOnly: Bool = false, previousPeer: String? = nil) async throws -> ChatTarget {
         guard !view.isLoading, let url = view.url, allows(url),
               view.configuration.websiteDataStore.identifier == profileID else { return .unavailable }
         if let selection, chatURL(id: selection.id) == nil { return .unavailable }
@@ -145,6 +145,9 @@ extension TelegramWeb {
           const channel = /订阅者|訂閱者|订阅人数|訂閱人數|訂戶|订户|登録者|購読者|구독자|\b(?:subscribers?|suscriptor(?:es)?)\b|подписчик|مشترك/.test(summary);
           if ((channel && group) || (!channel && !group && !expectedID) || (expectedID && group)) return null;
 
+          // Reused Web K may show the previous peer under a new hash. For a
+          // public handle pointing to that peer require a matching profile link.
+          if (route && id === previousPeer && !profile) return null;
           let name = route;
           if (profile) {
             const links = matching(profile, '.row.row-with-icon > .row-right button')
@@ -152,6 +155,7 @@ extension TelegramWeb {
               .filter(title => visible(title) && !title.children.length)
               .map(title => /^t\.me\/([A-Za-z][A-Za-z0-9_]{3,31})$/.exec(title.textContent.trim())?.[1])
               .filter(Boolean);
+            if (route && id === previousPeer && !links.length) return null;
             if (links.length > 1 || (links[0] && route && links[0].toLowerCase() !== route.toLowerCase())) return null;
             if (!route && (location.hash === '#' + id || (!location.hash && headers.length))) name = links[0];
           }
@@ -181,7 +185,7 @@ extension TelegramWeb {
                 Number(mid) > Number(latest)) latest = mid;
           }
           return {kind: group ? 'group' : 'local', id, title, latest};
-          """#, arguments: ["expectedID": selection?.id ?? "", "fragment": fragment, "localOnly": localOnly],
+          """#, arguments: ["expectedID": selection?.id ?? "", "fragment": fragment, "localOnly": localOnly, "previousPeer": previousPeer ?? ""],
           in: nil, contentWorld: .defaultClient)
         try Task.checkCancellation()
         guard !view.isLoading, view.url == url, let result = value as? [String: String] else { return .unavailable }

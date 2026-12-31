@@ -11,6 +11,45 @@ import AppKit
 
 let librarySections = ["发现", "收藏", "下载", "我的"]
 
+#if os(macOS)
+private struct LibraryFindKey: FocusedValueKey { typealias Value = () -> Void }
+private struct LibraryRefreshKey: FocusedValueKey { typealias Value = () -> Void }
+private struct LibrarySettingsKey: FocusedValueKey { typealias Value = () -> Void }
+
+extension FocusedValues {
+    var libraryFind: (() -> Void)? {
+        get { self[LibraryFindKey.self] }
+        set { self[LibraryFindKey.self] = newValue }
+    }
+    var libraryRefresh: (() -> Void)? {
+        get { self[LibraryRefreshKey.self] }
+        set { self[LibraryRefreshKey.self] = newValue }
+    }
+    var librarySettings: (() -> Void)? {
+        get { self[LibrarySettingsKey.self] }
+        set { self[LibrarySettingsKey.self] = newValue }
+    }
+}
+#endif
+
+extension View {
+    /// Attach to the visible page, so a pushed reader keeps its own search shortcut.
+    func libraryShortcuts(tr: (String) -> String, find: (() -> Void)? = nil,
+                          refresh: (() -> Void)? = nil) -> some View {
+        #if os(macOS)
+        self.focusedSceneValue(\.libraryFind, find).focusedSceneValue(\.libraryRefresh, refresh)
+        #else
+        let searchLabel = tr("搜索"), refreshLabel = tr("刷新")
+        return self.background {
+            Group {
+                if let find { Button(searchLabel, action: find).keyboardShortcut("f", modifiers: .command) }
+                if let refresh { Button(refreshLabel, action: refresh).keyboardShortcut("r", modifiers: .command) }
+            }.frame(width: 0, height: 0).clipped().allowsHitTesting(false).accessibilityHidden(true)
+        }
+        #endif
+    }
+}
+
 /// One immutable projection per read. Do not sort or filter the whole library in View.body.
 private struct LibrarySnapshot: Sendable {
     let works: [LibraryWork]
@@ -75,13 +114,14 @@ enum LibraryDestination {
 }
 
 @MainActor struct LibraryWindow: View {
-    @ObservedObject var access: LibraryAccess
+    let access: LibraryAccess
     @Environment(DownloadQueue.self) private var downloads
     @State private var model = LibraryModel()
     @State private var shelf = ShelfOptions()
     @State private var downloadSelection = DownloadSelection()
     @State private var siteRevision = 0
-    @State private var appliedDownloadRevision = 0
+    @State private var discoveryRefresh = 0
+    @State private var appliedRefresh: [Int]?
     @State private var siteDisplayOrder = SiteDisplayOrder()
     @Binding var group: Int
     @State private var retry = 0
@@ -137,16 +177,15 @@ enum LibraryDestination {
                 ComicExportShelf(jobs: downloads.exports, session: session, tr: access.tr)
             }
         }
-        // Discovery only needs the session. Coalesce any intervening download
-        // changes into one refresh when a library-backed screen is opened.
-        .task(id: [retry, group == 0 && destination == nil ? appliedDownloadRevision : downloads.revision]) {
-            let revision = downloads.revision
+        // Download rows observe their own byte progress. Only a visible
+        // downloads root needs to refresh the library when its queue changes.
+        .task(id: [retry, group, group == 2 && destination == nil ? downloads.revision : -1]) {
+            let request = [retry, downloads.revision]
+            guard model.snapshot == nil || appliedRefresh != request else { return }
             await model.refresh()
-            if !Task.isCancelled, !model.failed, group != 0 || destination != nil {
-                appliedDownloadRevision = revision
-            }
+            if !Task.isCancelled, !model.failed { appliedRefresh = request }
         }
-        .task(id: [retry, group, group == 1 ? downloads.revision : 0, model.works == nil ? 0 : 1]) {
+        .task(id: [retry, group, model.works == nil ? 0 : 1]) {
             if group == 1, let session = model.session { await shelf.refresh(session) }
         }
         .onReceive(NotificationCenter.default.publisher(for: .parkFavoritesChanged)) { _ in retry += 1 }
@@ -192,6 +231,7 @@ enum LibraryDestination {
         }
         #if os(macOS)
         .focusedSceneValue(\.navigateLibrary, choose)
+        .focusedSceneValue(\.librarySettings, rootActive ? { destination = .settings } : nil)
         #endif
     }
 
@@ -267,16 +307,19 @@ enum LibraryDestination {
     @ViewBuilder private func navigation(wide: Bool, innerDisplay: Bool) -> some View {
         #if os(iOS)
         NavigationStack {
-            Group {
-                if wide { root(group).id(group) }
-                else {
-                    TabView(selection: selection) {
-                        ForEach(labels.indices, id: \.self) { section in
-                            root(section).tabItem { rootLabel(section) }.tag(section)
-                        }
-                    }.parkTabs(innerDisplay: innerDisplay)
+            // The custom wide sidebar changes only tab-bar visibility. The system
+            // TabView keeps each tab's navigation, scroll anchors and loaded pages.
+            TabView(selection: selection) {
+                ForEach(labels.indices, id: \.self) { section in
+                    root(section)
+                        // Keep the original fill on prominent buttons inside each tab.
+                        .tint(access.privacy?.seedColor.map { Color(parkRGB: $0) } ?? NextTheme.accent)
+                        .toolbar(wide ? .hidden : .automatic, for: .tabBar)
+                        .tabItem { rootLabel(section) }.tag(section)
                 }
             }
+            .tint(access.privacy?.seedColor.map { Color(parkRGB: $0) } ?? NextTheme.tint(scheme))
+            .parkTabs(innerDisplay: innerDisplay)
             .navigationBarHidden(true)
             .navigationDestination(item: $presentedHistory) { scope in
                 history(scope).parkStackPage()
@@ -286,15 +329,17 @@ enum LibraryDestination {
             }
         }
         #else
-        VStack(spacing: 0) {
-            if destination != nil { detail(showBack: true) }
-            else {
+        NavigationStack {
+            VStack(spacing: 0) {
                 if !wide {
                     Picker(access.tr("书库"), selection: selection) {
                         ForEach(labels.indices, id: \.self) { index in Text(access.tr(labels[index])).tag(index) }
                     }.pickerStyle(.segmented).labelsHidden().padding()
                 }
                 root(group)
+            }
+            .navigationDestination(isPresented: showingDetail) {
+                detail(showBack: true).parkStackPage()
             }
         }
         #endif
@@ -306,8 +351,13 @@ enum LibraryDestination {
         })
     }
 
+    private var rootActive: Bool {
+        destination == nil && presentedHistory == nil && !showingComicExports && !obscured
+    }
+
     private func root(_ tab: Int) -> some View {
-        VStack(spacing: 0) {
+        let active = rootActive && group == tab
+        return VStack(spacing: 0) {
             HStack(spacing: 10) {
                 Text(access.tr(labels[tab])).font(.system(.largeTitle, design: .rounded).bold())
                     .accessibilityAddTraits(.isHeader).lineLimit(2).minimumScaleFactor(0.72)
@@ -324,6 +374,22 @@ enum LibraryDestination {
             }
             section(tab).frame(maxWidth: .infinity, maxHeight: .infinity)
         }.nextCanvas()
+        .libraryShortcuts(tr: access.tr, find: active && (tab != 1 || !shelf.selecting) ? {
+                              if tab == 1 { shelf.searchRequested = true }
+                              else { destination = .search }
+                          } : nil,
+                          refresh: active ? {
+                              if tab == 0 { discoveryRefresh &+= 1 } else { retry += 1 }
+                          } : nil)
+        #if os(iOS)
+        .background {
+            if active {
+                Button(access.tr("应用设置")) { destination = .settings }
+                    .keyboardShortcut(",", modifiers: .command)
+                    .frame(width: 0, height: 0).clipped().allowsHitTesting(false).accessibilityHidden(true)
+            }
+        }
+        #endif
     }
 
     @ViewBuilder private func section(_ tab: Int) -> some View {
@@ -346,7 +412,8 @@ enum LibraryDestination {
             default:
                 if let library = InstalledSources.library {
                     HomeSiteGroups(session: session, library: library, interests: access.privacy?.homeCategories ?? [],
-                        locale: access.locale, incognito: access.privacy?.incognito == true, revision: siteRevision, tr: access.tr,
+                        locale: access.locale, incognito: access.privacy?.incognito == true, revision: siteRevision,
+                        refreshRequest: discoveryRefresh, tr: access.tr,
                         search: { destination = .domainSearch($0) },
                         references: { destination = .references($0, $1) },
                         open: { destination = .site($0, $1) }, preview: { destination = .preview($0, $1) }) {
@@ -511,7 +578,7 @@ private struct DiscoveryShortcuts: View {
 }
 
 @MainActor private struct LibraryDashboard: View {
-    @ObservedObject var access: LibraryAccess
+    let access: LibraryAccess
     let index: NextLibraryIndex?
     let history: () -> Void
     let push: (LibraryDestination) -> Void

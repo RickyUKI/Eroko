@@ -137,3 +137,37 @@ test('Pixiv homepage reuses ranked thumbnails, accepts old cursors and keeps nov
   assert.deepEqual(ids(album), ['1', '2', '3', '5', '4']);
   assert.ok(album.items.every(it => it.media[0].type === 'image'));
 });
+
+test('Pixiv albums keep ordered accessible works and request pages only for multiple images', async t => {
+  const url = id => 'https://i.pximg.net/' + id + '.jpg';
+  t.mock.method(def, 'feed', async () => ({items: ['1','2','3','4','5'].map(id => ({id})),
+    cursor: 'next', hasNext: true}));
+  const pages = [];
+  t.mock.method(def, 'request', async path => {
+    if (path.endsWith('/pages')) {
+      pages.push(path);
+      return [1, 2].map(i => ({urls: {original: url('p' + i)}}));
+    }
+    const id = path.split('/').at(-1);
+    if (id === '2') throw Park.error('NOT_FOUND', '删除');
+    return {id, illustType: 0, isMasked: id === '4', pageCount: id === '3' ? 2 : 1,
+      urls: {original: id === '5' ? 'https://other.example.org/test.jpg' : url(id)}};
+  });
+  const result = await call('subscription.media', {feed: 'recommended'}, {page: 1});
+  assert.deepEqual(ids(result), ['1', '3']);
+  assert.deepEqual(pages, ['/ajax/illust/3/pages']);
+  assert.deepEqual(result.items.flatMap(item => item.media.map(m => m.url)), [url('1'), url('p1'), url('p2')]);
+  assert.equal(JSON.parse(result.cursor).token, 'next');
+});
+
+test('Pixiv albums preserve cancellation, rate limiting and all-failed login errors', async t => {
+  t.mock.method(def, 'feed', async () => ({items: [{id: '1'}, {id: '2'}]}));
+  let code;
+  t.mock.method(def, 'artwork', async id => {
+    if (code !== 'LOGIN_REQUIRED' && id === '1') return {pageCount: 1, urls: {original: 'https://i.pximg.net/1.png'}};
+    throw Park.error(code, code, {status: 429});
+  });
+  for (code of ['CANCELLED', 'HTTP', 'LOGIN_REQUIRED', 'NETWORK', 'CONFIRM_REQUIRED']) {
+    await assert.rejects(call('subscription.media', {feed: 'recommended'}, {page: 1}), {code});
+  }
+});

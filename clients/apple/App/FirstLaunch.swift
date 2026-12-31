@@ -1,7 +1,7 @@
 import SwiftUI
 
 @MainActor struct AppleOnboardingPanel: View {
-    @ObservedObject var access: LibraryAccess
+    let access: LibraryAccess
     let confirmingAge: Bool
     @State private var choosingInterests = false
     @State private var categories: Set<String>

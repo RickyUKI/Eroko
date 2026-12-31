@@ -431,3 +431,14 @@ public struct ChartDescription: Equatable, Sendable {
     }
   }
 }
+
+public enum ParkContrast {
+  public static func prefersBlack(rgb: UInt32) -> Bool {
+    func linear(_ channel: UInt32) -> Double {
+      let c = Double(channel & 255) / 255
+      return c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4)
+    }
+    let luminance = 0.2126 * linear(rgb >> 16) + 0.7152 * linear(rgb >> 8) + 0.0722 * linear(rgb)
+    return (luminance + 0.05) / 0.05 >= 1.05 / (luminance + 0.05)
+  }
+}

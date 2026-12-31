@@ -148,11 +148,12 @@ pub fn commit(
         return Err(Error::Invalid);
     }
     if complete {
+        let mut seen = tx.prepare("INSERT OR IGNORE INTO subscription_seen VALUES(?,?)")?;
+        let mut event = tx.prepare("INSERT INTO subscription_events(event_key,source,content_id,identity,title,route,created_at,notification_id,notify) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(event_key) DO UPDATE SET notify=max(notify,excluded.notify)")?;
+        let mut link =
+            tx.prepare("INSERT OR IGNORE INTO subscription_event_targets VALUES(?,?)")?;
         for item in items.into_values() {
-            let fresh = tx.execute(
-                "INSERT OR IGNORE INTO subscription_seen VALUES(?,?)",
-                params![t.id, item.id],
-            )?;
+            let fresh = seen.execute(params![t.id, item.id])?;
             if fresh == 0 || !check.baseline {
                 continue;
             }
@@ -165,12 +166,18 @@ pub fn commit(
             };
             let key = format!("{:x}", Sha256::digest(identity));
             let nid = u32::from_str_radix(&key[..7], 16).map_err(|_| Error::Invalid)? + 20000;
-            tx.execute("INSERT INTO subscription_events(event_key,source,content_id,identity,title,route,created_at,notification_id,notify) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(event_key) DO UPDATE SET notify=max(notify,excluded.notify)",
-                params![key,t.source,item.id,t.id,item.title,serde_json::to_string(&item)?,now,nid,notify])?;
-            tx.execute(
-                "INSERT OR IGNORE INTO subscription_event_targets VALUES(?,?)",
-                params![key, t.id],
-            )?;
+            event.execute(params![
+                key,
+                t.source,
+                item.id,
+                t.id,
+                item.title,
+                serde_json::to_string(&item)?,
+                now,
+                nid,
+                notify
+            ])?;
+            link.execute(params![key, t.id])?;
         }
         tx.execute("UPDATE subscription_checks SET baseline=1,seen_count=(SELECT count(*) FROM subscription_seen WHERE identity=?1),last_success=?2,next_due=?3,failures=0,error_code='',progress='{}',lease_owner='',lease_until=0 WHERE identity=?1",
             params![t.id,now,now+hours*3600000])?;
@@ -208,12 +215,17 @@ pub fn event_page(
     after_key: &str,
     limit: u32,
 ) -> Result<Vec<Value>> {
-    let mut query = db.prepare(
+    let condition = if after_time.is_some() {
+        "WHERE created_at <= ?2 AND (created_at < ?2 OR event_key > ?3)"
+    } else {
+        ""
+    };
+    let mut query = db.prepare(&format!(
         "SELECT event_key,title,unread,source,route,created_at FROM subscription_events
-         WHERE ?1 IS NULL OR created_at < ?1 OR (created_at = ?1 AND event_key > ?2)
-         ORDER BY created_at DESC,event_key LIMIT ?3",
-    )?;
-    let rows = query.query_map(params![after_time, after_key, limit.clamp(1, 500)], |row| {
+         {condition} ORDER BY created_at DESC,event_key LIMIT ?1"
+    ))?;
+    let limit = limit.clamp(1, 500);
+    let event = |row: &rusqlite::Row<'_>| {
         Ok((
             row.get::<_, String>(0)?,
             row.get::<_, String>(1)?,
@@ -222,7 +234,11 @@ pub fn event_page(
             row.get::<_, String>(4)?,
             row.get::<_, i64>(5)?,
         ))
-    })?;
+    };
+    let rows = match after_time {
+        Some(time) => query.query_map(params![limit, time, after_key], event)?,
+        None => query.query_map([limit], event)?,
+    };
     rows.map(|row| {
         let (key, title, unread, source, raw, created) = row?;
         Ok(

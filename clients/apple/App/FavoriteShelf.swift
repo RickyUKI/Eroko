@@ -180,7 +180,7 @@ private extension View {
                     }
                 } else if let site {
                     Section(site.name ?? site.key) {
-                        ParkSearchField(title: tr("搜索"), text: $term, clearTitle: tr("清空")) {
+                        ParkSearchField(title: tr("搜索"), text: $term, clearTitle: tr("清空"), embedded: true) {
                             if !term.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { request += 1 }
                         }.parkListRow()
                         Button(tr("搜索")) { request += 1 }
@@ -325,6 +325,7 @@ private struct ShelfResult: Sendable {
 
 @MainActor @Observable final class ShelfOptions {
     var term = ""
+    var searchRequested = false
     var category: Int64?
     var grid = true
     var display = ShelfPreferences()
@@ -631,7 +632,7 @@ enum DownloadTileAction: Equatable {
                 let cache = ParkArtwork.shared
                 let key = ParkImageKey(session: session.artworkID, source: work.source,
                     address: "download:" + String(reflecting: [work.workId, work.chapters.first?.id ?? ""]),
-                    size: 360, revision: cache.revision)
+                    size: 360, revision: cache.revision(for: work.source))
                 if let decoded = try? await cache.image(for: key, load: {
                     guard let asset = try await session.offlineCoverAsset(work) else { throw SiteReadError.malformed }
                     return try await decodedPage(asset, maxSize: 360)
@@ -741,6 +742,8 @@ enum DownloadTileAction: Equatable {
     }
 
     @State private var showSiteFavorites = false
+    @FocusState private var searching: Bool
+    @Namespace private var searchAnchor
 
     var body: some View {
         VStack(spacing: 0) {
@@ -762,6 +765,7 @@ enum DownloadTileAction: Equatable {
                 localShelf
             }
         }
+        .onChange(of: options.searchRequested) { if options.searchRequested { showSiteFavorites = false } }
         .onChange(of: options.selecting) { _, active in
             if active { showSiteFavorites = false }
         }
@@ -769,34 +773,39 @@ enum DownloadTileAction: Equatable {
 
     @ViewBuilder private var localShelf: some View {
         let request = options.request(index.favorites)
-        GeometryReader { geometry in
-            let width = min(geometry.size.width, 1060)
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 12) {
-                    if !options.selecting {
-                        shortcuts
-                        searchBar
-                        categoryBar
-                    }
-                    if options.failed {
-                        Button { Task { await options.refresh(session) } } label: {
-                            Label(tr("加载失败") + " · " + tr("重试"), systemImage: "arrow.clockwise")
-                        }.parkSecondary().controlSize(.large)
-                    }
-                    if failed { Text(tr("保存失败，请重试")).foregroundStyle(.red) }
-                    if !outcome.isEmpty { Text(outcome).font(.subheadline).foregroundStyle(.secondary) }
-                    if let result {
-                        if result.rows.isEmpty {
-                            empty
-                        } else {
-                            ShelfWorkGrid(options: options, result: result, session: session, tr: tr,
-                                          details: details, open: open, containerWidth: width)
+        ScrollViewReader { scroll in
+            GeometryReader { geometry in
+                let width = min(geometry.size.width, 1060)
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 12) {
+                        if !options.selecting {
+                            shortcuts
+                            searchBar.id(searchAnchor)
+                            categoryBar
                         }
-                    } else { ProgressView().frame(maxWidth: .infinity).padding(.vertical, 50) }
-                }
-                .padding(.horizontal, ParkGap.page).padding(.top, 8).padding(.bottom, 28)
-                .frame(maxWidth: 1060).frame(maxWidth: .infinity)
-            }.parkScroll()
+                        if options.failed {
+                            Button { Task { await options.refresh(session) } } label: {
+                                Label(tr("加载失败") + " · " + tr("重试"), systemImage: "arrow.clockwise")
+                            }.parkSecondary().controlSize(.large)
+                        }
+                        if failed { Text(tr("保存失败，请重试")).foregroundStyle(.red) }
+                        if !outcome.isEmpty { Text(outcome).font(.subheadline).foregroundStyle(.secondary) }
+                        if let result {
+                            if result.rows.isEmpty {
+                                empty
+                            } else {
+                                ShelfWorkGrid(options: options, result: result, session: session, tr: tr,
+                                              details: details, open: open, containerWidth: width)
+                            }
+                        } else { ProgressView().frame(maxWidth: .infinity).padding(.vertical, 50) }
+                    }
+                    .padding(.horizontal, ParkGap.page).padding(.top, 8).padding(.bottom, 28)
+                    .frame(maxWidth: 1060).frame(maxWidth: .infinity)
+                }.parkScroll()
+            }
+            .onChange(of: options.searchRequested, initial: true) {
+                if options.searchRequested { scroll.scrollTo(searchAnchor, anchor: .top) }
+            }
         }
         .nextCanvas()
         .safeAreaInset(edge: .bottom, spacing: 0) {
@@ -862,8 +871,13 @@ enum DownloadTileAction: Equatable {
 
     private var searchBar: some View {
         HStack(spacing: 8) {
-            ParkSearchField(title: tr("搜索书架"), text: $options.term, clearTitle: tr("清空"), submit: {})
-                .accessibilityIdentifier("shelf-search")
+            ParkSearchField(title: tr("搜索书架"), text: $options.term, clearTitle: tr("清空"), submit: { searching = false })
+                .focused($searching).accessibilityIdentifier("shelf-search")
+                .task(id: options.searchRequested) {
+                    guard options.searchRequested else { return }
+                    searching = true
+                    options.searchRequested = false
+                }
             Button(action: editFilters) {
                 ParkControlIcon(symbol: hasActiveFilters ? "line.3.horizontal.decrease.circle.fill" : "slider.horizontal.3")
                     .foregroundStyle(hasActiveFilters ? NextTheme.tint(scheme) : Color.primary)

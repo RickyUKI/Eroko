@@ -2411,5 +2411,11 @@
   "自定义 DoH": "DoH personalizado",
   "解析地址被安全策略拒绝，请检查 DNS 或代理": "La política de seguridad bloqueó la dirección resuelta. Revisa el DNS o el proxy.",
   "请先选择上级条件或输入关键词": "Seleccione la condición de nivel superior o ingrese las palabras clave primero",
-  "请输入有效的公网 HTTPS DoH 地址": "Introduce una URL pública de DoH por HTTPS válida"
+  "请输入有效的公网 HTTPS DoH 地址": "Introduce una URL pública de DoH por HTTPS válida",
+  "请输入有效的数字": "Introduce un número válido",
+  "会话设置": "Ajustes del chat",
+  "内容已隐藏": "Contenido oculto",
+  "身份验证未通过，请重试": "Error de autenticación. Inténtalo de nuevo.",
+  "自动备份失败，请检查存储空间后重试": "Falló la copia automática. Comprueba el espacio disponible y vuelve a intentarlo.",
+  "将删除所选的 {count} 条反搜记录和本机保存的反搜图片，原图不受影响。": "Se eliminarán las búsquedas seleccionadas ({count}) y sus copias locales. Se conservarán las imágenes originales."
 }

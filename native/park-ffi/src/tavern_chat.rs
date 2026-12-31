@@ -8,6 +8,24 @@ type Result<T> = std::result::Result<T, StorageError>;
 fn parse(s: &str) -> Result<Value> {
     serde_json::from_str(s).map_err(|_| StorageError::InvalidTavernResource)
 }
+// Locale packs are immutable for a given payload. Only retain the latest
+// dictionary; never include prompts, conversations or model configuration.
+fn dictionary(terms: String) -> Result<Arc<Value>> {
+    static LAST: Mutex<Option<(String, Arc<Value>)>> = Mutex::new(None);
+    if let Some((_, value)) = LAST
+        .lock()
+        .map_err(|_| StorageError::IoFailure)?
+        .as_ref()
+        .filter(|(raw, _)| *raw == terms)
+    {
+        return Ok(value.clone());
+    }
+    let value = Arc::new(parse(&terms)?);
+    if terms.len() <= 1024 * 1024 {
+        *LAST.lock().map_err(|_| StorageError::IoFailure)? = Some((terms, value.clone()));
+    }
+    Ok(value)
+}
 fn new_id() -> Result<String> {
     let mut bytes = [0u8; 16];
     getrandom::getrandom(&mut bytes).map_err(|_| StorageError::IoFailure)?;
@@ -221,7 +239,7 @@ impl TavernChat {
             &doc,
             &books,
             &parse(&config)?,
-            &parse(&terms)?,
+            dictionary(terms)?.as_ref(),
             &mode,
             || lore_roll(&mut failed),
         )
@@ -231,4 +249,13 @@ impl TavernChat {
         }
         Ok(prompt.to_string())
     }
+}
+
+#[test]
+fn dictionary_is_keyed_by_exact_content_and_invalid_input_never_reuses_it() {
+    let a = dictionary(r#"{"locale":"en"}"#.into()).unwrap();
+    let b = dictionary(r#"{"locale":"es"}"#.into()).unwrap();
+    assert_eq!(a["locale"], "en");
+    assert_eq!(b["locale"], "es");
+    assert!(dictionary("{".into()).is_err());
 }

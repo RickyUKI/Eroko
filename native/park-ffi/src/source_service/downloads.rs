@@ -316,6 +316,43 @@ fn publish_page(
         .map_err(|_| queue::Error::Unavailable)?;
     Ok(())
 }
+// Bound the unpublished tail for a chapter. Only the final renames share a
+// transaction. Staging, decoding and syncing stay outside the writer lock.
+type PageBatch = Vec<(String, tempfile::NamedTempFile)>;
+type StagedPages = std::sync::Mutex<PageBatch>;
+const PAGES_PER_COMMIT: usize = 4;
+
+fn publish_batch(dir: &Path, batch: PageBatch) -> std::result::Result<(), queue::Error> {
+    for (name, file) in batch {
+        publish_page(dir, &name, file)?;
+    }
+    Ok(())
+}
+
+fn finish_pages<T>(
+    results: Result<T>,
+    staged: StagedPages,
+    resume: impl FnOnce(PageBatch) -> Result<()>,
+) -> Result<(T, PageBatch)> {
+    match results {
+        Ok(items) => Ok((
+            items,
+            staged.into_inner().map_err(|_| SourceFailure::Storage)?,
+        )),
+        Err(error) => {
+            // A failed sibling must not discard already synced pages.
+            // The caller revalidates the request and ownership. Do not mark the
+            // chapter complete or mask the original error on this path.
+            if let Ok(tail) = staged.into_inner() {
+                if !tail.is_empty() {
+                    let _ = resume(tail);
+                }
+            }
+            Err(error)
+        }
+    }
+}
+
 struct ChapterJob<'a> {
     store: &'a ProgressStore,
     service: &'a SourceService,
@@ -512,6 +549,7 @@ impl ChapterJob<'_> {
             }
             Ok(())
         })?;
+        let staged = StagedPages::default();
         let cursor = AtomicUsize::new(0);
         let cancel = self.request.cancelled.child_token();
         let results = std::thread::scope(|threads| {
@@ -527,7 +565,8 @@ impl ChapterJob<'_> {
                         if index >= pages.len() {
                             break;
                         }
-                        let item = self.image(&chapter, &dir, index, legacy[index], &cancel);
+                        let item =
+                            self.image(&chapter, &dir, index, legacy[index], &cancel, &staged);
                         match item {
                             Ok((name, bytes)) => result.push((index, name, bytes)),
                             Err(e) => {
@@ -554,6 +593,9 @@ impl ChapterJob<'_> {
                 }
             }
             failure.map_or(Ok(results), Err)
+        });
+        let (results, tail) = finish_pages(results, staged, |tail| {
+            self.write(|dir| publish_batch(dir, tail))
         })?;
         let mut entries = vec![Value::Null; pages.len()];
         let mut size = 0;
@@ -570,6 +612,7 @@ impl ChapterJob<'_> {
         let bytes = serde_json::to_vec(&json!({"title":title,"pages":entries}))
             .map_err(|_| SourceFailure::Storage)?;
         self.write(|dir| {
+            publish_batch(dir, tail)?;
             atomic(dir, "pages.json", |file| file.write_all(&bytes))?;
             let _ = fs::remove_file(dir.join("pending.json"));
             Ok(())
@@ -583,6 +626,7 @@ impl ChapterJob<'_> {
         index: usize,
         legacy: bool,
         cancel: &tokio_util::sync::CancellationToken,
+        staged: &StagedPages,
     ) -> Result<(String, u64)> {
         let name = download_page_name(index, &chapter.pages[index]);
         let mut names = vec![name.clone()];
@@ -631,7 +675,15 @@ impl ChapterJob<'_> {
         if cancel.is_cancelled() {
             return Err(SourceFailure::Cancelled);
         }
-        self.write(|current| publish_page(current, &name, file))?;
+        let batch = {
+            let mut pending = staged.lock().map_err(|_| SourceFailure::Storage)?;
+            pending.push((name.clone(), file));
+            if pending.len() < PAGES_PER_COMMIT {
+                return Ok((name, size));
+            }
+            std::mem::take(&mut *pending)
+        };
+        self.write(|current| publish_batch(current, batch))?;
         Ok((name, size))
     }
 }
@@ -800,6 +852,25 @@ mod request_failure_tests {
 #[cfg(test)]
 mod page_publication_tests {
     use super::*;
+
+    #[test]
+    fn failed_page_preserves_valid_tail_without_marking_chapter_complete() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().canonicalize().unwrap();
+        let staged = StagedPages::default();
+        for i in 0..3 {
+            let file = stage_file(&dir, |f| f.write_all(&[i])).unwrap();
+            staged.lock().unwrap().push((i.to_string(), file));
+        }
+        let result = finish_pages::<()>(Err(SourceFailure::Network), staged, |batch| {
+            publish_batch(&dir, batch).map_err(|_| SourceFailure::Storage)
+        });
+        assert!(matches!(result, Err(SourceFailure::Network)));
+        for i in 0..3 {
+            assert_eq!(fs::read(dir.join(i.to_string())).unwrap(), [i]);
+        }
+        assert!(!dir.join("pages.json").exists());
+    }
 
     #[test]
     fn pending_copy_is_private_until_publication_and_retargeting_fails() {

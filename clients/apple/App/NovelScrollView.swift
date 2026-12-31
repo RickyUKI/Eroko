@@ -16,6 +16,7 @@ struct NovelScrollStyle:Equatable {
   var size:CGFloat;var family:String;var bold:Bool;var justified:Bool
   var spacing:CGFloat;var leading:CGFloat;var gap:CGFloat;var indent:Bool
   var theme:String;var dark:Bool
+  var indentLimit: CGFloat
   fileprivate func attributes(_ ink:CGColor)->[NSAttributedString.Key:Any] {
     let weight:ReadingFont.Weight=bold ? .bold:.regular
     let font:ReadingFont
@@ -27,7 +28,7 @@ struct NovelScrollStyle:Equatable {
     let p=NSMutableParagraphStyle()
     p.alignment=justified ? .justified:.natural
     p.baseWritingDirection = .natural
-    p.paragraphSpacing=gap;p.firstLineHeadIndent=indent ? size*2:0
+    p.paragraphSpacing=gap;p.firstLineHeadIndent = indent ? indentLimit : 0
     p.minimumLineHeight=size*leading
     #if os(iOS)
     let color=ReadingColor(cgColor:ink)
@@ -38,7 +39,16 @@ struct NovelScrollStyle:Equatable {
   }
 }
 
+/// Forward keyboard and tabletop controls to the live native viewport without
+/// re-seeking to a guessed character offset or retaining the native view.
+@MainActor final class NovelScrollCommands {
+  var turn: ((Bool) -> Void)?
+}
+
 struct NovelScrollingText {
+  let commands: NovelScrollCommands
+  let noteTitle: String
+  let annotate: (NSRange) -> Void
   let text:NSString
   let anchor:Int32
   let style:NovelScrollStyle
@@ -267,12 +277,31 @@ extension NovelScrollingText:UIViewRepresentable {
     func scrollViewDidEndDecelerating(_ s:UIScrollView){delivery?.cancel();delivery=nil;if let v=s as? UITextView{userLocation(v)}}
     func scrollViewDidScrollToTop(_ s:UIScrollView){if let v=s as? UITextView{userLocation(v)}}
     func gestureRecognizer(_ gestureRecognizer:UIGestureRecognizer,shouldRecognizeSimultaneouslyWith otherGestureRecognizer:UIGestureRecognizer)->Bool{true}
+    func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+      (gestureRecognizer.view as? UITextView)?.selectedRange.length == 0
+    }
+
+    func textView(_ textView: UITextView, editMenuForTextIn range: NSRange,
+                  suggestedActions: [UIMenuElement]) -> UIMenu? {
+      guard range.location != NSNotFound, range.length > 0, NSMaxRange(range) <= owner.text.length else { return nil }
+      let action = UIAction(title: owner.noteTitle, image: UIImage(systemName: "highlighter")) {
+        [weak self, weak textView] _ in
+        guard let self, let textView, textView.selectedRange == range else { return }
+        self.owner.annotate(range)
+      }
+      return UIMenu(children: suggestedActions + [action])
+    }
+
     @objc func tapped(_ tap:UITapGestureRecognizer){
       guard let v=tap.view as? UITextView,v.selectedRange.length==0 else{return}
       if owner.autoSpeed != nil{autoClock.stop();owner.stopAuto()}
       let fraction=(tap.location(in:v).x-v.bounds.minX)/max(1,v.bounds.width)
       guard owner.tapPages,fraction<0.25 || fraction>0.75 else{owner.toggle();return}
       let forward=v.effectiveUserInterfaceLayoutDirection == .rightToLeft ? fraction<0.25:fraction>0.75
+      turn(v, forward: forward)
+    }
+    func turn(_ v: UITextView, forward: Bool) {
+      guard v.selectedRange.length == 0 else { return }
       let low = -v.adjustedContentInset.top
       let high = max(low,v.contentSize.height-v.bounds.height+v.adjustedContentInset.bottom)
       let next=min(high,max(low,v.contentOffset.y + (forward ? 1 : -1)*max(1,v.bounds.height*0.9)))
@@ -283,6 +312,9 @@ extension NovelScrollingText:UIViewRepresentable {
     func scrollViewDidEndScrollingAnimation(_ scroll:UIScrollView){if let v=scroll as? UITextView{userLocation(v)}}
     func update(_ v:UITextView,_ next:NovelScrollingText){
       owner=next
+      next.commands.turn = { [weak self, weak v] forward in
+        if let v { self?.turn(v, forward: forward) }
+      }
       if next.autoSpeed == nil { remaining = 0 }
       autoClock.update(next.autoSpeed, in: v, advance:{[weak self,weak v] distance,report in
         guard let self,let v,v.window != nil,v.selectedRange.length==0,!v.isDragging else{return false}
@@ -319,7 +351,7 @@ extension NovelScrollingText:UIViewRepresentable {
   }
   func makeCoordinator()->Coordinator{Coordinator(self)}
   func makeUIView(context:Context)->UITextView {
-    let v=UITextView();v.isEditable=false;v.isSelectable=false;v.isScrollEnabled=true;v.delegate=context.coordinator;v.textContainerInset = .zero
+    let v=UITextView();v.isEditable=false;v.isSelectable=true;v.isScrollEnabled=true;v.delegate=context.coordinator;v.textContainerInset = .zero
     v.textContainer.lineFragmentPadding=0
     let tap=UITapGestureRecognizer(target:context.coordinator,action:#selector(Coordinator.tapped(_:)));tap.cancelsTouchesInView=false;tap.delegate=context.coordinator;v.addGestureRecognizer(tap)
     v.accessibilityIdentifier="novel-native-scroll";return v
@@ -352,6 +384,11 @@ extension NovelScrollingText:NSViewRepresentable {
       let part=(click.location(in:clip).x-clip.bounds.minX)/max(1,clip.bounds.width)
       guard owner.tapPages,part<0.25 || part>0.75 else{owner.toggle();return}
       let forward = v.userInterfaceLayoutDirection == .rightToLeft ? part<0.25:part>0.75
+      turn(s, forward: forward)
+    }
+    func turn(_ s: NSScrollView, forward: Bool) {
+      guard let v = s.documentView as? NSTextView, v.selectedRange().length == 0 else { return }
+      let clip = s.contentView
       let proposed=clip.bounds.offsetBy(dx:0,dy:(forward ? 1 : -1)*max(1,clip.bounds.height*0.9))
       let target=clip.constrainBoundsRect(proposed).origin
       guard abs(target.y-clip.bounds.origin.y)>0.5 else{return}
@@ -367,6 +404,9 @@ extension NovelScrollingText:NSViewRepresentable {
     }
     func update(_ s:NSScrollView,_ next:NovelScrollingText){
       owner=next
+      next.commands.turn = { [weak self, weak s] forward in
+        if let s { self?.turn(s, forward: forward) }
+      }
       if next.autoSpeed == nil { remaining = 0 }
       autoClock.update(next.autoSpeed, in: s, advance:{[weak self,weak s] distance,report in
         guard let self,let s,s.window != nil,let v=s.documentView as? NSTextView,v.selectedRange().length==0 else{return false}

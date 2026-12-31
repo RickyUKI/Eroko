@@ -292,7 +292,7 @@ pub(crate) fn asset(dir: &Path, relative: &str) -> Result<PathBuf, StorageError>
 #[uniffi::export]
 impl ProgressStore {
     pub fn history_positions(&self) -> Result<Vec<HistoryPosition>, StorageError> {
-        let db = self.lock()?;
+        let db = self.reader()?;
         let mut query = db.prepare("SELECT source,work_id,chapter_title,page_count,position,time FROM history ORDER BY time DESC,source,work_id")?;
         let rows = query.query_map([], HistoryPosition::from_row)?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
@@ -301,7 +301,7 @@ impl ProgressStore {
     /// One snapshot for all visible shelves. Only the last visited chapter can supply
     /// a playback duration; browsing a work without reading it has no progress.
     pub fn work_card_history(&self) -> Result<Vec<WorkCardHistory>, StorageError> {
-        let db = self.lock()?;
+        let db = self.reader()?;
         let mut query = db.prepare(
             "SELECT h.source,h.work_id,h.chapter_title,h.page_count,h.position,h.time,h.page,c.duration
              FROM history h LEFT JOIN chapters c
@@ -323,7 +323,7 @@ impl ProgressStore {
             return Ok(Vec::new());
         }
         let ids = serde_json::to_string(&works).map_err(|_| StorageError::InvalidProgress)?;
-        let db = self.lock()?;
+        let db = self.reader()?;
         let mut query = db.prepare(
             "SELECT h.source,h.work_id,h.chapter_title,h.page_count,h.position,h.time,h.page,c.duration,
                     ids.value,COALESCE(w.favorite,0)
@@ -554,10 +554,22 @@ impl ProgressStore {
         )?)
     }
     pub fn library_works(&self) -> Result<Vec<LibraryWork>, StorageError> {
-        let mut db = self.lock()?;
+        let mut db = self.reader()?;
         let tx = db.transaction()?;
+        // Three disjoint sets avoid materializing and de-duplicating every
+        // history entry. Only favorites and downloads need membership probes.
+        // The final join rejects orphaned history without a download.
         let mut query = tx.prepare(
-            "WITH ids(source,id) AS (SELECT source,id FROM works UNION SELECT source,substr(uid,length(source)+2) FROM download_tasks WHERE substr(uid,1,length(source)+1)=source||':')
+            "WITH ids(source,id) AS (
+                SELECT source,work_id FROM history
+                UNION ALL
+                SELECT source,id FROM works w WHERE favorite=1
+                  AND NOT EXISTS (SELECT 1 FROM history h WHERE h.source=w.source AND h.work_id=w.id)
+                UNION ALL
+                SELECT source,substr(uid,length(source)+2) FROM download_tasks d
+                WHERE substr(uid,1,length(source)+1)=source||':'
+                  AND NOT EXISTS (SELECT 1 FROM history h WHERE h.source=d.source AND h.work_id=substr(d.uid,length(d.source)+2))
+                  AND NOT EXISTS (SELECT 1 FROM works w WHERE w.source=d.source AND w.id=substr(d.uid,length(d.source)+2) AND w.favorite=1))
             SELECT d.json,ids.source,ids.id,w.title,COALESCE(w.favorite,0),h.time,h.chapter_id,h.page,json_valid(w.json),w.reader_mode,
             COALESCE(json_extract(CASE WHEN json_valid(w.json) THEN w.json END,'$.contentDomain'),
                      json_extract(CASE WHEN json_valid(d.json) THEN d.json END,'$.item.contentDomain')),
@@ -567,7 +579,7 @@ impl ProgressStore {
             FROM ids LEFT JOIN works w ON ids.source=w.source AND ids.id=w.id
             LEFT JOIN download_tasks d ON d.uid=ids.source||':'||ids.id AND d.source=ids.source
             LEFT JOIN history h ON h.source=ids.source AND h.work_id=ids.id
-            WHERE d.uid IS NOT NULL OR h.time IS NOT NULL OR w.favorite=1
+            WHERE d.uid IS NOT NULL OR w.id IS NOT NULL
             ORDER BY h.time DESC,w.favorited_at DESC,w.title,ids.source,ids.id",
         )?;
         let mut rows = query.query([])?;
@@ -923,10 +935,10 @@ impl ProgressStore {
         cache_directory: String,
     ) -> Result<std::sync::Arc<ChapterImages>, StorageError> {
         let dir = self.comic_directory(&key)?;
-        let manifest: Manifest = serde_json::from_reader(
+        let manifest: Manifest = serde_json::from_reader(std::io::BufReader::new(
             File::open(asset(&dir, "pages.json")?)
                 .map_err(|_| StorageError::UnavailableDownload)?,
-        )
+        ))
         .map_err(|_| StorageError::InvalidDownload)?;
         if manifest.pages.is_empty() || manifest.pages.len() > i32::MAX as usize {
             return Err(StorageError::InvalidDownload);
@@ -1260,6 +1272,7 @@ mod library_works_tests {
              ('a','omit','Unlisted',0,'{}'),
              ('tavern-session','chat','Session',1,'{}');
             INSERT INTO history(source,work_id,time,chapter_id,page) VALUES('b','1',700,'past',2);
+            INSERT INTO history(source,work_id,time,chapter_id,page) VALUES('a','orphan',800,'lost',4);
             INSERT INTO chapters(source,work_id,chapter_id,title,sort) VALUES
              ('a','1','c','C',4),('a','1','a','A',3),('a','1','b','B',3),
              ('a','local','other','Hidden',0),('a','omit','unused','Hidden',0),
@@ -1300,6 +1313,19 @@ mod library_works_tests {
         assert!(find("Corrupt").chapters.is_empty());
         assert_eq!(find("Session").media, "tavern");
         assert_eq!(find("Session").chapters[0].id, "_");
+        // Membership in two or three candidate sets must yield a single row.
+        store
+            .lock()
+            .unwrap()
+            .execute_batch(
+                "UPDATE works SET favorite=1 WHERE id IN ('local','bad');
+             INSERT INTO history(source,work_id,time) VALUES ('a','local',900),('a','1',800);",
+            )
+            .unwrap();
+        let overlap = store.library_works().unwrap();
+        assert_eq!(overlap.len(), 5);
+        assert_eq!(overlap[0].title, "Local");
+        assert_eq!(overlap[1].title, "A");
         store
             .lock()
             .unwrap()

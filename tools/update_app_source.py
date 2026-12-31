@@ -59,7 +59,8 @@ def release_assets(release):
 
 
 def inspect_ipa(ipa, checksum, asset, version):
-    digest = hashlib.sha256(ipa.read_bytes()).hexdigest()
+    with ipa.open("rb") as source:
+        digest = hashlib.file_digest(source, "sha256").hexdigest()
     if ipa.stat().st_size != asset["size"] or asset.get("digest") not in (None, "sha256:" + digest):
         raise ValueError("GitHub asset size or digest mismatch")
     entries = re.findall(r"^([a-fA-F0-9]{64})[ \t]+\*?(.+)$", checksum, re.MULTILINE)

@@ -44,7 +44,7 @@ struct ErokoApp: App {
     #else
     @NSApplicationDelegateAdaptor(DesktopActivation.self) private var desktop
     #endif
-    @StateObject private var access = LibraryAccess()
+    @State private var access = LibraryAccess()
     @State private var downloads = DownloadQueue()
     @Environment(\.scenePhase) private var phase
 
@@ -111,21 +111,22 @@ struct ErokoApp: App {
 }
 #endif
 
-@MainActor final class LibraryAccess: ObservableObject {
+@MainActor @Observable final class LibraryAccess {
     let appUpdates = AppUpdateModel()
-    @Published private(set) var privacy: LibraryPrivacy?
-    @Published private var protection = LibraryLockState()
+    private(set) var privacy: LibraryPrivacy?
+    private var protection = LibraryLockState()
     var locked: Bool { protection.locked }
-    @Published private(set) var failed = false
-    @Published private(set) var busy = false
+    private(set) var failed = false
+    private(set) var busy = false
     private var authentication: LAContext?
-    private var translations: [String: String] = [:]
+    @ObservationIgnored private var translations: [String: String] = [:]
     private var copy = try? CopyCatalog(locale: Locale.preferredLanguages.first ?? "en", pluginJson: nil) {
         didSet { translations.removeAll(keepingCapacity: true) }
     }
     func tr(_ key: String) -> String {
+        let catalog = copy // Observe language changes even on translation cache hits.
         if let hit = translations[key] { return hit }
-        let text = (copy?.text(key: key, params: [:]) ?? key)
+        let text = (catalog?.text(key: key, params: [:]) ?? key)
             .replacingOccurrences(of: "HentaiPark", with: "Eroko")
         // Avoid retaining unknown runtime text or a growing list of dynamic keys.
         if text != key && translations.count < 4096 { translations[key] = text }
@@ -306,7 +307,7 @@ struct ErokoApp: App {
 }
 
 @MainActor private struct ProtectedWindow: View {
-    @ObservedObject var access: LibraryAccess
+    let access: LibraryAccess
     @Environment(DownloadQueue.self) private var downloads
     @State private var windowID = UUID()
     @State private var group = 0
@@ -327,6 +328,13 @@ struct ErokoApp: App {
         Task { await access.unlockWhenActive() }
     }
 
+    private var privacyShield: some View {
+        VStack(spacing: 12) {
+            Image(systemName: "eye.slash.fill").font(.largeTitle).accessibilityHidden(true)
+            Text(access.tr("内容已隐藏")).font(.headline)
+        }.parkFoldSafePane().background(.background)
+    }
+
     var body: some View {
         Group {
             if let settings = access.privacy {
@@ -336,8 +344,13 @@ struct ErokoApp: App {
                     VStack {
                         Image(systemName: "lock.fill").font(.largeTitle).padding(22).parkGlass()
                         Text(access.tr("HentaiPark 已锁定")).font(.title2.bold()).padding()
+                        if access.busy { ProgressView() }
+                        if access.failed {
+                            Text(access.tr("身份验证未通过，请重试")).font(.callout).foregroundStyle(.secondary)
+                        }
                         Button(access.tr(access.failed ? "重试" : "解锁")) { Task { await access.unlock() } }.parkPrimary().disabled(access.busy)
                     }
+                    .parkFoldSafePane()
                     .onAppear { tryAutomaticUnlock() }
                     .onChange(of: phase) { tryAutomaticUnlock() }
                     .onChange(of: access.busy) { tryAutomaticUnlock() }
@@ -345,6 +358,7 @@ struct ErokoApp: App {
                     let obscured = (inactive || captured) && settings.screenPrivacy != .off
                     AppleOnboardingPanel(access: access)
                         .opacity(obscured ? 0 : 1).accessibilityHidden(obscured).allowsHitTesting(!obscured)
+                        .overlay { if obscured { privacyShield } }
                 } else {
                     let hide = (inactive || captured) && settings.screenPrivacy != .off
                     LibraryWindow(access: access, group: $group, destination: $destination)
@@ -353,6 +367,7 @@ struct ErokoApp: App {
                         .environment(\.dataSavingMode, settings.savingMode)
                         .environment(\.privacyObscured,hide)
                         .opacity(hide ? 0 : 1).accessibilityHidden(hide).allowsHitTesting(!hide)
+                        .overlay { if hide { privacyShield } }
                 }
             } else if access.failed {
                 ParkEmptyState(icon: "exclamationmark.triangle", title: access.tr("加载失败"),
@@ -391,10 +406,22 @@ extension FocusedValues {
 }
 
 @MainActor private struct LibraryCommands: Commands {
-    @ObservedObject var access: LibraryAccess
+    let access: LibraryAccess
     @FocusedValue(\.navigateLibrary) private var navigate
+    @FocusedValue(\.libraryFind) private var find
+    @FocusedValue(\.libraryRefresh) private var refresh
+    @FocusedValue(\.librarySettings) private var settings
     var body: some Commands {
+        CommandGroup(replacing: .appSettings) {
+            Button(access.tr("应用设置")) { settings?() }.keyboardShortcut(",", modifiers: .command)
+                .disabled(settings == nil || access.locked)
+        }
         CommandMenu(access.tr("书库")) {
+            Button(access.tr("搜索")) { find?() }.keyboardShortcut("f", modifiers: .command)
+                .disabled(find == nil || access.locked)
+            Button(access.tr("刷新")) { refresh?() }.keyboardShortcut("r", modifiers: .command)
+                .disabled(refresh == nil || access.locked)
+            Divider()
             ForEach(Array(librarySections.enumerated()), id: \.offset) { index, label in
                 Button(access.tr(label)) { navigate?(index) }
                     .keyboardShortcut(KeyEquivalent(Character(String(index + 1))), modifiers: .command)

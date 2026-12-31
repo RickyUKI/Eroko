@@ -1,6 +1,8 @@
 use super::*;
 use crate::{ChapterImages, ChapterKey, ProgressStore};
-use park_media::{ImagePool, ImageTarget, ImageTicket, Priority, RemoteImages, ResolvedImage, Route};
+use park_media::{
+    ImagePool, ImageTarget, ImageTicket, Priority, RemoteImages, ResolvedImage, Route,
+};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{fs::File, io::Read, path::Path};
@@ -27,7 +29,8 @@ pub(super) fn pending_comic(dir: &Path) -> Option<Value> {
     if file.metadata().ok()?.len() > MAX_PENDING_COMIC {
         return None;
     }
-    let value: Value = serde_json::from_reader(file.take(MAX_PENDING_COMIC)).ok()?;
+    let value: Value =
+        serde_json::from_reader(std::io::BufReader::new(file.take(MAX_PENDING_COMIC))).ok()?;
     let pages = value["pages"].as_array()?;
     if pages.is_empty() || pages.len() > 100_000 || pages.iter().any(|page| !page.is_object()) {
         return None;
@@ -71,7 +74,9 @@ impl RemoteChapter {
         let browser_session = page["url"]
             .as_str()
             .and_then(|url| self.loader.browser_session_for(url));
-        let target = ImageTarget::Chapter { pages: self.pages.len() };
+        let target = ImageTarget::Chapter {
+            pages: self.pages.len(),
+        };
         self.loader.load(&stable, strips, crop, Route { host, browser_session }, priority, target, move |retry, token| {
             if page["url"].as_str().is_some_and(|url| !url.is_empty()) {
                 return ResolvedImage::from_page(&page, &[&headers, &page["headers"]]);

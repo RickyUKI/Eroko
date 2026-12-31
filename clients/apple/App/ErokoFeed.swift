@@ -243,6 +243,12 @@ import ParkCore
   @State private var topWorkID: String?
   @Environment(\.sizeCategory) private var textSize
   @FocusState private var searchingText: Bool
+  @State private var focusSearch = false
+  @Namespace private var controlsID
+
+  private var supportsSearch: Bool {
+    categorySelection == nil && (site.search == true || referenceDomain != nil && site.metadataSearch) && startingLink == nil
+  }
 
   @State private var preferList: Bool?
   @Environment(\.colorScheme) private var scheme
@@ -332,9 +338,13 @@ import ParkCore
 
   private var tools: some View {
     HStack(spacing: 8) {
-      ScrollView(.horizontal, showsIndicators: false) {
-        ParkGlassGroup { controlsBar.buttonStyle(.plain).fixedSize() }.padding(.vertical, 3)
-      }.fixedSize(horizontal: false, vertical: true)
+      if textSize.isAccessibilityCategory {
+        ParkGlassGroup { ParkAdaptiveActions(spacing: 8, maxColumns: 1) { controlsBar }.buttonStyle(.plain) }
+      } else {
+        ScrollView(.horizontal, showsIndicators: false) {
+          ParkGlassGroup { HStack(spacing: 8) { controlsBar }.buttonStyle(.plain) }.padding(.vertical, 3)
+        }.fixedSize(horizontal: false, vertical: true)
+      }
       Button { preferList = !useList } label: {
         ParkControlIcon(symbol: useList ? "square.grid.2x2" : "list.bullet")
       }.parkRoundButton().accessibilityIdentifier("site-layout")
@@ -409,64 +419,62 @@ import ParkCore
   }
 
   @ViewBuilder private var controlsBar: some View {
-    ParkAdaptiveActions(spacing: 8) {
-      if site.category == "shortvideo", site.nativeVideo, catalog != nil, !awaitingSearch {
-        Button { shortStart = nil; showShorts = true } label: { tool(tr("短视频模式"), symbol: "play.rectangle.fill") }
-          .accessibilityIdentifier("short-range")
+    if site.category == "shortvideo", site.nativeVideo, catalog != nil, !awaitingSearch {
+      Button { shortStart = nil; showShorts = true } label: { tool(tr("短视频模式"), symbol: "play.rectangle.fill") }
+        .accessibilityIdentifier("short-range")
+    }
+    if let channel = directoryChannel {
+      Button {
+        searchingText = false
+        directoryPage = channel
+      } label: { tool(tr("分类目录"), symbol: "square.grid.2x2") }
+        .accessibilityIdentifier("site-category-directory")
+    }
+    if searching && !searchOnly && startingLink == nil && feed != nil {
+      Button { input = ""; submit() } label: {
+        tool(tr("清空"), symbol: "xmark.circle.fill")
+      }.accessibilityIdentifier("site-reset-search")
+    }
+    if startingLink == nil && (!searchOnly || site.search == true) && (searching || feed != nil) {
+      let count = activeFilters
+      Button {
+        searchingText = false
+        if filters[scope] == nil {
+          preparingFilters = true
+          model.request(.retry)
+        } else { showFilters = true }
+      } label: {
+        tool(filterTitle, symbol: "slider.horizontal.3", count: count)
+      }.accessibilityIdentifier("site-filter").disabled(catalog == nil || (model.loading && filters[scope] == nil))
+    }
+    if site.album, let catalog, startingLink == nil, !awaitingSearch,
+       catalog.allowsAlbum(feed: feed, searching: searching, filters: filters[scope] ?? initialValues) {
+      Button { openAlbum() } label: { tool(tr("相册"), symbol: "photo.stack") }
+    }
+    if !searchOnly && site.random && startingTag == nil && startingLink == nil {
+      Button {
+        randomError = nil
+        randomRequest = randomRequest == nil ? UUID() : nil
+      } label: {
+        tool(tr(randomRequest == nil ? "随机一部" : "取消"), symbol: randomRequest == nil ? "dice" : "xmark.circle")
       }
-      if let channel = directoryChannel {
-        Button {
-          searchingText = false
-          directoryPage = channel
-        } label: { tool(tr("分类目录"), symbol: "square.grid.2x2") }
-          .accessibilityIdentifier("site-category-directory")
-      }
-      if searching && !searchOnly && startingLink == nil && feed != nil {
-        Button { input = ""; submit() } label: {
-          tool(tr("清空"), symbol: "xmark.circle.fill")
-        }.accessibilityIdentifier("site-reset-search")
-      }
-      if startingLink == nil && (!searchOnly || site.search == true) && (searching || feed != nil) {
-        let count = activeFilters
-        Button {
-          searchingText = false
-          if filters[scope] == nil {
-            preparingFilters = true
-            model.request(.retry)
-          } else { showFilters = true }
-        } label: {
-          tool(filterTitle, symbol: "slider.horizontal.3", count: count)
-        }.accessibilityIdentifier("site-filter").disabled(catalog == nil || (model.loading && filters[scope] == nil))
-      }
-      if site.album, let catalog, startingLink == nil, !awaitingSearch,
-         catalog.allowsAlbum(feed: feed, searching: searching, filters: filters[scope] ?? initialValues) {
-        Button { openAlbum() } label: { tool(tr("相册"), symbol: "photo.stack") }
-      }
-      if !searchOnly && site.random && startingTag == nil && startingLink == nil {
-        Button {
-          randomError = nil
-          randomRequest = randomRequest == nil ? UUID() : nil
-        } label: {
-          tool(tr(randomRequest == nil ? "随机一部" : "取消"), symbol: randomRequest == nil ? "dice" : "xmark.circle")
-        }
-        .task(id: randomRequest) {
-          guard let request = randomRequest, showsResults else { return }
-          do {
-            let reference = try await prompt.perform { ticket in
-              try await session.randomReference(library, site: site, confirmation: ticket)
-            }
-            try Task.checkCancellation()
-            guard randomRequest == request, showsResults else { return }
-            let target = try await prompt.perform { ticket in
-              try await session.resolveWorkReference(library, site: site, reference: reference, confirmation: ticket)
-            }
-            try Task.checkCancellation()
-            guard randomRequest == request, showsResults else { return }
-            randomRequest = nil
-            randomTarget = target
-          } catch {
-            if !Task.isCancelled { randomError = siteMessage(error); randomRequest = nil }
+      .task(id: randomRequest) {
+        guard let request = randomRequest, showsResults else { return }
+        do {
+          let reference = try await prompt.perform { ticket in
+            try await session.randomReference(library, site: site, confirmation: ticket)
           }
+          try Task.checkCancellation()
+          guard randomRequest == request, showsResults else { return }
+          let target = try await prompt.perform { ticket in
+            try await session.resolveWorkReference(library, site: site, reference: reference, confirmation: ticket)
+          }
+          try Task.checkCancellation()
+          guard randomRequest == request, showsResults else { return }
+          randomRequest = nil
+          randomTarget = target
+        } catch {
+          if !Task.isCancelled { randomError = siteMessage(error); randomRequest = nil }
         }
       }
     }
@@ -478,10 +486,15 @@ import ParkCore
 
   private var resultControls: some View {
     VStack(alignment: .leading, spacing: 10) {
-      if categorySelection == nil, (site.search == true || referenceDomain != nil && site.metadataSearch) && startingLink == nil {
+      if supportsSearch {
         HStack(spacing: 10) {
           ParkSearchField(title: tr("搜索"), text: $input, clearTitle: tr("清空"), submit: submit)
             .focused($searchingText).accessibilityIdentifier("site-keyword")
+            .task(id: focusSearch) {
+              guard focusSearch else { return }
+              searchingText = true
+              focusSearch = false
+            }
           ParkSearchSubmit(title: tr("搜索"), action: submit).accessibilityIdentifier("site-search-submit")
         }.padding(.horizontal, ParkGap.page)
       }
@@ -594,23 +607,43 @@ import ParkCore
     }
   }
 
-  private var resultsList: some View {
+  private func listSkeleton(aspect: CGFloat) -> some View {
+    VStack(spacing: 0) {
+      ForEach(0..<5, id: \.self) { _ in
+        HStack(alignment: .top, spacing: ParkGap.m) {
+          if site.mediaType != "novel" && site.mediaType != "voice" {
+            RoundedRectangle(cornerRadius: 8).aspectRatio(aspect, contentMode: .fit)
+              .frame(width: aspect >= 1.15 ? 112 : 68)
+          }
+          VStack(alignment: .leading, spacing: 8) {
+            RoundedRectangle(cornerRadius: 4).frame(height: 16)
+            RoundedRectangle(cornerRadius: 4).frame(maxWidth: 118).frame(height: 12)
+          }.frame(maxWidth: .infinity, alignment: .leading)
+        }.padding(.vertical, 12)
+        Divider()
+      }
+    }.foregroundStyle(ParkPalette.surfaceHigh(scheme)).modifier(ParkSkeletonPulse())
+      .allowsHitTesting(false).accessibilityHidden(true)
+  }
+
+  private func resultsList(width: CGFloat) -> some View {
     let visible = filterVoice ? model.window.works.filter {
       $0.matchesVoiceFilters(form: voiceForm, language: voiceLanguage)
     } : model.window.works
     let aspect = ParkAspect.batchAspect(for: visible, mediaType: site.mediaType, category: site.category)
-    let minimum: CGFloat = textSize.isAccessibilityCategory ? 240 : (aspect >= 1.15 ? 162 : 136)
-    let columns = [GridItem(.adaptive(minimum: minimum), spacing: 13, alignment: .top)]
+    let columns = ParkAspect.gridColumns(for: width, aspect: aspect, accessibility: textSize >= .extraExtraLarge)
     return ScrollView {
       LazyVStack(alignment: .leading, spacing: 12) {
-        resultControls
+        resultControls.id(controlsID)
         if model.manualRefresh && model.problem != nil {
           loadState(count: visible.count).padding(.horizontal, ParkGap.page)
         }
         if visible.isEmpty && model.loading {
           loadState(count: 0).padding(.horizontal, ParkGap.page)
-          if !useList {
-            ParkGridSkeleton(columns: columns, aspect: aspect, count: 4)
+          if useList {
+            listSkeleton(aspect: aspect).padding(.horizontal, ParkGap.page)
+          } else {
+            ParkGridSkeleton(columns: columns, aspect: aspect, count: columns.count * 2)
               .padding(.horizontal, ParkGap.page).allowsHitTesting(false)
           }
         } else {
@@ -652,12 +685,26 @@ import ParkCore
                                  close: closeDetail)
   }
 
+  private var resultsPage: some View {
+    VStack(alignment: .leading, spacing: 0) {
+      headerBar
+      GeometryReader { geometry in
+        ScrollViewReader { reader in
+          let find: () -> Void = {
+            reader.scrollTo(controlsID, anchor: .top)
+            focusSearch = true
+          }
+          resultsList(width: geometry.size.width)
+            .libraryShortcuts(tr: tr, find: supportsSearch && showsResults ? find : nil,
+                              refresh: canRefresh ? { refreshResults() } : nil)
+        }
+      }
+    }.nextCanvas()
+  }
+
   var body: some View {
     ParkPush(isPresented: directoryPage != nil || selected != nil || randomTarget != nil, back: closeDetail) {
-      VStack(alignment: .leading, spacing: 0) {
-        headerBar
-        resultsList
-      }.nextCanvas()
+      resultsPage
     } destination: {
       if let channel = directoryPage, let catalog, let option = channel.directoryOption {
         directory(channel, catalog: catalog, option: option)
@@ -1088,7 +1135,7 @@ struct SiteCategorySelection {
           .focused($typing).padding(.horizontal, ParkGap.page).accessibilityIdentifier("directory-filter")
         list
         apply
-      }.nextCanvas()
+      }.nextCanvas().libraryShortcuts(tr: tr, find: { typing = true })
     } destination: {
       if presenting {
         // Search and the chosen category are mutually exclusive destinations.

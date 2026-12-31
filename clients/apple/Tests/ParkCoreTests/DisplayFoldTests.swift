@@ -38,6 +38,29 @@ final class DisplayFoldTests: XCTestCase {
     XCTAssertEqual(layout.controls, CGRect(x: 12, y: 470, width: 610, height: 444))
   }
 
+  func testTabletopThresholdExcludesHomeIndicator() throws {
+    let window = CGRect(x: 0, y: 0, width: 610, height: 664)
+    let fold = try XCTUnwrap(DisplayFold(frame: CGRect(x: 0, y: 400, width: 610, height: 40),
+                                         isActive: true, in: window))
+    for inset in [0.0, 34.0, 35.0] {
+      let safe = CGRect(x: 0, y: 0, width: 610, height: 664 - inset)
+      let layout = MoviePaneLayout(bounds: window, fold: fold, safe: safe)
+      XCTAssertEqual(layout.isSeparated, inset <= 34)
+      XCTAssertFalse(layout.picture.intersects(fold.frame))
+      XCTAssertFalse(layout.controls.intersects(fold.frame))
+    }
+  }
+
+  func testDoubleTapFollowsOffsetBookAndRetainsCenter() {
+    let bounds = CGRect(x: 0, y: 0, width: 960, height: 500)
+    let gap = CGRect(x: 300, y: 0, width: 60, height: 500)
+    for (x, direction) in [(150.0, -1), (230, 0), (330, 0), (520, 0), (610, 1)] {
+      XCTAssertEqual(MovieOverlayLayout.skipDirection(at: x, in: bounds, gap: gap), direction)
+    }
+    XCTAssertEqual(MovieOverlayLayout.skipDirection(at: 230, in: bounds, gap: nil), -1)
+    XCTAssertEqual(MovieOverlayLayout.skipDirection(at: 610, in: bounds, gap: nil), 0)
+  }
+
   func testBookKeepsFullPictureAndAvoidsCreaseInBothBarPositions() throws {
     let fold = try XCTUnwrap(DisplayFold(frame: seam, isActive: true, in: wide))
     let layout = MoviePaneLayout(bounds: wide, fold: fold)
@@ -89,5 +112,28 @@ final class DisplayFoldTests: XCTestCase {
     XCTAssertEqual(scale.fraction(at: 70), 0.25)
     XCTAssertEqual(scale.fraction(at: -30), 0)
     XCTAssertEqual(scale.fraction(at: 320), 1)
+  }
+}
+
+extension DisplayFoldTests {
+  func testSinglePaneUsesOnlyTheActiveLocalDivision() throws {
+    let rect = CGRect(x: 40, y: 15, width: 600, height: 800)
+    let book = CGRect(x: 219, y: 15, width: 20, height: 800)
+    let table = CGRect(x: 40, y: 405, width: 600, height: 20)
+    XCTAssertEqual(try XCTUnwrap(DisplayFold(frame: book, isActive: false, in: rect)).preferredPane(in: rect), rect)
+    let right = try XCTUnwrap(DisplayFold(frame: book, isActive: true, in: rect)).preferredPane(in: rect)
+    XCTAssertGreaterThan(right.minX, book.maxX)
+    XCTAssertEqual(right.maxX, rect.maxX)
+    let lower = try XCTUnwrap(DisplayFold(frame: table, isActive: true, in: rect)).preferredPane(in: rect)
+    XCTAssertGreaterThan(lower.minY, table.maxY)
+    XCTAssertEqual(lower.maxY, rect.maxY)
+  }
+
+  func testBadgeContrast() {
+    XCTAssertTrue(ParkContrast.prefersBlack(rgb: 0xD97757))
+    XCTAssertTrue(ParkContrast.prefersBlack(rgb: 0xC96442))
+    XCTAssertTrue(ParkContrast.prefersBlack(rgb: 0x00ff00))
+    XCTAssertFalse(ParkContrast.prefersBlack(rgb: 0x0000ff))
+    XCTAssertFalse(ParkContrast.prefersBlack(rgb: 0x333333))
   }
 }

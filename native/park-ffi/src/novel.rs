@@ -145,7 +145,11 @@ impl ProgressStore {
         }
         let mut temp =
             tempfile::NamedTempFile::new_in(&self.root).map_err(|_| StorageError::IoFailure)?;
-        serde_json::to_writer(&mut temp, &rows).map_err(|_| StorageError::IoFailure)?;
+        {
+            let mut out = std::io::BufWriter::new(&mut temp);
+            serde_json::to_writer(&mut out, &rows).map_err(|_| StorageError::IoFailure)?;
+            std::io::Write::flush(&mut out).map_err(|_| StorageError::IoFailure)?;
+        }
         temp.as_file()
             .sync_all()
             .map_err(|_| StorageError::IoFailure)?;
@@ -163,8 +167,8 @@ impl ProgressStore {
         let directory = self.chapter_directory(&key, "novel")?;
         let file = fs::File::open(asset(&directory, "text.json")?)
             .map_err(|_| StorageError::UnavailableDownload)?;
-        let chapter: ChapterText =
-            serde_json::from_reader(file).map_err(|_| StorageError::InvalidDownload)?;
+        let chapter: ChapterText = serde_json::from_reader(std::io::BufReader::new(file))
+            .map_err(|_| StorageError::InvalidDownload)?;
         self.novel_document(&key, chapter, &locale, &engine)
     }
 }
@@ -172,7 +176,8 @@ impl ProgressStore {
 impl ProgressStore {
     fn note_rows(&self) -> Result<Vec<serde_json::Value>, StorageError> {
         match fs::File::open(self.root.join("reading_notes.json")) {
-            Ok(file) => serde_json::from_reader(file).map_err(|_| StorageError::IoFailure),
+            Ok(file) => serde_json::from_reader(std::io::BufReader::new(file))
+                .map_err(|_| StorageError::IoFailure),
             Err(e) if e.kind() == ErrorKind::NotFound => Ok(Vec::new()),
             Err(_) => Err(StorageError::IoFailure),
         }
@@ -219,7 +224,9 @@ impl ProgressStore {
         let cache = translation_cache_path(&self.root, &text, locale, engine)?;
         let mut translation = Vec::new();
         if let Ok(file) = fs::File::open(cache) {
-            if let Ok(values) = serde_json::from_reader::<_, Vec<serde_json::Value>>(file) {
+            if let Ok(values) =
+                serde_json::from_reader::<_, Vec<serde_json::Value>>(std::io::BufReader::new(file))
+            {
                 let parts = park_domain::translation_segments(&text);
                 if values.len() == parts.len() {
                     let mut start = 0;
@@ -325,7 +332,11 @@ impl ProgressStore {
         }
         let mut temp =
             tempfile::NamedTempFile::new_in(&self.root).map_err(|_| StorageError::IoFailure)?;
-        serde_json::to_writer(&mut temp, &values).map_err(|_| StorageError::IoFailure)?;
+        {
+            let mut out = std::io::BufWriter::new(&mut temp);
+            serde_json::to_writer(&mut out, &values).map_err(|_| StorageError::IoFailure)?;
+            std::io::Write::flush(&mut out).map_err(|_| StorageError::IoFailure)?;
+        }
         temp.as_file()
             .sync_all()
             .map_err(|_| StorageError::IoFailure)?;

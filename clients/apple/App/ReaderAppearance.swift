@@ -10,52 +10,46 @@ import UIKit
 import AppKit
 #endif
 
+/// Page turns are immediate, including two rapid turns in the same region.
+/// Only a non-navigation tap needs to wait for a possible zoom gesture.
 struct ReaderTaps: ViewModifier {
+    var immediate: (UnitPoint) -> Bool
     let tap: (UnitPoint) -> Void
     let doubleTap: (UnitPoint) -> Void
     @State private var size: CGSize = .zero
     @State private var pending: Task<Void, Never>?
     @State private var lastLocation: CGPoint?
-    @State private var started: Date?
 
-    private func point(_ location: CGPoint) -> UnitPoint {
-        UnitPoint(x: min(1, max(0, location.x / max(1, size.width))),
-                  y: min(1, max(0, location.y / max(1, size.height))))
+    private func cancel() {
+        pending?.cancel()
+        pending = nil
+        lastLocation = nil
     }
 
-    @ViewBuilder func body(content: Content) -> some View {
-        let measured = content.background(GeometryReader { area in
-            Color.clear.onAppear { size = area.size }.onChange(of: area.size) { _, value in size = value }
-        })
-        if #available(iOS 16, macOS 13, *) {
-            measured.simultaneousGesture(
-                SpatialTapGesture(count: 2).onEnded { doubleTap(point($0.location)) }
-                    .exclusively(before: SpatialTapGesture().onEnded { tap(point($0.location)) })
-            )
-        } else {
-            measured.simultaneousGesture(DragGesture(minimumDistance: 0).onChanged { event in
-                if started == nil { started = event.time }
-            }.onEnded { drag in
-                defer { started = nil }
-                guard let started, drag.time.timeIntervalSince(started) < 0.45,
-                      hypot(drag.translation.width, drag.translation.height) < 8 else { return }
-                let location = drag.location
-                let anchor = point(location)
-                if let previous = lastLocation, hypot(location.x - previous.x, location.y - previous.y) < 24 {
-                    pending?.cancel()
-                    lastLocation = nil
+    func body(content: Content) -> some View {
+        content
+            .onGeometryChange(for: CGSize.self) { $0.size } action: { size = $0; cancel() }
+            .simultaneousGesture(SpatialTapGesture().onEnded { event in
+                let location = event.location
+                let anchor = UnitPoint(x: min(1, max(0, location.x / max(1, size.width))),
+                                       y: min(1, max(0, location.y / max(1, size.height))))
+                let previous = lastLocation
+                cancel()
+                if immediate(anchor) {
+                    tap(anchor)
+                } else if let previous, hypot(location.x - previous.x, location.y - previous.y) < 28 {
                     doubleTap(anchor)
                 } else {
-                    pending?.cancel()
                     lastLocation = location
                     pending = Task { @MainActor in
-                        do { try await Task.sleep(nanoseconds: 280_000_000) } catch { return }
+                        do { try await Task.sleep(for: .milliseconds(260)) } catch { return }
                         lastLocation = nil
+                        pending = nil
                         tap(anchor)
                     }
                 }
-            }).onDisappear { pending?.cancel(); lastLocation = nil }
-        }
+            })
+            .onDisappear { cancel() }
     }
 }
 
@@ -99,9 +93,11 @@ struct ReaderTaps: ViewModifier {
         private var revision = 0
         private var geometryRejected = false
         private var lastDenial: Bool?
+        private let hinge = DisplayHingeMonitor()
 
         override func layoutSubviews() {
             super.layoutSubviews()
+            if requestedOrientations != nil || preferred != "auto" { apply() }
             if geometryRejected { reportGeometry() }
         }
 
@@ -117,10 +113,22 @@ struct ReaderTaps: ViewModifier {
 
         override func didMoveToWindow() {
             super.didMoveToWindow()
-            if scene !== window?.windowScene { release(); scene = window?.windowScene; apply() }
+            if scene !== window?.windowScene {
+                release()
+                scene = window?.windowScene
+                guard window != nil else { return }
+                hinge.observe(in: self) { [weak self] in self?.apply() }
+                apply()
+            }
         }
         func apply() {
             guard let scene else { return }
+            // Keep the stored preference for the outer display. A geometry
+            // request on the inner display can persist across posture changes.
+            if hinge.isInner(in: self) {
+                if requestedOrientations != nil { release(restoring: nil) }
+                return
+            }
             let next: UIInterfaceOrientationMask? = preferred == "landscape" ? .landscape : preferred == "portrait" ? .portrait : nil
             guard next != requestedOrientations else { return }
             guard let next else { release(); return }
@@ -155,7 +163,9 @@ struct ReaderTaps: ViewModifier {
             } else { UIViewController.attemptRotationToDeviceOrientation() }
         }
         static func systemMask(_ scene: UIWindowScene?) -> UIInterfaceOrientationMask {
-            scene?.traitCollection.userInterfaceIdiom == .pad ? .all : .allButUpsideDown
+            if scene?.traitCollection.userInterfaceIdiom == .pad { return .all }
+            if let window = scene?.keyWindow, DisplayHingeMonitor.isInner(in: window) { return .all }
+            return .allButUpsideDown
         }
         @available(iOS 16, *) private func invalidate() {
             var controller = scene?.keyWindow?.rootViewController
@@ -913,7 +923,7 @@ private func offlinePages(_ session: ProgressSession, _ key: ChapterKey) async t
             let cache = ParkArtwork.shared
             let key = ParkImageKey(session: session.artworkID, source: group.id.source,
                 address: "offline:" + String(reflecting: [group.id.workId, group.id.chapterId, String(index)]),
-                size: 320, revision: cache.revision)
+                size: 320, revision: cache.revision(for: group.id.source))
             pixels = try? await cache.image(for: key) {
                 let file = try await LocalPhoto.load(index, group: group, images: images, session: session)
                 return try await Task.detached(priority: .utility) {

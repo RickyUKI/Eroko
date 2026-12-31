@@ -106,7 +106,7 @@ Park.register({
       "此视频需要在 Fansly 订阅或购买后才能观看": "اشترك أو اشترِ على Fansly لمشاهدة هذا الفيديو"
     }
   },
-  key: 'fansly', name: 'Fansly', version: '0.0.16', minAppVersion: '0.13.6', type: 'video', category: 'shortvideo',
+  key: 'fansly', name: 'Fansly', version: '0.0.17', minAppVersion: '0.13.6', type: 'video', category: 'shortvideo',
   color: '#00AFF0', description: '匿名可看公开短视频；敏感内容需登录', language: 'en',
   homepage: 'https://fansly.com/explore/foryou', domains: ['fansly.com'],
   network: {mode: 'native', vpnHint: true},
@@ -211,12 +211,17 @@ Park.register({
       return Park.url.parse(url.href, 'https://cdn3.fansly.com', [url.hostname])?.href || '';
     } catch (_) { return ''; }
   },
+  init() {
+    this.mediaCache = Park.utils.lruMap(300);
+    // Remove legacy short-lived media without changing login or device data.
+    if (this.store.get('media') !== undefined) this.store.set('media', null);
+  },
   remember(entries) {
-    const saved = this.store.get('media') || {};
-    for (const entry of entries) if (entry?.id && entry?.media) saved[entry.id] = entry;
-    const ids = Object.keys(saved);
-    for (const id of ids.slice(0, Math.max(0, ids.length - 300))) delete saved[id];
-    this.store.set('media', saved);
+    for (const entry of entries) if (entry?.id && entry?.media) this.mediaCache.set(entry.id, entry);
+  },
+  setLoggedIn(value) {
+    if (value !== this.store.get('fanslyLoggedIn')) this.mediaCache = Park.utils.lruMap(300);
+    this.store.set('fanslyLoggedIn', value);
   },
   work(suggestion, data) {
     const offer = String(suggestion?.mediaOfferId || '');
@@ -317,8 +322,9 @@ Park.register({
   },
   async loadMedia(id) {
     id = this.validId(id);
-    const previous = (this.store.get('media') || {})[id];
-    if (previous && Date.now() - previous.fetchedAt < 60000 &&
+    const previous = this.mediaCache.get(id);
+    const age = Date.now() - previous?.fetchedAt;
+    if (age >= 0 && age < 60000 &&
         (!previous.access || this.cleanUrl(previous.media?.location))) return previous;
     const rows = await this.api('/account/media', {ids: id});
     if (!Array.isArray(rows)) throw Park.error('PARSE', 'Fansly 返回的数据无效');
@@ -351,7 +357,7 @@ Park.register({
       } catch (_) { throw Park.error('CONFIG', '视频编号无效'); }
     }
     // 推荐响应已用帖子附件确认媒体归属。上下文缺失、不符或过期时仍需向原站核实。
-    const cached = (this.store.get('media') || {})[mediaId];
+    const cached = this.mediaCache.get(mediaId);
     let postId = contextPost;
     const age = Date.now() - cached?.fetchedAt;
     const verified = postId && cached?.id === mediaId && cached.postId === postId && age >= 0 && age < 60000;
@@ -445,20 +451,20 @@ Park.register({
       try {
         const status = await this.account.status.call(this);
         if (!status.loggedIn) throw Park.error('LOGIN_REQUIRED', '请先登录 Fansly 后查看此内容');
-        this.store.set('media', {});
+        this.mediaCache = Park.utils.lruMap(300);
         return {name: status.name};
       } catch (error) {
         this.store.set('fanslyToken', previous || null);
         this.store.set('fanslySessionId', previousSessionId || null);
         this.store.set('fanslyClientId', previousClientId || null);
-        this.store.set('fanslyLoggedIn', previousLoggedIn);
+        this.setLoggedIn(previousLoggedIn);
         throw error;
       }
     },
     async status() {
       const token = this.store.get('fanslyToken');
       if (typeof token !== 'string' || !token) {
-        this.store.set('fanslyLoggedIn', false);
+        this.setLoggedIn(false);
         return {loggedIn: false, name: '', configured: false};
       }
       try {
@@ -467,11 +473,11 @@ Park.register({
         const loggedIn = !!account && /^[0-9]{15,21}$/.test(String(account.id || '')) &&
           typeof account.username === 'string' && !!account.username.trim();
         const name = String(account?.displayName || account?.username || 'Fansly');
-        this.store.set('fanslyLoggedIn', loggedIn);
+        this.setLoggedIn(loggedIn);
         return {loggedIn, name: loggedIn ? name : '', configured: true};
       } catch (error) {
         if (error?.code === 'LOGIN_REQUIRED') {
-          this.store.set('fanslyLoggedIn', false);
+          this.setLoggedIn(false);
           return {loggedIn: false, name: '', configured: true};
         }
         throw error;
@@ -483,6 +489,6 @@ Park.register({
       this.store.set('fanslySessionId', null);
       this.store.set('fanslyClientId', null);
       this.store.set('fanslyLoggedIn', false);
-      this.store.set('media', {});
+      this.mediaCache = Park.utils.lruMap(300);
     }},
 });

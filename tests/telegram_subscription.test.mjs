@@ -123,3 +123,82 @@ test('Telegram preserves transport errors without attempting a login', async t =
   assert.equal(result.error.diagnostics.reason, 'DNS');
   assert.equal(request.mock.callCount(), 1);
 });
+
+// Exercise the source entry with an in-memory RPC fixture. Keep the production
+// bundle free of test entry points and never create an actual MTProto client.
+import {readFileSync} from 'node:fs';
+import {EventEmitter} from 'node:events';
+import {runInNewContext} from 'node:vm';
+
+function telegramFixture(handler) {
+  const source = readFileSync(new URL('../assets/sources/telegram_entry.mjs', import.meta.url), 'utf8')
+    .replace(/^import .+;$/gm, '');
+  const host = {error: Park.error, register(def) { this.__pending = def; }, enableUpdateSubscriptions() {}};
+  return runInNewContext(source + '\nrpc = fixtureRpc; ({comments, joined, peer, Transport})',
+    {Park: host, EventEmitter, URL, btoa, atob, setTimeout, clearTimeout, fixtureRpc: handler});
+}
+
+test('Telegram handles both album edges and rejects incomplete or mismatched histories', async () => {
+  const post = (id, group = '82') => ({_: 'message', id, peer_id: {channel_id: 1}, grouped_id: group});
+  const original = post(12);
+  let nearby, edge;
+  const {comments} = telegramFixture(async (_, method, params) => {
+    if (method === 'contacts.resolveUsername') return {peer: {channel_id: 1}, chats: [{_: 'channel', id: 1, access_hash: '5'}]};
+    if (method === 'channels.getMessages') return {messages: [original]};
+    assert.equal(method, 'messages.getHistory');
+    return params.limit === 1 ? {messages: edge} : nearby;
+  });
+  const load = () => comments({}, 'group:82', {context: {url: 'https://t.me/news/12'}});
+  nearby = {messages: [original, post(11), post(10, '7')], count: 100};
+  edge = [original];
+  await assert.rejects(load(), {code: 'UNSUPPORTED'});
+  edge = [post(15, '83')];
+  await assert.rejects(load(), {code: 'PARSE'});
+  nearby = {messages: [post(14, '7'), post(13), original], count: 100};
+  edge = [];
+  await assert.rejects(load(), {code: 'UNSUPPORTED'});
+  nearby = {messages: [post(14, '7'), post(13), original], count: 100, inexact: true};
+  await assert.rejects(load(), {code: 'PARSE'});
+  nearby = {messages: [post(14, '7'), post(13)], count: 2};
+  await assert.rejects(load(), {code: 'PARSE'});
+});
+
+test('Telegram advances past forbidden rows without making them subscription targets or walking past a hit', async () => {
+  for (const hash of ['9', undefined]) {
+    let pages = 0;
+    const {joined, peer} = telegramFixture(async (_, method, params) => {
+      assert.equal(method, 'messages.getDialogs');
+      pages++;
+      if (pages === 2) {
+        assert.equal(params.offset_peer.channel_id, hash ? 2 : 1);
+        return {_: 'messages.dialogs', dialogs: [], chats: []};
+      }
+      return {_: 'messages.dialogsSlice', dialogs: [1, 2].map(id => ({_: 'dialog', top_message: id, peer: {channel_id: id}})),
+        messages: [1, 2].map(id => ({id, date: 42, peer_id: {channel_id: id}})),
+        chats: [{_: 'channel', id: 1, access_hash: '5'}, {_: 'channelForbidden', id: 2, access_hash: hash}]};
+    });
+    assert.equal((await peer({}, 'channel:1')).channel_id, 1);
+    assert.equal(pages, 1);
+    pages = 0;
+    const result = await joined({});
+    assert.equal(pages, 2);
+    assert.equal(result.length, 1);
+    assert.equal(result[0].id, 'channel:1');
+  }
+});
+
+test('Telegram transport cancellation keeps the session usable for the next invocation', async () => {
+  const {Transport} = telegramFixture();
+  const failures = [];
+  const transport = new Transport({id: 1}, {http: {post: async () => {throw Park.error('CANCELLED', '取消');}}},
+    error => failures.push(error.code));
+  await transport.send(new Uint8Array());
+  assert.deepEqual(failures, ['CANCELLED']);
+  assert.equal(transport.isAvailable, true);
+  let replies = 0;
+  transport.source = {http: {post: async () => ({ok: true, body: 'AQI='})}};
+  transport.on('message', () => replies++);
+  await transport.send(new Uint8Array());
+  assert.equal(replies, 1);
+  transport.close();
+});

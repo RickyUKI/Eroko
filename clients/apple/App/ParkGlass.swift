@@ -127,7 +127,7 @@ extension View {
     }
 
     @ViewBuilder func parkTabs(innerDisplay: Bool) -> some View {
-        #if os(iOS) && compiler(>=6.4)
+        #if os(iOS) && canImport(SwiftUI, _version: 8.1)
         // Keep a single TabView alive when moving between displays. UIKit
         // chooses the vertical bar edge for narrow and Split View windows.
         if #available(iOS 27.1, *), UIDevice.current.userInterfaceIdiom == .phone {
@@ -163,6 +163,7 @@ struct ParkGlassGroup<Content: View>: View {
 
 #if os(iOS)
 import UIKit
+#endif
 
 private struct ParkStackKey: EnvironmentKey {
     static let defaultValue = false
@@ -174,26 +175,17 @@ private extension EnvironmentValues {
         set { self[ParkStackKey.self] = newValue }
     }
 }
-#endif
 
 extension View {
-    /// Every destination keeps the original view mounted beneath it.
     @ViewBuilder func parkStackPage() -> some View {
         #if os(iOS)
         self.navigationBarHidden(true).environment(\.parkStack, true)
         #else
-        self
+        self.navigationBarBackButtonHidden(true).environment(\.parkStack, true)
         #endif
     }
 
-    /// A modal presentation has an independent navigation hierarchy.
-    @ViewBuilder func parkModalRoot() -> some View {
-        #if os(iOS)
-        self.environment(\.parkStack, false)
-        #else
-        self
-        #endif
-    }
+    func parkModalRoot() -> some View { environment(\.parkStack, false) }
 }
 
 struct ParkPush<Root: View, Destination: View>: View {
@@ -202,7 +194,6 @@ struct ParkPush<Root: View, Destination: View>: View {
     @ViewBuilder let root: () -> Root
     @ViewBuilder let destination: () -> Destination
 
-    #if os(iOS)
     @Environment(\.parkStack) private var inStack
 
     private var pages: some View {
@@ -210,15 +201,10 @@ struct ParkPush<Root: View, Destination: View>: View {
             get: { isPresented }, set: { if !$0 && isPresented { back() } }
         )) { destination().parkStackPage() }
     }
-    #endif
 
     var body: some View {
-        #if os(iOS)
         if inStack { pages }
         else { NavigationStack { pages } }
-        #else
-        if isPresented { destination() } else { root() }
-        #endif
     }
 }
 
@@ -393,6 +379,7 @@ struct ParkSearchField: View {
     let title: String
     @Binding var text: String
     let clearTitle: String
+    var embedded = false
     let submit: () -> Void
 
     var body: some View {
@@ -408,7 +395,16 @@ struct ParkSearchField: View {
             }
         }
         .font(.body).padding(.leading, 14).padding(.trailing, 8)
-        .frame(minHeight: 44).parkGlass(in: Capsule())
+        .frame(minHeight: 44)
+        .modifier(SearchSurface(embedded: embedded))
+    }
+
+    private struct SearchSurface: ViewModifier {
+        let embedded: Bool
+        func body(content: Content) -> some View {
+            if embedded { content.background(.background, in: Capsule()) }
+            else { content.parkGlass(in: Capsule()) }
+        }
     }
 }
 
@@ -623,7 +619,7 @@ struct ReaderStep: View {
 
     var body: some View {
         #if os(iOS)
-        NativeScrubber(model: self).frame(height: 36)
+        NativeScrubber(model: self).frame(height: 44)
         #else
         Slider(value: Binding(get: { preview ?? value }, set: { preview = $0 }),
                in: 0...limit, onEditingChanged: { editing in

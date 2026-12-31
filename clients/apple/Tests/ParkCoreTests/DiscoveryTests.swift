@@ -4,22 +4,22 @@ import XCTest
 
 final class DiscoveryTests: XCTestCase {
   func testSectionListingKeepsOriginalFieldsAndTypedSearchMetadata() throws {
-    struct Section: Decodable { let items: [SiteWork.Listing] }
-    struct Page: Decodable { let sections: [Section] }
     let data = Data(#"""
       {"sections":[{"items":[{"id":"1","title":"Other"},
         {"id":"2","title":"Demo","code":"AB-2","rank":3,"date":1700012345000,
          "presentation":"post","media":[{"previewOnly":true}],"extension":{"id":"002"}}]}]}
       """#.utf8)
-    let page = try JSONDecoder().decode(Page.self, from: data)
-    let seed = SiteWork.ListingSeed(bytes: data, section: 0, index: 1)
-    let work = page.sections[0].items[1].work(source: "demo", ranking: true, seed: seed)
+    let page = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: [[String: [[String: Any]]]]])
+    let row = try XCTUnwrap(page["sections"]?.first?["items"]?.last)
+    let work = try SiteWork.listing(row, source: "demo", ranking: true)
+    let seed = try XCTUnwrap(work.listingSeed)
+    XCTAssertFalse(String(decoding: seed.bytes, as: UTF8.self).contains("Other"))
     XCTAssertEqual(work.listingCode, "AB-2")
     XCTAssertEqual(work.listingTimestamp, 1700012345000)
     XCTAssertEqual(work.rankingPosition, 3)
     XCTAssertTrue(work.isListingPost && work.onlyPreviews && work.hasListingSeed)
     XCTAssertEqual((try seed.fields()["extension"] as? [String: String])?["id"], "002")
-    XCTAssertThrowsError(try SiteWork.ListingSeed(bytes: data, section: 1, index: 1).fields())
+    XCTAssertThrowsError(try SiteWork.ListingSeed(bytes: Data("[]".utf8)).fields())
   }
 
   func testBundleRenamesOnlyOlderOfficialScriptsWithMatchingDigest() throws {
@@ -381,6 +381,18 @@ final class SiteWebLoginTests: XCTestCase {
     ]
     fields.merge(changes) { _, new in new }
     return try JSONDecoder().decode(SiteLoginForm.self, from: JSONSerialization.data(withJSONObject: fields))
+  }
+
+  func testRetryRetainsOnlyDeclaredNonSecretIdentityFields() throws {
+    let fields: [[String: Any]] = [["key": "username"], ["key": "email", "secret": true],
+                                   ["key": "password"], ["key": "code"]]
+    let submitted = ["username": "demo", "email": "private", "password": "dummy",
+                     "code": "sample", "login": "undeclared"]
+    let password = try form(["type": "password", "fields": fields])
+    XCTAssertEqual(password.retryValues(submitted), ["username": "demo"])
+    for type in ["cookies", "session", "unknown"] {
+      XCTAssertTrue(try form(["type": type, "fields": fields]).retryValues(submitted).isEmpty)
+    }
   }
 
   func testOnlyCookieFormsWithoutBrowserStorageCanOpen() throws {

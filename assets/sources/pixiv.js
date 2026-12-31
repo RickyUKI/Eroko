@@ -152,7 +152,7 @@
       "ru": {"Pixiv Cookie 格式无效":"Некорректный формат Cookie Pixiv","Pixiv 作品编号无效":"Некорректный ID произведения Pixiv","Pixiv 动图暂不支持，请在站点查看":"Анимации Pixiv пока не поддерживаются. Смотрите их на сайте","Pixiv 筛选参数无效":"Некорректные параметры фильтра Pixiv","Pixiv 请求失败，请检查网络后重试":"Запрос Pixiv не удался. Проверьте сеть и повторите","Pixiv 账号":"Аккаунт Pixiv","Pixiv 返回的数据无效，请稍后重试":"Pixiv вернул некорректные данные. Повторите позже","作品类型":"Тип произведения","内容分级":"Возрастной рейтинг","匹配方式":"Режим совпадения","插画":"Иллюстрация","标签完全匹配":"Точное совпадение тега","标签部分匹配":"Частичное совпадение тега","标题与简介":"Название и описание","每日":"Ежедневно","站点默认":"По умолчанию на сайте","粘贴 Pixiv 的 PHPSESSID 值":"Вставьте значение PHPSESSID Pixiv","请登录 Pixiv；Cookie 可能已过期，R-18 内容还需在站点开启显示权限":"Войдите в Pixiv. Возможно, Cookie истёк; для R-18 также разрешите показ на сайте","默认作品类型":"Тип произведений по умолчанию","登录可获得个性化推荐、点赞与收藏；R-18 内容需开启显示权限。Cookie 仅保存在本机。":"Войдите для персональных рекомендаций, отметок «Нравится» и закладок. Включите показ R-18 в настройках. Cookie хранятся только на устройстве.","作者其他作品":"Другие работы автора","原站不支持取消点赞":"Сайт не поддерживает отмену отметки «Нравится»","首页":"Главная","推荐插画":"Рекомендуемые иллюстрации","推荐漫画":"Рекомендуемая манга","推荐小说":"Рекомендуемые романы","最新插画·漫画":"Новые иллюстрации и манга","最新小说":"Новые романы","作品来源":"Авторы","全部用户":"Все пользователи","已关注":"Подписки","小说":"Роман","插画、漫画与小说社区，支持个性化推荐、最新作品、排行和搜索":"Иллюстрации, манга и романы с персональными рекомендациями, новинками, рейтингами и поиском","输入关键词或标签，可筛选插画、漫画、小说与 R-18 内容":"Ищите по ключевым словам или тегам, фильтруйте иллюстрации, мангу, романы и R-18"},
       "ar": {"Pixiv Cookie 格式无效":"تنسيق Cookie الخاص بـ Pixiv غير صالح","Pixiv 作品编号无效":"معرّف عمل Pixiv غير صالح","Pixiv 动图暂不支持，请在站点查看":"رسوم Pixiv المتحركة غير مدعومة حالياً. شاهدها في الموقع","Pixiv 筛选参数无效":"معلمات تصفية Pixiv غير صالحة","Pixiv 请求失败，请检查网络后重试":"فشل طلب Pixiv. تحقّق من الشبكة وحاول مجدداً","Pixiv 账号":"حساب Pixiv","Pixiv 返回的数据无效，请稍后重试":"أعاد Pixiv بيانات غير صالحة. حاول لاحقاً","作品类型":"نوع العمل","内容分级":"تصنيف المحتوى","匹配方式":"طريقة المطابقة","插画":"رسوم","标签完全匹配":"مطابقة تامة للوسم","标签部分匹配":"مطابقة جزئية للوسم","标题与简介":"العنوان والوصف","每日":"يومي","站点默认":"الإعداد الافتراضي للموقع","粘贴 Pixiv 的 PHPSESSID 值":"الصق قيمة PHPSESSID من Pixiv","请登录 Pixiv；Cookie 可能已过期，R-18 内容还需在站点开启显示权限":"سجّل الدخول إلى Pixiv. قد تكون صلاحية Cookie انتهت؛ يجب أيضاً تفعيل عرض R-18 في الموقع","默认作品类型":"نوع العمل الافتراضي","登录可获得个性化推荐、点赞与收藏；R-18 内容需开启显示权限。Cookie 仅保存在本机。":"سجّل الدخول للتوصيات الشخصية والإعجابات والمفضلة. فعّل عرض R-18 في إعدادات الحساب. تُحفظ ملفات Cookie على الجهاز فقط.","作者其他作品":"أعمال أخرى للمبدع","原站不支持取消点赞":"لا يدعم الموقع إلغاء الإعجاب","首页":"الرئيسية","推荐插画":"رسوم مقترحة","推荐漫画":"مانغا مقترحة","推荐小说":"روايات مقترحة","最新插画·漫画":"أحدث الرسوم والمانغا","最新小说":"أحدث الروايات","作品来源":"أعمال من","全部用户":"الجميع","已关注":"المتابَعون","小说":"رواية","插画、漫画与小说社区，支持个性化推荐、最新作品、排行和搜索":"رسوم ومانغا وروايات مع توصيات مخصصة وأعمال جديدة وترتيب وبحث","输入关键词或标签，可筛选插画、漫画、小说与 R-18 内容":"ابحث بكلمات أو وسوم وصفّ النتائج حسب الرسوم والمانغا والروايات ومحتوى R-18"},
     },
-    key: 'pixiv', name: 'Pixiv', version: '0.0.17', minAppVersion: '0.9.2', type: 'comic', category: 'other',
+    key: 'pixiv', name: 'Pixiv', version: '0.0.18', minAppVersion: '0.9.2', type: 'comic', category: 'other',
     color: '#0096FA', icon: 'https://www.pixiv.net/favicon.ico',
     description: '插画、漫画与小说社区，支持个性化推荐、最新作品、排行和搜索',
     homepage: HOME, domains: ['pixiv.net'], language: 'multi',
@@ -633,13 +633,36 @@
         const result=scope.search
           ?await this.search({...scope.search,page:options.page,cursor:state.token})
           :await this.feed(scope.feed,{page:options.page,cursor:state.token,options:scope.options});
-        const items=await Park.utils.mapLimit(result.items.filter(item => item.mediaKind !== 'novel'),3,async item=>{
-          const data=await this.artwork(item.id);
-          const images=await this.request('/ajax/illust/'+idValue(item.id)+'/pages',{lang:'zh'});
-          if(!Array.isArray(images)||images.length!==Number(data.pageCount))throw Park.error('PARSE',PARSE);
-          return {...item,presentation:'work',date:data.uploadDate||data.createDate||'',
-            media:images.map((p,i)=>({id:String(i),type:'image',url:imageUrl(p.urls?.original),preview:imageUrl(p.urls?.small||p.urls?.regular||p.urls?.original)}))};
+        const works = result.items.filter(item => item.mediaKind !== 'novel');
+        let firstError, fatal;
+        const rows = await Park.utils.mapLimit(works, 3, async item => {
+          if (fatal) return null;
+          try {
+            const data = await this.artwork(item.id);
+            if (fatal) return null;
+            const count = Number(data.pageCount);
+            if (!Number.isSafeInteger(count) || count < 1) throw Park.error('PARSE', PARSE);
+            const images = count === 1 ? [data]
+              : await this.request('/ajax/illust/' + idValue(item.id) + '/pages', {lang: 'zh'});
+            if (!Array.isArray(images) || images.length !== count) throw Park.error('PARSE', PARSE);
+            return {...item, presentation: 'work', date: data.uploadDate || data.createDate || '',
+              media: images.map((p, i) => ({id: String(i), type: 'image', url: imageUrl(p?.urls?.original),
+                preview: imageUrl(p?.urls?.small || p?.urls?.regular || p?.urls?.original)}))};
+          } catch (error) {
+            // A removed or unavailable work does not invalidate its neighbors.
+            // Network, cancellation, verification and rate-limit failures do.
+            if (!['NOT_FOUND', 'UNSUPPORTED', 'LOGIN_REQUIRED', 'PARSE'].includes(error?.code) &&
+                !(error?.code === 'HTTP' && [403, 404, 410].includes(error.status))) {
+              if (!fatal || error?.code === 'CANCELLED') fatal = error;
+              return null;
+            }
+            if (!firstError || error.code === 'LOGIN_REQUIRED') firstError = error;
+            return null;
+          }
         });
+        if (fatal) throw fatal;
+        const items = rows.filter(Boolean);
+        if (!items.length && firstError) throw firstError;
         const hasNext=result.hasNext;
         return {...result,items,hasNext,cursor:hasNext?JSON.stringify({page:Number(options.page)||1,token:result.cursor}):null};
       },

@@ -27,7 +27,7 @@ type Request = http::Request<Full<Bytes>>;
 type Response = http::Response<hyper::body::Incoming>;
 
 #[derive(Clone, Eq, PartialEq, Hash)]
-pub(super) struct PoolKey {
+pub(crate) struct PoolKey {
     // A socket driver belongs to its runtime even if callers share a Transport.
     pub runtime: tokio::runtime::Id,
     pub partition: u64,
@@ -215,16 +215,16 @@ impl Index {
 }
 
 #[derive(Default, Clone)]
-pub(super) struct ConnectionPool(Arc<Mutex<Index>>);
+pub(crate) struct ConnectionPool(Arc<Mutex<Index>>);
 
-pub(super) struct RecycleH1 {
+pub(crate) struct RecycleH1 {
     pool: ConnectionPool,
     key: PoolKey,
     entry: Entry<H1>,
 }
 
 impl RecycleH1 {
-    pub(super) fn complete(self) {
+    pub(crate) fn complete(self) {
         if let Ok(mut index) = self.pool.0.lock() {
             index.checkin_h1(self.key, self.entry);
         }
@@ -364,7 +364,7 @@ impl ConnectionPool {
 
     // Do not construct a dial future on a cache hit. The caller owns the
     // deadline and cancellation for dial, handshake, dispatch and body.
-    pub(super) async fn exchange<F: Future<Output = Result<(Socket, bool), Error>>>(
+    pub(crate) async fn exchange<F: Future<Output = Result<(Socket, bool), Error>>>(
         &self,
         key: PoolKey,
         epoch: &CancellationToken,

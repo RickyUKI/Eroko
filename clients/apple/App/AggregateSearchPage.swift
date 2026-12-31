@@ -62,6 +62,8 @@ import UIKit
   @State private var historyError = false
   @State private var historyEpoch=UUID()
   @State private var initialConsumed=false
+  @State private var didFocus = false
+  @State private var repeatAfterScopeChange = false
   @State private var selectedDomain = ""
   @State private var availableDomains: [String] = []
   private var domain: String? { category ?? (selectedDomain.isEmpty ? nil : selectedDomain) }
@@ -167,6 +169,9 @@ import UIKit
     group = nil
   }
 
+  private var scopeKeys: Set<String> { Set(scope?.sites.map(\.key) ?? []) }
+  private var excludedCount: Int { scopeKeys.intersection(scope?.excluded ?? []).count }
+
   private func searchBar(group: String?) -> some View {
     HStack {
       ParkBack(tr("返回"), action: group == nil ? back : closeGroup)
@@ -181,9 +186,23 @@ import UIKit
             .accessibilityIdentifier("reference-clear-search")
         }
         if category == nil {
-          Button { excluded = scope?.excluded ?? []; choosing = true } label: {
+          Button {
+            queryFocused = false
+            excluded = scope?.excluded ?? []
+            choosing = true
+          } label: {
             ParkControlIcon(symbol: "slider.horizontal.3")
-          }.parkRoundButton().accessibilityLabel(tr("站点")).disabled(scope == nil)
+          }.parkRoundButton()
+            .overlay(alignment: .topTrailing) {
+              if excludedCount > 0 {
+                Text(String(excludedCount)).font(.caption2.bold().monospacedDigit())
+                  .foregroundStyle(.white).padding(.horizontal, 4).frame(minWidth: 18, minHeight: 18)
+                  .background(Color.red, in: Capsule()).allowsHitTesting(false)
+              }
+            }
+            .accessibilityLabel(tr("站点"))
+            .accessibilityValue(Text("\(scopeKeys.count - excludedCount) / \(scopeKeys.count)"))
+            .accessibilityIdentifier("aggregate-sites").disabled(scope == nil)
         }
       }
     }.parkHeader()
@@ -413,12 +432,15 @@ import UIKit
     }.padding(.horizontal, ParkGap.page).padding(.vertical, 4)
       .onChange(of: selectedDomain) {
         guard group == nil else { return }
+        // Never send an unsubmitted draft or an in-progress IME composition
+        // to another set of sites. Repeat only the current committed search.
+        let submitted = query.trimmingCharacters(in: .whitespacesAndNewlines) == term && !term.isEmpty
+        repeatAfterScopeChange = submitted
+        if !submitted { term = ""; translatedWords = [] }
         scope = nil
-        search.reset(); revealBlocked = false; hidePreviews = false
-        translatedWords = []; status = nil; referenceError = false
-        term = ""
-        query = ""
-        history = []
+        stream.cancel(); batch = nil; search.reset(); revealBlocked = false
+        status = nil; referenceError = false
+        historyEpoch = UUID(); history = []; historyError = false
         revision += 1
         reload += 1
       }
@@ -445,7 +467,17 @@ import UIKit
         List {
           if !referenceKey.isEmpty,choicesFor==referenceKey,!choices.isEmpty {
             Section(header:Text(tr("选择作品"))){
-              ForEach(choices){hit in Button((hit.site.name ?? hit.site.key)+"  "+hit.work){queryFocused=false;direct=hit}}
+              ForEach(choices) { hit in
+                Button { queryFocused = false; direct = hit } label: {
+                  HStack {
+                    Text((hit.site.name ?? hit.site.key) + "  " + hit.work)
+                      .multilineTextAlignment(.leading)
+                    Spacer(minLength: 8)
+                    Image(systemName: "chevron.forward").font(.footnote).foregroundStyle(.secondary)
+                      .accessibilityHidden(true)
+                  }.contentShape(Rectangle())
+                }.buttonStyle(.plain).parkListRow()
+              }
             }
           }
           if !suggestionKey.isEmpty && suggestionsFor==suggestionKey {
@@ -460,7 +492,7 @@ import UIKit
                         Text(suggestion.label)
                         if !suggestion.subtitle.isEmpty { Text(suggestion.subtitle).font(.footnote).foregroundStyle(.secondary) }
                       }.multilineTextAlignment(.leading)
-                    }.parkListRow(suggestion.subtitle.isEmpty ? .compact : .large)
+                    }.buttonStyle(.plain).parkListRow(suggestion.subtitle.isEmpty ? .compact : .large)
                   }
                 }
               }
@@ -494,6 +526,15 @@ import UIKit
           }
         }
       }.nextCanvas()
+        .libraryShortcuts(tr: tr, find: group == nil ? { queryFocused = true } : nil,
+                          refresh: group == nil && !term.isEmpty && scope != nil && !search.running ? {
+                            statusReset(); revision += 1
+                          } : nil)
+        .task {
+          guard group == nil, !didFocus, initialKeyword.isEmpty else { return }
+          didFocus = true
+          queryFocused = true
+        }
     } destination: {
       if let library = InstalledSources.library {
         if let direct {
@@ -587,7 +628,7 @@ import UIKit
         suggestions[source.key] = words
       }
     }.onChange(of:incognito){
-      historyEpoch=UUID();history=[];historyError=false;initialConsumed=true
+      historyEpoch=UUID();history=[];historyError=false;initialConsumed=true;repeatAfterScopeChange=false
       queryFocused=false;suggestions=[:];suggestedRoute=nil;selected=nil
       choices=[];choicesFor=[];direct=nil
       translatedWords=[];translatePrompt=false
@@ -612,6 +653,10 @@ import UIKit
           let next = try await session.searchScope(library, category: domain, preferred: preferred, metadataOnly: metadataOnly)
           try Task.checkCancellation()
           scope = next
+        }
+        if repeatAfterScopeChange {
+          repeatAfterScopeChange = false
+          if !term.isEmpty { revision += 1 }
         }
         if !metadataOnly && !incognito {
           let key=historyScope, stamp=historyEpoch
@@ -645,6 +690,14 @@ import UIKit
       } content: {
         List {
           if let status { Text(tr(status)).foregroundStyle(.secondary) }
+          if !scopeKeys.isEmpty {
+            ParkAdaptiveActions {
+              Button(tr("全选")) { excluded.subtract(scopeKeys) }
+                .frame(minHeight: 44)
+              Button(tr("反选")) { excluded.formSymmetricDifference(scopeKeys) }
+                .frame(minHeight: 44)
+            }.buttonStyle(.borderless).parkListRow()
+          }
           ForEach(scope?.sites ?? []) { site in
             Toggle(isOn: Binding(get: { !excluded.contains(site.key) }, set: { include in
               if include { excluded.remove(site.key) } else { excluded.insert(site.key) }

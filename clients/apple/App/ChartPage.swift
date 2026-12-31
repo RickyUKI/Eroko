@@ -130,20 +130,26 @@ import SwiftUI
                       _ change: @escaping (String) -> Void) -> some View {
     var seen = Set<String>()
     let values = keys.filter { seen.insert($0).inserted }
-    return Menu {
-      ForEach(values, id: \.self) { key in
-        Button { change(key) } label: {
-          if key == title { Label(label(key), systemImage: "checkmark") } else { Text(label(key)) }
-        }
+    let name = Text(label(title)).font(.subheadline.weight(.medium)).fixedSize(horizontal: false, vertical: true)
+    return Group {
+      if values.count <= 1 {
+        name.foregroundStyle(.secondary).frame(maxWidth: .infinity, minHeight: 44)
+      } else {
+        Menu {
+          ForEach(values, id: \.self) { key in
+            Button { change(key) } label: {
+              if key == title { Label(label(key), systemImage: "checkmark") } else { Text(label(key)) }
+            }
+          }
+        } label: {
+          HStack(spacing: 5) {
+            name
+            Image(systemName: "chevron.down").font(.caption2.bold())
+          }.padding(.horizontal, 8).padding(.vertical, 6)
+            .foregroundStyle(NextTheme.tint(scheme)).frame(maxWidth: .infinity, minHeight: 44).contentShape(Capsule())
+        }.buttonStyle(.plain).menuIndicator(.hidden).parkGlass(in: Capsule(), interactive: true)
       }
-    } label: {
-      HStack(spacing: 5) {
-        Text(label(title)).font(.subheadline.weight(.medium)).fixedSize(horizontal: false, vertical: true)
-        if values.count > 1 { Image(systemName: "chevron.down").font(.caption2.bold()) }
-      }.padding(.horizontal, 8).padding(.vertical, 6)
-        .foregroundStyle(NextTheme.tint(scheme)).frame(maxWidth: .infinity, minHeight: 44).contentShape(Capsule())
-    }.buttonStyle(.plain).menuIndicator(.hidden).disabled(values.count <= 1)
-      .parkGlass(in: Capsule(), interactive: values.count > 1)
+    }
   }
   private func sectionName(_ id: String) -> String { tr(id == "market" ? "市场排行榜" : "站点排行榜") }
   private func kindName(_ id: String) -> String { tr(["work":"作品榜","seller":"卖家榜","actress":"女优榜","genre":"分类榜"][id] ?? id) }
@@ -168,6 +174,7 @@ private struct RankingFeed {
   private(set) var offset = 0
   private(set) var cursor: String?
   private(set) var more = true
+  private(set) var paused = false
   private var seen = Set<String>()
   private var ids = Set<String>()
 
@@ -181,6 +188,9 @@ private struct RankingFeed {
     let repeats = cursor.map { !seen.insert($0).inserted } ?? false
     let stalled = cursor == nil && previousCount == entries.count && result.receivedCount == 0
     more = result.hasNext && !repeats && !stalled
+    // Hidden and duplicate-only pages may advance a cursor forever. Let
+    // the user explicitly continue when a page produced no visible rows.
+    paused = more && previousCount == entries.count
     offset += result.receivedCount
     page += 1
   }
@@ -205,6 +215,9 @@ private struct RankingFeed {
   @State private var definitions: [PluginOption]?
   @State private var values: [String: PluginOptionValue] = [:]
   @State private var feed = RankingFeed()
+  @Environment(\.scenePhase) private var phase
+  @Environment(\.privacyObscured) private var obscured
+  @State private var pull: AsyncStream<Void>.Continuation?
   @State private var completedRevision: Int?
   @Environment(\.colorScheme) private var scheme
   @State private var candidates = [InstalledSite]()
@@ -251,6 +264,7 @@ private struct RankingFeed {
       let ticket = revision
       loading = true; error = nil
       defer {
+        if ticket == revision { finishPull() }
         if !Task.isCancelled, ticket == revision {
           loading = false
           completedRevision = ticket
@@ -350,7 +364,7 @@ private struct RankingFeed {
           Button { filters = true } label: { ParkControlIcon(symbol: "line.3.horizontal.decrease") }
             .parkRoundButton().accessibilityLabel(tr("筛选")).accessibilityIdentifier("chart-filters")
         }
-        Button { replacing = true; revision += 1 } label: { ParkControlIcon(symbol: "arrow.clockwise") }
+        Button(action: refresh) { ParkControlIcon(symbol: "arrow.clockwise") }
           .parkRoundButton().disabled(loading || committing).accessibilityLabel(tr("刷新"))
           .accessibilityIdentifier("chart-refresh-current")
         Menu {
@@ -382,13 +396,41 @@ private struct RankingFeed {
           } else if loading {
             ProgressView(tr("加载中…")).frame(maxWidth: .infinity, minHeight: 120)
           } else if feed.more {
-            Button { revision += 1 } label: {
-              Label(tr("加载更多"), systemImage: "plus.circle").frame(maxWidth: .infinity)
-            }.parkSecondary().controlSize(.large)
+            ParkAutoLoadFooter(hasNext: true, loading: loading,
+                               paused: feed.paused || !canLoad, error: nil,
+                               totalLoaded: feed.entries.count, tr: tr) {
+              guard canLoad, feed.more, error == nil, completedRevision == revision else { return }
+              loading = true
+              revision += 1
+            }
           } else if feed.entries.isEmpty { ParkEmptyState(icon: "chart.bar.fill", title: tr("暂无内容")) }
         }.erokoColumn()
-      }.parkScroll()
+      }.parkScroll().refreshable { await pullToRefresh() }
     }
+    .libraryShortcuts(tr: tr, refresh: canLoad ? { refresh() } : nil)
+    .onDisappear { finishPull() }
+  }
+
+  private var canLoad: Bool { showsBoard && !loading && !committing && phase == .active && !obscured }
+
+  private func refresh() {
+    guard canLoad else { return }
+    replacing = true
+    loading = true
+    revision += 1
+  }
+
+  private func pullToRefresh() async {
+    guard canLoad, pull == nil else { return }
+    let (stream, continuation) = AsyncStream<Void>.makeStream()
+    pull = continuation
+    refresh()
+    for await _ in stream { break }
+  }
+
+  private func finishPull() {
+    pull?.finish()
+    pull = nil
   }
 
   private func settingLabel(_ text: String, icon: String) -> some View {
@@ -477,6 +519,7 @@ private struct RankingFeed {
   }
 
   private func resetFeed() {
+    finishPull()
     feed = RankingFeed()
     replacing = true
     revision += 1
@@ -582,6 +625,47 @@ private struct RankingFeed {
   }
 }
 
+private extension View {
+  @ViewBuilder func filterKeyboard(signed: Bool) -> some View {
+    #if os(iOS)
+    keyboardType(signed ? .numbersAndPunctuation : .decimalPad)
+    #else
+    self
+    #endif
+  }
+}
+
+/// The keyboard may use a localized separator. Keep submitted limits in
+/// the same decimal format as the shared validator and saved presets.
+private struct FilterNumberDraft {
+  static func normalized(_ input: String, locale: Locale = .current) -> String {
+    let separator = locale.decimalSeparator ?? "."
+    return input.trimmingCharacters(in: .whitespacesAndNewlines)
+      .replacingOccurrences(of: separator, with: ".")
+      .map { character -> String in
+        if character.isNumber, let digit = character.wholeNumberValue, (0...9).contains(digit) { return String(digit) }
+        return String(character)
+      }.joined()
+  }
+
+  static func issue(_ dimension: String, fields: [String: String], rule: SiteCommonRule) -> String? {
+    let rules = [dimension: rule]
+    for bound in ["min", "max"] where rule.range.contains(bound) {
+      guard let input = fields[bound], !input.isEmpty else { continue }
+      guard let value = try? SiteCommonRule.number(input) else { return "请输入有效的数字" }
+      if dimension != "score" && value < 0 { return "请输入有效的非负数" }
+      if (try? SiteCommonRule.validated([dimension: [bound: input]], rules: rules)) == nil {
+        return "请输入有效的整数"
+      }
+    }
+    if let low = fields["min"].flatMap({ try? SiteCommonRule.number($0) }),
+       let high = fields["max"].flatMap({ try? SiteCommonRule.number($0) }), low > high {
+      return "最小值不能大于最大值"
+    }
+    return nil
+  }
+}
+
 @MainActor struct PluginFilterForm: View {
   let localize: (String) -> String
   let definitions: [PluginOption]
@@ -602,7 +686,8 @@ private struct RankingFeed {
   @State private var choices: [SiteFilterQuery: [PluginOption.Choice]] = [:]
   @State private var expiry: [SiteFilterQuery: Date] = [:]
   @State private var busy = false
-  @State private var failed = false
+  @State private var problem: String?
+  private let labels = ["pages": "页数", "likes": "点赞数", "duration": "时长", "score": "评分", "favorites": "收藏数"]
 
   private func change(_ option: PluginOption, _ value: PluginOptionValue) {
     guard values[option.key] != value else { return }
@@ -629,7 +714,6 @@ private struct RankingFeed {
   }
 
   @ViewBuilder private func commonFields(_ dimensions: [String]) -> some View {
-    let labels = ["pages": "页数", "likes": "点赞数", "duration": "时长", "score": "评分", "favorites": "收藏数"]
     ForEach(dimensions, id: \.self) { dimension in
       if let rule = commonRules[dimension], let label = labels[dimension] {
         VStack(alignment: .leading, spacing: 6) {
@@ -640,7 +724,8 @@ private struct RankingFeed {
               TextField(tr("不限"), text: Binding(
                 get: { limits[dimension]?[key] ?? "" },
                 set: { limits[dimension, default: [:]][key] = $0 }))
-                .multilineTextAlignment(.trailing).accessibilityLabel(title)
+                .filterKeyboard(signed: dimension == "score")
+                .multilineTextAlignment(.trailing).accessibilityLabel(tr(label) + " · " + title)
             }.frame(minHeight: 44)
           }
           if !rule.sort.isEmpty {
@@ -668,6 +753,49 @@ private struct RankingFeed {
                closeID: "filter-close", actions: { EmptyView() }) {
       filterContent
     }.disabled(busy).interactiveDismissDisabled(busy)
+  }
+
+  private func submit() {
+    guard !busy else { return }
+    problem = nil
+    var next = values
+    for option in definitions where option.type == "number" {
+      guard case .text(let text) = next[option.key] else { continue }
+      let input = FilterNumberDraft.normalized(text)
+      if input.isEmpty { next[option.key] = option.defaultValue; continue }
+      let field = localize(option.label ?? option.key) + " · "
+      guard let number = try? SiteCommonRule.number(input) else {
+        problem = field + tr("请输入有效的数字"); return
+      }
+      if let min = option.min, number < min {
+        problem = field + tr("最小值") + " " + min.formatted(); return
+      }
+      if let max = option.max, number > max {
+        problem = field + tr("最大值") + " " + max.formatted(); return
+      }
+      next[option.key] = .number(number)
+    }
+    var boundaries = limits
+    for dimension in SiteCommonRule.dimensions {
+      guard let rule = commonRules[dimension], var fields = limits[dimension] else { continue }
+      for key in rule.range {
+        if let value = fields[key] { fields[key] = FilterNumberDraft.normalized(value) }
+      }
+      if let issue = FilterNumberDraft.issue(dimension, fields: fields, rule: rule) {
+        problem = tr(labels[dimension] ?? dimension) + " · " + tr(issue)
+        return
+      }
+      boundaries[dimension] = fields
+    }
+    guard (try? SiteCommonRule.validated(boundaries, rules: commonRules)) != nil else {
+      problem = tr("排序") + " · " + tr("请求参数无效"); return
+    }
+    busy = true
+    Task {
+      defer { busy = false }
+      do { try await apply(next, boundaries, dates, remember); dismiss() }
+      catch { problem = tr("保存失败，请重试") }
+    }
   }
 
   private var filterContent: some View {
@@ -725,7 +853,9 @@ private struct RankingFeed {
                 }
               }, set: { change(option, .text($0)) })
               if option.type == "password" || option.secret == true { SecureField(label, text: text) }
-              else { TextField(label, text: text) }
+              else if option.type == "number" {
+                TextField(label, text: text).filterKeyboard(signed: (option.min ?? 0) < 0 || option.min == nil)
+              } else { TextField(label, text: text) }
             }
           } header: {
             if option.dynamic != true && option.type != "switch" { Text(label).font(.subheadline.bold()).textCase(nil) }
@@ -739,7 +869,11 @@ private struct RankingFeed {
           Toggle(tr("记住筛选项"), isOn: Binding(get: { remember == true }, set: { remember = $0 }))
         }
       }.parkInsetList()
-      if failed { Label(tr("保存失败，请重试"), systemImage: "exclamationmark.circle").font(.footnote).foregroundStyle(.secondary) }
+      if let problem {
+        Label(problem, systemImage: "exclamationmark.circle")
+          .font(.footnote).foregroundStyle(.primary).fixedSize(horizontal: false, vertical: true)
+          .padding(.horizontal, ParkGap.page).accessibilityIdentifier("filter-validation")
+      }
       ParkAdaptiveActions {
         Button {
           active = nil
@@ -747,29 +881,12 @@ private struct RankingFeed {
           dates = nil
           limits = [:]
           if remember != nil { remember = false }
-          failed = false
+          problem = nil
         } label: {
           Label(tr("重置"), systemImage: "arrow.counterclockwise").frame(maxWidth: .infinity)
         }.parkSecondary().controlSize(.large)
         Button {
-          busy = true
-          Task {
-            defer { busy = false }
-            do {
-              var next = values
-              for option in definitions where option.type == "number" {
-                if case .text(let input) = next[option.key] {
-                  if input.isEmpty { next[option.key] = option.defaultValue; continue }
-                  let n = try SiteCommonRule.number(input)
-                  guard option.min.map({ n >= $0 }) ?? true,
-                        option.max.map({ n <= $0 }) ?? true else { throw SiteReadError.malformed }
-                  next[option.key] = .number(n)
-                }
-              }
-              _ = try SiteCommonRule.validated(limits, rules: commonRules)
-              try await apply(next, limits, dates, remember); dismiss()
-            } catch { failed = true }
-          }
+          submit()
         } label: {
           Label(tr("应用"), systemImage: "checkmark").frame(maxWidth: .infinity)
             .opacity(busy ? 0 : 1).overlay { if busy { ProgressView() } }

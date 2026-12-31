@@ -373,7 +373,7 @@ private extension SiteAccountState {
   }
 
   private func invalidateSite() {
-    ParkArtwork.shared.reset()
+    ParkArtwork.shared.reset(source: site.key)
     HomePreviewCache.clear(site: site.key)
     NotificationCenter.default.post(name: .parkHomeSiteVisibilityChanged, object: site.key)
     changed?()
@@ -570,11 +570,11 @@ private extension SiteAccountState {
       Button {
         guard form.accepts(values) else { return }
         let submitted = values
-        values = [:]
+        values = form.retryValues(submitted)
         model.perform {
           let result = try await session.signIn(library, source: site.key, values: submitted)
           try Task.checkCancellation()
-          model.account = result; model.state = .signedIn; signingIn = false
+          values = [:]; model.account = result; model.state = .signedIn; signingIn = false
           if result.loggedIn { invalidateSite(); signedIn?() }
         }
       } label: {

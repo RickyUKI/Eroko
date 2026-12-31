@@ -348,3 +348,39 @@ test('91 does not turn login, confirmation, quota, removed or unrelated pages in
   status = 401;
   await assert.rejects(call('detail', id, card), {code: 'LOGIN_REQUIRED'});
 });
+
+test('91 native detail shares one playback and the first comment page, expires and rejects a changed session', async t => {
+  const {call, def} = await loadSource('porn91.js');
+  const requests = [];
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  t.mock.method(Park.__native, 'request', async request => {
+    requests.push(request.mode);
+    return {url, status: 200, headers: {}, body: '<div id="videodetails"><h4>Demo</h4><video src="' +
+      media + '"></video></div><input id="VID" value="28"><div class="comment-divider">' +
+      '<div class="comment-body" id="comment_format_101">Example</div></div>'};
+  });
+  await call('detail', id);
+  assert.equal((await call('videos', id))[0].url, media);
+  assert.equal((await call('comments', id)).items[0].id, '101');
+  assert.deepEqual(requests, ['native']);
+  await call('videos', id);
+  assert.equal(requests.length, 2);
+  now += 60001;
+  await call('comments', id);
+  assert.equal(requests.length, 3);
+  await def.cookies.set(home, {fixture: 'demo'});
+  t.after(() => def.cookies.clear(home));
+  await call('videos', id);
+  assert.deepEqual(requests, ['native', 'native', 'native', 'browser']);
+});
+
+test('91 ignores a malformed navigation link and still parses the valid category', async t => {
+  const {def} = await loadSource('porn91.js');
+  t.mock.method(Park.__native, 'request', async request => ({
+    url: request.url, status: 200, headers: {}, body: '<nav><a href="https://[">bad</a>' +
+      '<a href="/v.php?category=rf">Demo</a></nav>',
+  }));
+  assert.deepEqual(await def.filterOptions({scope: 'feed', feed: 'categories', filter: 'category'}),
+    [{value: 'category=rf&viewtype=basic', label: 'Demo'}]);
+});

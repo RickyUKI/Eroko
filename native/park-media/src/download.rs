@@ -514,12 +514,15 @@ async fn track(
     let receipt = file(&pieces, "state.json")?;
     let previous: Value = fs::File::open(&receipt)
         .ok()
-        .and_then(|f| serde_json::from_reader(f.take(16 * 1024 * 1024)).ok())
+        .and_then(|f| {
+            serde_json::from_reader(std::io::BufReader::new(f.take(16 * 1024 * 1024))).ok()
+        })
         .unwrap_or(Value::Null);
     let records = file(&pieces, "segment-digests")?;
     let current = io(segment_journal::matches(&records, &digest))?;
     let legacy = (&identity != url && (!current && records.exists() || previous.is_object()))
-        .then(|| signature(url, &segments, selection)).transpose()?;
+        .then(|| signature(url, &segments, selection))
+        .transpose()?;
     let old_hashes = (previous["signature"] == digest
         || legacy
             .as_ref()
@@ -608,14 +611,26 @@ async fn track(
         }
         if let Some(out) = movie.as_mut() {
             if seg.kind == Kind::TransportStream {
-                if bootstrap.is_none() || seg.discontinuity {
-                    bootstrap = Some(hls::remux::Bootstrap::new(bytes.clone())?);
+                let restart = bootstrap.is_none() || seg.discontinuity;
+                if restart {
                     epoch = elapsed;
                 }
-                let window = bootstrap
-                    .as_ref()
-                    .ok_or(Error::Unavailable)?
-                    .window(i, &bytes, elapsed, epoch, cancel)?;
+                let token = cancel.clone();
+                let (state, window) = tokio::task::spawn_blocking(move || {
+                    if token.is_cancelled() {
+                        return Err(Error::Cancelled);
+                    }
+                    let state = if restart {
+                        hls::remux::Bootstrap::new(bytes.clone())?
+                    } else {
+                        bootstrap.ok_or(Error::Unavailable)?
+                    };
+                    let window = state.window(i, &bytes, elapsed, epoch, &token)?;
+                    Ok((state, window))
+                })
+                .await
+                .map_err(|_| Error::Unavailable)??;
+                bootstrap = Some(state);
                 if initialization
                     .as_ref()
                     .is_some_and(|init| init != &window.initialization)
@@ -638,6 +653,7 @@ async fn track(
     if cancel.is_cancelled() {
         return Err(Error::Cancelled);
     }
+    io(journal.flush())?;
     let partial = format!("{name}.part");
     if let Some(out) = movie {
         io(out.as_file().sync_all())?;
@@ -715,14 +731,20 @@ mod tests {
     #[test]
     fn signed_playlists_only_resume_the_same_selected_stream() {
         let line = json!({"address":"a"});
-        let original = url::Url::parse("https://example.com/v.m3u8?sig=a&quality=720&exp=1").unwrap();
-        let refreshed = url::Url::parse("https://example.com/v.m3u8?quality=720&signature=b&expires=2").unwrap();
+        let original =
+            url::Url::parse("https://example.com/v.m3u8?sig=a&quality=720&exp=1").unwrap();
+        let refreshed =
+            url::Url::parse("https://example.com/v.m3u8?quality=720&signature=b&expires=2")
+                .unwrap();
         let other = url::Url::parse("https://example.com/v.m3u8?quality=1080&signature=b").unwrap();
         let id = |url| playlist_identity(url, Some(&line));
         assert_eq!(id(&original), id(&refreshed));
         assert_ne!(id(&original), id(&other));
         assert_eq!(playlist_identity(&original, None), original);
-        assert_eq!(playlist_identity(&original, Some(&json!({"label":"x"}))), original);
+        assert_eq!(
+            playlist_identity(&original, Some(&json!({"label":"x"}))),
+            original
+        );
     }
 
     #[test]

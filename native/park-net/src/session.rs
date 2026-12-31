@@ -24,7 +24,7 @@ impl Purpose {
 struct Partition {
     checkpoint: Option<String>,
     verified_agents: HashMap<url::Origin, http::HeaderValue>,
-    jar: CookieStore,
+    jar: Arc<CookieStore>,
     generation: CancellationToken,
     browser_epoch: u64,
     directory: Option<PathBuf>,
@@ -36,14 +36,56 @@ impl Partition {
         self.generation = CancellationToken::new();
         self.browser_epoch += 1;
     }
+}
 
-    fn commit(&mut self, jar: CookieStore) -> Result<(), Error> {
-        if let Some(directory) = &self.directory {
-            self.reload = true;
-            crate::jar::save(directory, &jar)?;
+// Serialize every read-modify-write, including restores and epoch changes, per
+// partition. Readers can still use the last committed snapshot during a save.
+struct Update<'a> {
+    session: &'a Session,
+    _writer: MutexGuard<'a, ()>,
+    jar: Arc<CookieStore>,
+}
+
+impl Update<'_> {
+    fn commit(self, jar: CookieStore) -> Result<(), Error> {
+        self.publish(Some(jar), None)
+    }
+
+    fn publish(
+        self,
+        jar: Option<CookieStore>,
+        agent: Option<(url::Origin, HeaderValue)>,
+    ) -> Result<(), Error> {
+        let directory = self.session.state()?.directory.clone();
+        if let (Some(dir), Some(next)) = (directory, &jar) {
+            if let Err(error) = crate::jar::save(&dir, next) {
+                // The journal may have been written. Never serve a guess about
+                // which cookie set is durable before recovering it.
+                self.session.state()?.reload = true;
+                return Err(error);
+            }
         }
-        self.jar = jar;
-        self.reload = false;
+        let mut state = self.session.state()?;
+        if let Some(next) = jar {
+            state.jar = Arc::new(next);
+            state.reload = false;
+        }
+        if let Some((origin, agent)) = agent {
+            state.verified_agents.insert(origin, agent);
+        }
+        Ok(())
+    }
+
+    fn revoke(&self, origin: Option<url::Origin>) -> Result<(), Error> {
+        let mut state = self.session.state()?;
+        if let Some(origin) = origin {
+            state.verified_agents.remove(&origin);
+        } else {
+            state.verified_agents.clear();
+        }
+        state.renew_generation();
+        // A new epoch must never inherit the old jar while deletion is in flight.
+        state.reload = state.directory.is_some();
         Ok(())
     }
 }
@@ -279,7 +321,7 @@ impl SiteWindow {
             return Err(Error::Blocked);
         }
         let mut snapshot = self.snapshot.lock().map_err(|_| Error::Storage)?;
-        let mut state = self.session.lock()?;
+        let state = self.session.update()?;
         if !self.active() {
             return Err(Error::Cancelled);
         }
@@ -288,7 +330,7 @@ impl SiteWindow {
             let raw = parse_webview_cookie(url, &self.domains, line.as_str(), true)?;
             incoming.insert_raw(&raw, url).map_err(|_| Error::Blocked)?;
         }
-        let mut next = state.jar.clone();
+        let mut next = (*state.jar).clone();
         let mut seen = snapshot.clone();
         // 当前地址可见的旧条目才可删除；另一网络请求已改动的条目不能被旧窗口覆盖。
         for old in snapshot
@@ -321,10 +363,7 @@ impl SiteWindow {
             seen.insert(updated.clone(), url)
                 .map_err(|_| Error::Blocked)?;
         }
-        state.commit(next)?;
-        if let Some(agent) = agent {
-            state.verified_agents.insert(url.origin(), agent);
-        }
+        state.publish(Some(next), agent.map(|ua| (url.origin(), ua)))?;
         *snapshot = seen;
         Ok(())
     }
@@ -337,6 +376,7 @@ pub struct Session {
     pub(crate) id: u64,
     owner: Arc<str>,
     part: Arc<Mutex<Partition>>,
+    writer: Arc<Mutex<()>>,
     pub(crate) purpose: Purpose,
     pub(crate) request_headers: HeaderMap,
     pub(crate) user_agent: Option<http::HeaderValue>,
@@ -380,8 +420,7 @@ impl Session {
         if !self.purpose.credentials() {
             return Ok(Vec::new());
         }
-        let state = self.lock()?;
-        Ok(seed_entries(&state.jar, domains, None))
+        self.read_jar(|jar| seed_entries(jar, domains, None))
     }
 
     /// Limit a credentialed image web view to cookies applicable to its origin.
@@ -394,7 +433,7 @@ impl Session {
         if !self.purpose.credentials() || !crate::public_https(origin) {
             return Err(Error::Blocked);
         }
-        Ok(seed_entries(&self.lock()?.jar, domains, Some(origin)))
+        self.read_jar(|jar| seed_entries(jar, domains, Some(origin)))
     }
 
     /// 把无界面浏览器获得的站点 Cookie 与 UA 同步回隔离分区，供原生请求与会话驱逐后的复用。
@@ -417,8 +456,8 @@ impl Session {
         } else {
             None
         };
-        let mut state = self.lock()?;
-        let mut next = state.jar.clone();
+        let state = self.update()?;
+        let mut next = (*state.jar).clone();
         let mut changed = false;
         for line in cookies {
             let Ok(raw) = parse_webview_cookie(url, domains, line, false) else {
@@ -432,13 +471,7 @@ impl Session {
                 changed = true;
             }
         }
-        if changed {
-            state.commit(next)?;
-        }
-        if let Some(ua) = agent {
-            state.verified_agents.insert(url.origin(), ua);
-        }
-        Ok(())
+        state.publish(changed.then_some(next), agent.map(|ua| (url.origin(), ua)))
     }
 
     pub fn site_window(&self, domains: Vec<String>, login: bool) -> Result<SiteWindow, Error> {
@@ -446,6 +479,9 @@ impl Session {
             return Err(Error::Blocked);
         }
         let state = self.lock()?;
+        let epoch = state.generation.clone();
+        let jar = state.jar.clone();
+        drop(state);
         Ok(SiteWindow {
             session: self.clone(),
             domains,
@@ -453,9 +489,9 @@ impl Session {
             browser_partition: None,
             manual_read: std::sync::Weak::new(),
             proxy: None,
-            epoch: state.generation.clone(),
+            epoch,
             login,
-            snapshot: Mutex::new(state.jar.clone()),
+            snapshot: Mutex::new((*jar).clone()),
         })
     }
 
@@ -473,7 +509,7 @@ impl Session {
     }
 
     pub(crate) fn verified_agent(&self, url: &Url) -> Result<Option<http::HeaderValue>, Error> {
-        Ok(self.lock()?.verified_agents.get(&url.origin()).cloned())
+        Ok(self.state()?.verified_agents.get(&url.origin()).cloned())
     }
     pub fn with_request_headers(mut self, headers: HeaderMap) -> Self {
         if let Some(ua) = headers.get(http::header::USER_AGENT) {
@@ -502,8 +538,8 @@ impl Session {
         {
             return Err(Error::Blocked);
         }
-        let mut state = self.lock()?;
-        let mut next = state.jar.clone();
+        let state = self.update()?;
+        let mut next = (*state.jar).clone();
         let mut names = std::collections::HashSet::new();
         let text = text.trim();
         let text = text
@@ -546,10 +582,9 @@ impl Session {
         if !self.purpose.credentials() {
             return Err(Error::Blocked);
         }
-        let state = self.lock()?;
+        let jar = self.lock()?.jar.clone();
         let mut auth = std::collections::BTreeMap::new();
-        for cookie in state
-            .jar
+        for cookie in jar
             .iter_unexpired()
             .filter(|c| names.iter().any(|name| name == c.name()))
         {
@@ -573,42 +608,98 @@ impl Session {
             .map_err(|_| Error::Storage)?;
         Ok(format!("{:x}", Sha256::digest(serialized)))
     }
-    fn lock(&self) -> Result<MutexGuard<'_, Partition>, Error> {
-        let mut state = self.part.lock().map_err(|_| Error::Storage)?;
+    fn state(&self) -> Result<MutexGuard<'_, Partition>, Error> {
+        self.part.lock().map_err(|_| Error::Storage)
+    }
+
+    fn writer(&self) -> Result<MutexGuard<'_, ()>, Error> {
+        self.writer.lock().map_err(|_| Error::Storage)
+    }
+
+    fn update(&self) -> Result<Update<'_>, Error> {
+        let writer = self.writer()?;
+        let mut state = self.state()?;
         if state.reload {
-            state.jar = crate::jar::load(state.directory.as_ref().ok_or(Error::Storage)?)?;
+            let directory = state.directory.clone().ok_or(Error::Storage)?;
+            drop(state);
+            let jar = crate::jar::load(&directory)?;
+            state = self.state()?;
+            state.jar = Arc::new(jar);
             state.reload = false;
         }
-        Ok(state)
+        Ok(Update {
+            session: self,
+            _writer: writer,
+            jar: state.jar.clone(),
+        })
     }
+
+    // Synchronous plugin and browser entry points can recover on their own thread.
+    fn lock(&self) -> Result<MutexGuard<'_, Partition>, Error> {
+        let state = self.state()?;
+        if !state.reload {
+            return Ok(state);
+        }
+        drop(state);
+        let _update = self.update()?;
+        self.state()
+    }
+
+    fn read_jar<T>(&self, read: impl FnOnce(&CookieStore) -> T) -> Result<T, Error> {
+        let state = self.lock()?;
+        let epoch = state.generation.clone();
+        let jar = state.jar.clone();
+        drop(state);
+        let result = read(&jar);
+        if epoch.is_cancelled() {
+            return Err(Error::Cancelled);
+        }
+        Ok(result)
+    }
+
+    // IO workers never wait for a writer or read a recovery journal directly.
+    pub(crate) async fn prepare_cookies(&self) -> Result<(), Error> {
+        if self.purpose.credentials() && self.state()?.reload {
+            let session = self.clone();
+            tokio::task::spawn_blocking(move || session.lock().map(drop))
+                .await
+                .map_err(|_| Error::Storage)??;
+        }
+        Ok(())
+    }
+
     pub(crate) fn token(&self) -> Result<CancellationToken, Error> {
-        Ok(self.lock()?.generation.clone())
+        Ok(self.state()?.generation.clone())
     }
 
     pub fn clear(&self) -> Result<(), Error> {
-        let mut state = self.lock()?;
-        state.verified_agents.clear();
-        state.renew_generation();
-        state.commit(CookieStore::default())
+        let update = self.update()?;
+        update.revoke(None)?;
+        update.commit(CookieStore::default())
     }
 
     /// Retire pre-login grants without discarding the cookies and browser identity
     /// established by the login just completed in this partition.
     pub fn login_completed(&self) -> Result<(), Error> {
-        let mut state = self.lock()?;
-        state.renew_generation();
+        let _update = self.update()?;
+        self.state()?.renew_generation();
         Ok(())
     }
 
     pub fn invalidate(&self) -> Result<(), Error> {
-        let mut state = self.part.lock().map_err(|_| Error::Storage)?;
+        let _writer = self.writer()?;
+        let mut state = self.state()?;
         state.verified_agents.clear();
         state.renew_generation();
         state.reload = state.directory.is_some();
         Ok(())
     }
     pub fn restored(&self, checkpoint: Option<String>) -> Result<(), Error> {
-        let mut state = self.lock()?;
+        if self.state()?.checkpoint == checkpoint {
+            return Ok(());
+        }
+        let _writer = self.writer()?;
+        let mut state = self.state()?;
         if state.checkpoint != checkpoint {
             state.verified_agents.clear();
             state.renew_generation();
@@ -624,15 +715,14 @@ impl Session {
         domains: &[String],
     ) -> Result<std::collections::BTreeMap<String, String>, Error> {
         crate::policy::authorize(url, domains)?;
-        let state = self.lock()?;
         if !self.purpose.credentials() {
             return Err(Error::Blocked);
         }
-        Ok(state
-            .jar
-            .get_request_values(url)
-            .map(|(k, v)| (k.to_owned(), v.to_owned()))
-            .collect())
+        self.read_jar(|jar| {
+            jar.get_request_values(url)
+                .map(|(k, v)| (k.to_owned(), v.to_owned()))
+                .collect()
+        })
     }
 
     pub fn set_cookies(
@@ -646,8 +736,8 @@ impl Session {
             return Err(Error::Blocked);
         }
         let host = url.host_str().ok_or(Error::Blocked)?;
-        let mut state = self.lock()?;
-        let mut next = state.jar.clone();
+        let state = self.update()?;
+        let mut next = None;
         for (name, value) in values {
             if name.is_empty()
                 || !name
@@ -659,7 +749,8 @@ impl Session {
             {
                 return Err(Error::Blocked);
             }
-            if next
+            if state
+                .jar
                 .get_request_values(url)
                 .any(|(k, v)| k == name && v == value)
             {
@@ -678,9 +769,14 @@ impl Session {
                     cookie::time::OffsetDateTime::now_utc() + cookie::time::Duration::days(365),
                 )
                 .build();
-            next.insert_raw(&raw, url).map_err(|_| Error::Blocked)?;
+            next.get_or_insert_with(|| (*state.jar).clone())
+                .insert_raw(&raw, url)
+                .map_err(|_| Error::Blocked)?;
         }
-        state.commit(next)
+        if let Some(next) = next {
+            state.commit(next)?;
+        }
+        Ok(())
     }
 
     pub fn clear_host(&self, url: &Url, domains: &[String]) -> Result<(), Error> {
@@ -688,9 +784,7 @@ impl Session {
         if !self.purpose.credentials() {
             return Err(Error::Blocked);
         }
-        let mut state = self.lock()?;
-        state.verified_agents.remove(&url.origin());
-        state.renew_generation();
+        let state = self.update()?;
         let keep = state
             .jar
             .iter_unexpired()
@@ -698,18 +792,24 @@ impl Session {
             .cloned()
             .map(Ok::<_, Error>);
         let next = CookieStore::from_cookies(keep, false)?;
+        state.revoke(Some(url.origin()))?;
         state.commit(next)
     }
 
     pub(crate) fn header(&self, url: &Url, epoch: &CancellationToken) -> Result<String, Error> {
-        let state = self.lock()?;
+        let state = self.state()?;
         if epoch.is_cancelled() {
             return Err(Error::Cancelled);
         }
+        if state.reload {
+            return Err(Error::Storage);
+        }
+        let jar = state.jar.clone();
+        drop(state);
         if !self.purpose.credentials() {
             return Ok(String::new());
         }
-        let mut values = state.jar.matches(url);
+        let mut values = jar.matches(url);
         values.sort_by_key(|cookie| std::cmp::Reverse(cookie.path.as_ref().len()));
         let mut header = String::new();
         for cookie in values {
@@ -719,6 +819,9 @@ impl Session {
             header.push_str(cookie.name());
             header.push('=');
             header.push_str(cookie.value());
+        }
+        if epoch.is_cancelled() {
+            return Err(Error::Cancelled);
         }
         Ok(header)
     }
@@ -731,7 +834,7 @@ impl Session {
         if !self.purpose.credentials() || cookies.is_empty() {
             return Ok(());
         }
-        let mut state = self.lock()?;
+        let state = self.update()?;
         check()?;
         let mut next = None;
         let mut changed = false;
@@ -765,12 +868,12 @@ impl Session {
             };
             // Compare effective path, domain and absolute expiration,
             // including renewed Max-Age. Raw cookie equality omits SameSite.
-            let jar = next.as_ref().unwrap_or(&state.jar);
+            let jar = next.as_ref().unwrap_or(state.jar.as_ref());
             let old = jar.get(&domain, candidate.path.as_ref(), candidate.name());
             if old.is_some_and(|c| c == &candidate && c.same_site() == candidate.same_site()) {
                 continue;
             }
-            let pending = next.get_or_insert_with(|| state.jar.clone());
+            let pending = next.get_or_insert_with(|| (*state.jar).clone());
             if pending.insert(candidate.into_owned(), url).is_ok() {
                 changed = true;
             }
@@ -846,10 +949,11 @@ impl Sessions {
             owner: Arc::from(owner),
             request_headers: HeaderMap::new(),
             user_agent: None,
+            writer: Arc::new(Mutex::new(())),
             part: Arc::new(Mutex::new(Partition {
                 verified_agents: HashMap::new(),
                 checkpoint: None,
-                jar,
+                jar: Arc::new(jar),
                 generation: CancellationToken::new(),
                 browser_epoch: 0,
                 directory,
@@ -865,6 +969,113 @@ impl Sessions {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn duplicate_plugin_cookies_skip_disk_and_failed_saves_require_recovery() {
+        park_storage::privacy::install(vec![7; 32]).unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let session = Sessions::new(root.path())
+            .partition("demo", Purpose::Source)
+            .unwrap();
+        let url = Url::parse("https://demo.example/").unwrap();
+        let domains = ["demo.example".to_owned()];
+        let set = |value: &str| {
+            session.set_cookies(
+                &url,
+                &domains,
+                &std::collections::BTreeMap::from([("sid".to_owned(), value.to_owned())]),
+            )
+        };
+        set("one").unwrap();
+        let epoch = session.token().unwrap();
+        let file = tempfile::NamedTempFile::new_in(root.path()).unwrap();
+        let dir = session
+            .state()
+            .unwrap()
+            .directory
+            .replace(file.path().into());
+        set("one").unwrap();
+        session
+            .set_cookies(&url, &domains, &Default::default())
+            .unwrap();
+        assert_eq!(set("two"), Err(Error::Storage));
+        assert_eq!(session.header(&url, &epoch), Err(Error::Storage));
+        assert_eq!(session.prepare_cookies().await, Err(Error::Storage));
+        session.state().unwrap().directory = dir;
+        session.prepare_cookies().await.unwrap();
+        assert_eq!(session.header(&url, &epoch).unwrap(), "sid=one");
+        set("two").unwrap();
+        assert_eq!(session.header(&url, &epoch).unwrap(), "sid=two");
+    }
+
+    #[test]
+    fn readers_use_committed_snapshot_during_writes_but_never_cross_a_revocation() {
+        park_storage::privacy::install(vec![7; 32]).unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let session = Sessions::new(root.path())
+            .partition("demo", Purpose::Source)
+            .unwrap();
+        let url = Url::parse("https://demo.example/").unwrap();
+        session
+            .sync_browser_verification(
+                &url,
+                &["demo.example".into()],
+                &["sid=one; Path=/".into()],
+                "Demo-UA",
+            )
+            .unwrap();
+        let update = session.update().unwrap();
+        assert!(session.writer.try_lock().is_err());
+        assert!(session.part.try_lock().is_ok());
+        let old = session.token().unwrap();
+        assert_eq!(session.header(&url, &old).unwrap(), "sid=one");
+        assert_eq!(session.verified_agent(&url).unwrap().unwrap(), "Demo-UA");
+        update.revoke(None).unwrap();
+        assert_eq!(session.header(&url, &old), Err(Error::Cancelled));
+        let new = session.token().unwrap();
+        assert_eq!(session.header(&url, &new), Err(Error::Storage));
+        assert!(session.verified_agent(&url).unwrap().is_none());
+        update.commit(CookieStore::default()).unwrap();
+        assert_eq!(session.header(&url, &new).unwrap(), "");
+    }
+
+    #[test]
+    fn generation_change_during_browser_seed_discards_snapshot() {
+        park_storage::privacy::install(vec![7; 32]).unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let session = Sessions::new(root.path())
+            .partition("demo", Purpose::Source)
+            .unwrap();
+        let result = session.read_jar(|_| session.login_completed().unwrap());
+        assert_eq!(result, Err(Error::Cancelled));
+    }
+
+    #[test]
+    fn competing_cookie_updates_merge_on_disk() {
+        park_storage::privacy::install(vec![7; 32]).unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let session = Sessions::new(root.path())
+            .partition("demo", Purpose::Source)
+            .unwrap();
+        let url = Url::parse("https://demo.example/").unwrap();
+        let ready = std::sync::Barrier::new(4);
+        std::thread::scope(|scope| {
+            for i in 0..4 {
+                let line = HeaderValue::from_str(&format!("key{i}=demo; Path=/")).unwrap();
+                let (ready, session, url) = (&ready, &session, &url);
+                scope.spawn(move || {
+                    ready.wait();
+                    session.accept(url, &[line], || Ok(())).unwrap();
+                });
+            }
+        });
+        let restored = Sessions::new(root.path())
+            .partition("demo", Purpose::Source)
+            .unwrap();
+        for s in [session, restored] {
+            assert_eq!(s.cookies(&url, &["demo.example".into()]).unwrap().len(), 4);
+        }
+    }
 
     #[test]
     fn repeated_cookie_skips_persistence_but_preserves_changes_and_deletion() {

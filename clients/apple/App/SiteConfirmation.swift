@@ -587,6 +587,8 @@ extension View {
   @State private var triedLead = false
   @State private var useStagedPlayer = false
   @State private var opening: AVPlayer?
+  @State private var openingEvents: AsyncStream<Void>.Continuation?
+  @State private var transportRevision = 0
   @State private var openingEnded = false
   @State private var openingStarted = false
   @State private var openingFailed = false
@@ -605,10 +607,11 @@ extension View {
     let id: ObjectIdentifier
     let manual: Bool
     let original: Bool
+    let revision: Int
   }
   private var watch: Watch? {
     guard ready, !failed, (opening != nil || (!obscured && phase == .active)), let window, onNative != nil else { return nil }
-    return Watch(id: ObjectIdentifier(window), manual: manual, original: showOriginal)
+    return Watch(id: ObjectIdentifier(window), manual: manual, original: showOriginal, revision: transportRevision)
   }
   private var masked: Bool {
     inline && (!ready || holding || layout == .preparing || layout == .unavailable)
@@ -627,7 +630,7 @@ extension View {
 
   var body: some View {
     if inline {
-      page
+      page.environment(\.colorScheme, .dark).parkFoldSafePane()
     } else {
       ErokoSheet(title: "91porn.com", closeTitle: tr("关闭"), close: { dismiss() }) {
         Button { attempt += 1 } label: {
@@ -658,9 +661,9 @@ extension View {
               #endif
             }
             .onReceive(NotificationCenter.default.publisher(for: AVPlayerItem.didPlayToEndTimeNotification,
-                                                            object: opening.currentItem)) { _ in openingEnded = true }
+                                                            object: opening.currentItem)) { _ in openingEnded = true; openingEvents?.yield(()) }
             .onReceive(NotificationCenter.default.publisher(for: AVPlayerItem.failedToPlayToEndTimeNotification,
-                                                            object: opening.currentItem)) { _ in openingFailed = true }
+                                                            object: opening.currentItem)) { _ in openingFailed = true; openingEvents?.yield(()) }
           } else if inline && ready && layout == .unavailable {
             VStack(spacing: 14) {
               Text(tr("此影片暂无可用播放地址")).multilineTextAlignment(.center)
@@ -706,6 +709,7 @@ extension View {
       .onChange(of: obscured || phase != .active) { _, suspended in
         openingSuspended = suspended
         if suspended { opening?.pause() }
+        openingEvents?.yield(())
       }
       .task(id: watch) {
         guard let watch, let window else { return }
@@ -758,7 +762,10 @@ extension View {
             defer { controlBusy = false }
             guard self.window === window, phase == .active, !obscured, !masked, !showOriginal else { return }
             let result = await window.transport91(work: work, pause: !state.paused)
-            if self.window === window && !masked { transport = result }
+            if self.window === window && !masked {
+              transport = result
+              if state.paused { transportRevision &+= 1 }
+            }
           }
         }
       } label: {
@@ -798,18 +805,38 @@ extension View {
                           mirrored: Bool) async -> Bool {
     openingStarted = true
     opening = player
-    defer { player.pause(); opening = nil; transport = nil }
+    let (events, sink) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+    openingEvents = sink
+    let observer = player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 4), queue: .main) { _ in
+      sink.yield(())
+    }
+    let status = player.observe(\.timeControlStatus, options: [.new]) { _, _ in sink.yield(()) }
+    let itemStatus = item.observe(\.status, options: [.new]) { _, _ in sink.yield(()) }
+    var timeout: Task<Void, Never>?
+    defer {
+      timeout?.cancel()
+      status.invalidate()
+      itemStatus.invalidate()
+      player.removeTimeObserver(observer)
+      sink.finish()
+      player.pause()
+      if opening === player { openingEvents = nil; opening = nil; transport = nil }
+    }
     #if os(iOS)
     MovieAudioMix.apply(to: player)
     #endif
     player.play()
+    sink.yield(())
     var waitingSince: ContinuousClock.Instant?
     var pausedSite = false
     var replaced = false
-    while !Task.isCancelled, self.window === window, window.canResume, ready, !failed,
-          !openingFailed, player.currentItem === item, item.status == .readyToPlay {
+    var nextPoll = ContinuousClock.now
+    for await _ in events {
+      guard !Task.isCancelled, self.window === window, window.canResume, ready, !failed,
+            !openingFailed, player.currentItem === item, item.status == .readyToPlay else { return false }
       if openingSuspended || obscured || phase != .active {
         player.pause()
+        timeout?.cancel()
         waitingSince = nil
       } else if openingEnded {
         if mirrored && pausedSite { _ = await window.mirror91(work: work, .play) }
@@ -817,8 +844,14 @@ extension View {
       } else {
         if player.timeControlStatus == .waitingToPlayAtSpecifiedRate {
           if let waitingSince, ContinuousClock.now - waitingSince > .seconds(20) { return false }
-          if waitingSince == nil { waitingSince = .now }
-        } else { waitingSince = nil }
+          if waitingSince == nil {
+            waitingSince = .now
+            timeout = Task {
+              do { try await Task.sleep(for: .seconds(20)) } catch { return }
+              sink.yield(())
+            }
+          }
+        } else { timeout?.cancel(); waitingSince = nil }
         let seconds = item.duration.seconds
         guard seconds.isFinite, seconds > 0, seconds <= 30 else { return false }
         let time = player.currentTime().seconds
@@ -829,6 +862,8 @@ extension View {
           // here could leave both players waiting on the first frame.
           let pause = player.timeControlStatus == .paused
           let action: VerifiedSiteSession.OpeningAction91 = pause == pausedSite ? .poll : (pause ? .pause : .play)
+          if action == .poll && (pause || ContinuousClock.now < nextPoll) { continue }
+          nextPoll = .now.advanced(by: .milliseconds(750))
           switch await window.mirror91(work: work, action) {
           case .changed: replaced = true
           case .paused:
@@ -839,7 +874,6 @@ extension View {
           }
         }
       }
-      do { try await Task.sleep(for: .milliseconds(80)) } catch { return false }
     }
     return false
   }
@@ -857,6 +891,7 @@ extension View {
     func current() -> Bool {
       !Task.isCancelled && self.window === window && ready && !failed && !obscured && phase == .active
     }
+    if !original, useStagedPlayer, transport == nil { return }
     if original {
       transport = nil
       let restored = await window.restore91(work: work)
@@ -918,6 +953,8 @@ extension View {
           }
           if let transport {
             initialPolls = 0
+            // A paused clip resumes sampling only on an explicit Play action.
+            if transport.paused && !controlBusy { return }
             let moving = lastLeadTime.map { transport.elapsed > $0 } == true
             lastLeadTime = transport.paused ? nil : transport.elapsed
             if moving && !triedLead && !controlBusy && !transport.paused && !useStagedPlayer {
@@ -925,14 +962,18 @@ extension View {
               if await transfer(window, automatic: false, lead: true) { return }
               continue
             }
-            try? await Task.sleep(for: .milliseconds(200))
+            try? await Task.sleep(for: .milliseconds(triedLead ? 500 : 200))
             continue
           }
           lastLeadTime = nil
           if result == .ready {
             initialPolls += 1
             if initialPolls >= 7 { await continueStaged(window) }
-            try? await Task.sleep(for: .milliseconds(initialPolls <= 20 ? 200 : 700))
+            // Allow late control binding and the final 8.5-second source
+            // check. A settled fallback then belongs to the site's controls.
+            if useStagedPlayer && ContinuousClock.now - started >= .seconds(10) { return }
+            if !autoSwitch { return }
+            try? await Task.sleep(for: .milliseconds(initialPolls <= 8 ? 200 : 700))
             continue
           }
         }
@@ -943,7 +984,10 @@ extension View {
       }
       samples += 1
       if await transfer(window, automatic: true) { return }
-      if samples >= 7 { await continueStaged(window) }
+      if samples >= 7 {
+        await continueStaged(window)
+        if useStagedPlayer && ContinuousClock.now - started >= .seconds(10) { return }
+      }
       // At a source change Video.js briefly reports time zero or unknown
       // duration. Recheck promptly while the first frames arrive.
       try? await Task.sleep(for: .milliseconds(samples < 8 ? 150 : 1000))
@@ -1034,6 +1078,8 @@ extension View {
     failed = false
   }
 
+  @ScaledMetric(relativeTo: .footnote) private var statusHeight: CGFloat = 104
+
   var body: some View {
     ErokoSheet(title: URL(string: window.address)?.host ?? tr("打开原站"),
                closeTitle: tr("取消"), close: { window.cancel(); finish(false, false) }) {
@@ -1063,29 +1109,34 @@ extension View {
                 ProgressView().progressViewStyle(.linear).allowsHitTesting(false)
               }
             }
-          if failed {
-            Text(tr(message ?? "站点加载失败，请重试")).font(.callout).padding(.top, 8)
-            Button(action: reload) { Label(tr("重新加载验证页"), systemImage: "arrow.clockwise") }
-              .parkSecondary().padding()
-          } else if committing {
-            ProgressView(tr("重新读取原内容")).padding()
-          } else if canConfirm && visible {
-            if let message {
-              Text(tr(message))
-                .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
-                .padding(.horizontal, 16).padding(.top, 10)
-            }
-            Button { committing = true } label: {
-              Label(tr("重新读取原内容"), systemImage: "arrow.turn.up.left")
-            }.parkSecondary().padding(.vertical, 10).accessibilityIdentifier("verification-resume")
-          } else {
-            if !slow && message == nil {
-              Text(tr(window.stepTitle)).font(.subheadline.weight(.semibold)).padding(.top, 10)
-            }
-            Text(tr(message ?? (slow ? "验证用时较长。若页面没有变化，请点右上角刷新或检查网络。" : "请在网页中完成验证，通过后将自动返回。")))
-              .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
-              .padding(.horizontal, 16).padding(.vertical, 10)
-          }
+          // Do not resize the verification page while the user is tapping it.
+          ScrollView {
+            VStack(spacing: 0) {
+              if failed {
+                Text(tr(message ?? "站点加载失败，请重试")).font(.callout).padding(.top, 8)
+                Button(action: reload) { Label(tr("重新加载验证页"), systemImage: "arrow.clockwise") }
+                  .parkSecondary().padding()
+              } else if committing {
+                ProgressView(tr("重新读取原内容")).padding()
+              } else if canConfirm && visible {
+                if let message {
+                  Text(tr(message))
+                    .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                    .padding(.horizontal, 16).padding(.top, 10)
+                }
+                Button { committing = true } label: {
+                  Label(tr("重新读取原内容"), systemImage: "arrow.turn.up.left")
+                }.parkSecondary().padding(.vertical, 10).accessibilityIdentifier("verification-resume")
+              } else {
+                if !slow && message == nil {
+                  Text(tr(window.stepTitle)).font(.subheadline.weight(.semibold)).padding(.top, 10)
+                }
+                Text(tr(message ?? (slow ? "验证用时较长。若页面没有变化，请点右上角刷新或检查网络。" : "请在网页中完成验证，通过后将自动返回。")))
+                  .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                  .padding(.horizontal, 16).padding(.vertical, 10)
+              }
+            }.frame(maxWidth: .infinity)
+          }.scrollBounceBehavior(.basedOnSize).frame(height: min(168, statusHeight))
         }
       } else {
         ContentUnavailableView(tr("请核对原站操作结果"), systemImage: "lock.shield")

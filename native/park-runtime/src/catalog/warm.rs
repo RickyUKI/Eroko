@@ -3,7 +3,7 @@ use std::sync::mpsc;
 use std::thread::{self, JoinHandle};
 use std::time::Instant;
 
-// 限制常驻工作线程数量，为并发突发调用保留全局 EngineLease 配额（CAPACITY=6）。
+// 限制每个目录常驻的工作线程数，全局租约紧张时还可提前回收空闲槽。
 const MAX_WARM_SLOTS: usize = 4;
 const IDLE_TTL: Duration = Duration::from_secs(180);
 
@@ -52,9 +52,37 @@ struct WarmState {
 }
 
 /// 按站点维度复用 QuickJS 运行时，保留插件会话内短时缓存并在闲置/变更/故障时安全回收。
-#[derive(Default)]
 pub(super) struct WarmPool {
     state: Arc<Mutex<WarmState>>,
+}
+
+impl Default for WarmPool {
+    fn default() -> Self {
+        let state = Arc::new(Mutex::new(WarmState::default()));
+        crate::pool::EngineLease::register_pool(state.clone());
+        Self { state }
+    }
+}
+
+impl crate::pool::IdleEngines for Mutex<WarmState> {
+    fn retire_one(&self) -> bool {
+        let Ok(mut pool) = self.try_lock() else {
+            return false;
+        };
+        let Some(key) = pool
+            .entries
+            .iter()
+            .filter(|(_, entry)| !entry.in_use)
+            .min_by_key(|(_, entry)| entry.last_used)
+            .map(|(key, _)| key.clone())
+        else {
+            return false;
+        };
+        // Dropping the sender wakes recv_timeout. Do not join under the
+        // admission lock: the thread must acquire it to release its lease.
+        pool.entries.remove(&key);
+        true
+    }
 }
 
 impl WarmPool {
@@ -117,17 +145,8 @@ impl WarmPool {
             call.clone(),
             false,
         )?;
-        let result = execute_on_runtime(&mut engine, method, args, require_account, call.clone());
-        match result {
-            Ok(value) => {
-                engine.close(call.clone())?;
-                Ok(value)
-            }
-            Err(err) => {
-                drop(engine);
-                Err(err)
-            }
-        }
+        // execute_on_runtime already completes the durable flush on success.
+        execute_on_runtime(&mut engine, method, args, require_account, call.clone())
     }
 
     pub(super) fn invalidate(&self, key: &str) {
@@ -334,6 +353,7 @@ fn worker_main(
     rx: mpsc::Receiver<Job>,
 ) {
     let mut runtime: Option<SourceRuntime> = None;
+    let mut open = Some(open);
     loop {
         let job = match rx.recv_timeout(IDLE_TTL) {
             Ok(job) => job,
@@ -348,17 +368,18 @@ fn worker_main(
                 job.call.clone(),
             ),
             None => {
+                let open = open.take().expect("worker initializes only once");
                 let opened = NativeHost::registered_with_browser(
                     &open.root,
                     &open.key,
-                    open.domains.clone(),
-                    open.chat_domains.clone(),
+                    open.domains,
+                    open.chat_domains,
                     &open.sessions,
-                    open.transport.clone(),
+                    open.transport,
                     open.generation.as_deref(),
-                    open.browser.clone(),
+                    open.browser,
                 )
-                .map(|host| host.with_confirmation(open.confirmation.clone()))
+                .map(|host| host.with_confirmation(open.confirmation))
                 .and_then(|host| {
                     let host = Rc::new(host);
                     SourceRuntime::open(

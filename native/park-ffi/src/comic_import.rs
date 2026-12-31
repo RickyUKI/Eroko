@@ -337,10 +337,9 @@ impl ProgressStore {
             if io(owned.canonicalize())? != owned {
                 return Err(StorageError::Conflict);
             }
-            let actual: Value = serde_json::from_reader(io(File::open(crate::offline::asset(
-                &owned,
-                "pages.json",
-            )?))?)
+            let actual: Value = serde_json::from_reader(std::io::BufReader::new(io(File::open(
+                crate::offline::asset(&owned, "pages.json")?,
+            ))?))
             .map_err(|_| StorageError::Conflict)?;
             if actual != manifest {
                 return Err(StorageError::Conflict);
@@ -454,8 +453,9 @@ impl ProgressStore {
             if !manifest.is_file() || manifest.canonicalize().ok().as_ref() != Some(&manifest) {
                 return Err(StorageError::Conflict);
             }
-            let old: Value = serde_json::from_reader(io(File::open(manifest))?)
-                .map_err(|_| StorageError::InvalidDownload)?;
+            let old: Value =
+                serde_json::from_reader(std::io::BufReader::new(io(File::open(manifest))?))
+                    .map_err(|_| StorageError::InvalidDownload)?;
             let records = old["pages"]
                 .as_array()
                 .filter(|p| p.len() == count)

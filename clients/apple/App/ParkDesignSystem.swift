@@ -37,6 +37,18 @@ extension DisplayFold {
     #endif
 }
 
+extension View {
+    // Use the view's local coordinates. Keep one child identity across posture changes.
+    func parkFoldSafePane(alignment: Alignment = .center) -> some View {
+        GeometryReader { proxy in
+            let bounds = CGRect(origin: .zero, size: proxy.size)
+            let pane = DisplayFold.read(in: proxy)?.preferredPane(in: bounds) ?? bounds
+            self.frame(width: pane.width, height: pane.height, alignment: alignment)
+                .position(x: pane.midX, y: pane.midY)
+        }
+    }
+}
+
 // MARK: - Color & Tokens
 
 extension Color {
@@ -146,8 +158,10 @@ enum ParkPalette {
         #endif
     }
 
+    static func accentRGB(_ scheme: ColorScheme) -> UInt32 { scheme == .dark ? 0xD97757 : 0xC96442 }
+
     static func defaultAccent(_ scheme: ColorScheme) -> Color {
-        Color(parkRGB: scheme == .dark ? 0xD97757 : 0xC96442)
+        Color(parkRGB: accentRGB(scheme))
     }
 
     static func brandColor(_ hex: String?, fallback: Color = .accentColor) -> Color {
@@ -158,11 +172,7 @@ enum ParkPalette {
         guard let raw = hex?.trimmingCharacters(in: .whitespacesAndNewlines) else { return .white }
         let cleaned = raw.hasPrefix("#") ? String(raw.dropFirst()) : raw
         guard cleaned.count == 6 || cleaned.count == 8, let value = UInt32(cleaned, radix: 16) else { return .white }
-        let r = Double((value >> 16) & 255) / 255
-        let g = Double((value >> 8) & 255) / 255
-        let b = Double(value & 255) / 255
-        let luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b
-        return luminance > 0.62 ? Color(parkRGB: 0x1F1E1C) : .white
+        return ParkContrast.prefersBlack(rgb: value) ? .black : .white
     }
 
     static let scrim = Color.black.opacity(0.64)
@@ -213,7 +223,16 @@ enum ParkPalette {
         dismissTask?.cancel()
         let item = ToastItem(message: message, actionTitle: actionTitle, action: action)
         current = item
-        let duration: UInt64 = actionTitle == nil ? 2_800_000_000 : 4_200_000_000
+        #if os(iOS)
+        let reading = UIAccessibility.isVoiceOverRunning
+        #else
+        let reading = NSWorkspace.shared.isVoiceOverEnabled
+        #endif
+        if reading {
+            AccessibilityNotification.Announcement([message, actionTitle].compactMap { $0 }.joined(separator: ", ")).post()
+        }
+        let duration: UInt64 = reading ? (actionTitle == nil ? 7_000_000_000 : 15_000_000_000)
+            : (actionTitle == nil ? 2_800_000_000 : 4_200_000_000)
         dismissTask = Task { [weak self] in
             do { try await Task.sleep(nanoseconds: duration) } catch { return }
             guard let self, self.current?.id == item.id else { return }
@@ -242,6 +261,7 @@ enum ParkPalette {
                 }
                 .padding(.horizontal, ParkGap.page)
                 .padding(.bottom, ParkGap.l)
+                .parkFoldSafePane(alignment: .bottom)
                 .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
             }
         }
@@ -445,7 +465,7 @@ enum ParkAspect {
         let primary = address.trimmingCharacters(in: .whitespacesAndNewlines)
         return ParkImageKey(session: session.artworkID, source: source,
                      address: primary.isEmpty ? fallbackAddress?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "" : primary,
-                     size: min(maxDecodeSize, targetPixels), revision: artwork.revision)
+                     size: min(maxDecodeSize, targetPixels), revision: artwork.revision(for: source))
     }
 
     private var shouldBlur: Bool { globalBlur || coverBlurred }
@@ -475,12 +495,12 @@ enum ParkAspect {
                     if let rank {
                         Text("#\(rank)")
                             .font(.caption2.weight(.semibold).monospacedDigit())
-                            .foregroundColor(.white)
+                            .foregroundColor(rank <= 3 && ParkContrast.prefersBlack(rgb: ParkPalette.accentRGB(scheme)) ? .black : .white)
                             .padding(.horizontal, 6)
                             .padding(.vertical, 3)
                             .background(
                                 RoundedRectangle(cornerRadius: ParkRadii.tiny, style: .continuous)
-                                    .fill(rank <= 3 ? Color.accentColor : ParkPalette.scrim)
+                                    .fill(rank <= 3 ? ParkPalette.defaultAccent(scheme) : ParkPalette.scrim)
                             )
                             .padding(6)
                     } else if let badge, !badge.isEmpty {
@@ -1095,6 +1115,13 @@ enum ParkWorkMetadata {
     }
 }
 
+private func workAccessibilityValue(_ work: SiteWork, rank: Int?, favorite: Bool, fraction: Double?,
+                                    tr: (String) -> String) -> String {
+    let values: [String?] = [rank.map { tr("第 {rank} 名").replacingOccurrences(of: "{rank}", with: String($0)) }, work.badge, ParkAspect.formatDuration(work.duration),
+        favorite ? tr("已收藏") : nil, fraction.flatMap { $0 > 0 ? min($0, 1).formatted(.percent) : nil }]
+    return values.compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ", ")
+}
+
 @MainActor struct ParkWorkCard: View {
     let session: ProgressSession
     let library: SourceLibrary
@@ -1140,6 +1167,11 @@ enum ParkWorkMetadata {
                     progress: progressFraction,
                     liveMode: isLive
                 )
+                .overlay {
+                    if isLive && !framed {
+                        Color.clear.accessibilityElement().accessibilityLabel(Text(verbatim: work.title.isEmpty ? tr("直播") : work.title))
+                    }
+                }
                 if !isLive || framed {
                     VStack(alignment: .leading, spacing: 3) {
                         Group {
@@ -1174,6 +1206,9 @@ enum ParkWorkMetadata {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .onChange(of: status?.favorite) { localFavorite = nil }
+        .accessibilityValue(Text(verbatim: workAccessibilityValue(work, rank: rank, favorite: favoriteActive,
+            fraction: status?.progress.map { Double($0.fraction) }, tr: tr)))
         .modifier(ParkWorkContextMenu(
             session: session, library: library, site: site, work: work,
             isFavorite: favoriteActive, tr: tr, openDetail: onOpen,
@@ -1310,6 +1345,9 @@ enum ParkWorkMetadata {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .onChange(of: status?.favorite) { localFavorite = nil }
+        .accessibilityValue(Text(verbatim: workAccessibilityValue(work, rank: rank, favorite: favoriteActive,
+            fraction: status?.progress.map { Double($0.fraction) }, tr: tr)))
         .modifier(ParkWorkContextMenu(
             session: session, library: library, site: site, work: work,
             isFavorite: favoriteActive, tr: tr, openDetail: onOpen,

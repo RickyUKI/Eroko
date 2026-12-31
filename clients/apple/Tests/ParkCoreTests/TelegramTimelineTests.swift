@@ -86,7 +86,23 @@ final class TelegramTimelineTests: XCTestCase {
             await img.decode();
           }
           """, arguments: [:], in: nil, contentWorld: .page)
+        _ = try await view.callAsyncJavaScript("""
+          globalThis.encodes = 0;
+          const encode = HTMLCanvasElement.prototype.toDataURL;
+          HTMLCanvasElement.prototype.toDataURL = function(...args) {
+            globalThis.encodes++;
+            return encode.apply(this, args);
+          };
+          """, arguments: [:], in: nil, contentWorld: .defaultClient)
+        for operation in ["ready", "attachment", "ready"] {
+            let result = try await TelegramWeb.sample(in: view, chat: channel, profileID: nil, operation: operation,
+                                                      mid: "8", index: 0, isVideo: false)
+            XCTAssertEqual(result, "yes")
+        }
         let messages = try await TelegramWeb.timeline(in: view, chat: channel, profileID: nil)
+        let encodes = try await view.callAsyncJavaScript("return globalThis.encodes", arguments: [:], in: nil,
+                                                         contentWorld: .defaultClient)
+        XCTAssertEqual(encodes as? Int, 2)
         XCTAssertEqual(messages.map(\.id), ["8", "4"])
         let latest = try XCTUnwrap(messages.first)
         XCTAssertEqual(latest.text, "One\nTwo")
@@ -132,6 +148,14 @@ final class TelegramTimelineTests: XCTestCase {
           </div>
           """
         let view = try await document(bubble(9, "video", attachment: attachment), route: "-42")
+        for operation in ["ready", "attachment"] {
+            let status = try await TelegramWeb.sample(in: view, chat: channel, profileID: nil, operation: operation,
+                                                      mid: "9", index: 0, isVideo: true)
+            XCTAssertEqual(status, "yes")
+        }
+        let wrongType = try await TelegramWeb.sample(in: view, chat: channel, profileID: nil, operation: "attachment",
+                                                      mid: "9", index: 0, isVideo: false)
+        XCTAssertEqual(wrongType, "[]")
         let messages = try await TelegramWeb.timeline(in: view, chat: channel, profileID: nil)
         XCTAssertEqual(messages.first?.media.first?.isVideo, true)
         XCTAssertNil(messages.first?.media.first?.thumbnail)
@@ -149,8 +173,24 @@ final class TelegramTimelineTests: XCTestCase {
         XCTAssertEqual(checked as? Bool, true)
     }
 
+    @MainActor func testEmptyMessageWaitsAndPreviousPeerRequiresPublicLink() async throws {
+        let view = try await document(bubble(6))
+        let ready = try await TelegramWeb.sample(in: view, chat: channel, profileID: nil, operation: "ready")
+        XCTAssertEqual(ready, "[]")
+        let stale = try await TelegramWeb.chatTarget(in: view, profileID: nil, localOnly: true, previousPeer: channel.id)
+        XCTAssertEqual(stale, .unavailable)
+        _ = try await view.callAsyncJavaScript("document.querySelector('.message').textContent = 'News';",
+                                              arguments: [:], in: nil, contentWorld: .page)
+        let populated = try await TelegramWeb.sample(in: view, chat: channel, profileID: nil, operation: "ready")
+        XCTAssertEqual(populated, "yes")
+    }
+
     @MainActor func testProtectedChatWrongAccountStalePeerAndInvitationAreRejected() async throws {
         let view = try await document(bubble(2, "no-forwards", text: "Protected"))
+        do {
+            _ = try await TelegramWeb.sample(in: view, chat: channel, profileID: nil, operation: "attachment", mid: "2")
+            XCTFail("Expected denied attachment")
+        } catch SourceFailure.AccessDenied {}
         try await assertDenied(view, chat: channel)
         do {
             _ = try await TelegramWeb.timeline(in: view, chat: channel)

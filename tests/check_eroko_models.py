@@ -7,6 +7,8 @@ app = Path(__file__).resolve().parents[1] / "clients/apple/App"
 reader = (app / "NovelScrollView.swift").read_text()
 discovery = (app / "NextDiscovery.swift").read_text()
 feed = (app / "ErokoFeed.swift").read_text()
+charts = (app / "ChartPage.swift").read_text()
+options = (app.parent / "Sources/ParkCore/SiteBrowseOptions.swift").read_text()
 
 
 def snippet(name, source=reader):
@@ -17,8 +19,17 @@ swift = (app / "ErokoBudget.swift").read_text() + "\n" + snippet("NovelScrollSte
 swift += "\n" + snippet("DiscoveryRefresh", discovery)
 swift += """
 struct SiteWork: Equatable { let id: String }
-struct SiteWorkPage { let cursor: String?; let hasNext: Bool }
+struct SiteWorkPage {
+    let cursor: String?
+    let hasNext: Bool
+    var items = [SiteWork]()
+    var receivedCount = 0
+}
+public enum PluginOptionValue { case number(Decimal), text(String) }
+enum SiteReadError: Error { case malformed }
 """
+swift += options[options.index("public struct SiteCommonRule:"):options.index("public struct SiteFilterQuery:")]
+swift += snippet("FilterNumberDraft", charts) + "\n" + snippet("RankingFeed", charts) + "\n"
 swift += snippet("DiscoveryWindow", discovery)
 swift += """
 import Observation
@@ -74,6 +85,25 @@ var directory = DiscoveryRefresh(revision: 6, visible: [])
 directory.catalog(false)
 precondition(directory.message == "刷新失败，请重试")
 print("Discovery refresh checks passed")
+var ranking = RankingFeed()
+ranking.receive(SiteWorkPage(cursor: "p1", hasNext: true, items: firstPage, receivedCount: 3), replacing: true)
+precondition(ranking.more && !ranking.paused && ranking.offset == 3 && ranking.entries.count == 2)
+ranking.receive(SiteWorkPage(cursor: "p2", hasNext: true, items: firstPage, receivedCount: 2), replacing: false)
+precondition(ranking.more && ranking.paused && ranking.offset == 5 && ranking.entries.count == 2)
+ranking.receive(SiteWorkPage(cursor: "p2", hasNext: true, items: [], receivedCount: 0), replacing: false)
+precondition(!ranking.more)
+ranking.receive(SiteWorkPage(cursor: "p1", hasNext: true, items: firstPage, receivedCount: 2), replacing: true)
+precondition(ranking.more && !ranking.paused && ranking.offset == 2 && ranking.page == 2)
+let rule = try JSONDecoder().decode(SiteCommonRule.self, from: Data(#"{"range":true}"#.utf8))
+let decimal = FilterNumberDraft.normalized(" ３,５ ", locale: Locale(identifier: "fr_FR"))
+precondition(decimal == "3.5")
+precondition(FilterNumberDraft.issue("duration", fields: ["min":decimal], rule: rule) == nil)
+precondition(FilterNumberDraft.issue("score", fields: ["min":"-2"], rule: rule) == nil)
+precondition(FilterNumberDraft.issue("likes", fields: ["min":decimal], rule: rule) == "请输入有效的整数")
+precondition(FilterNumberDraft.issue("pages", fields: ["min":"-1"], rule: rule) == "请输入有效的非负数")
+precondition(FilterNumberDraft.issue("duration", fields: ["min":"5", "max":"4"], rule: rule) == "最小值不能大于最大值")
+precondition(FilterNumberDraft.issue("duration", fields: ["min":"??"], rule: rule) == "请输入有效的数字")
+print("Chart pagination and filter checks passed")
 @MainActor func checkSiteRefresh() async {
     let model = SiteFeedModel()
     let session = ProgressSession()
@@ -147,6 +177,36 @@ precondition(ErokoBudget.pixels(size: CGSize(width: 100, height: 140), scale: 3,
 precondition(ErokoBudget.pixels(size: CGSize(width: 1024, height: 1024), scale: 3, limit: 640) == 640)
 precondition((24 << 20 ... 96 << 20).contains(ErokoBudget.artworkBytes))
 print("Anchor and artwork budget checks passed")
+"""
+novel = (app / "NovelReader.swift").read_text()
+preferences = (app.parent / "Sources/ParkCore/ProgressSession.swift").read_text()
+swift += "\nimport CoreText\n"
+swift += preferences[preferences.index("public struct NovelPreferences:"):preferences.index("public enum NovelStyleChange:")]
+swift += novel[novel.index("private struct NovelPage {"):novel.index("@MainActor\nprivate final class NovelSpeech")]
+swift += novel[novel.index("private struct NovelSpread {"):novel.index("@MainActor struct ReaderChapterDirectory")]
+swift += r"""
+@MainActor private func verifyNovelLayout() throws {
+    let text = String(repeating: "中文 ABC 🙏🏾 العربية. A test paragraph with a line break.\n", count: 320) as NSString
+    let style = try JSONDecoder().decode(NovelPreferences.self, from: Data("{}".utf8))
+    let cache = NovelPageCache()
+    let box = CGSize(width: 276, height: 530)
+    for columns in [1, 2] {
+        for font: CGFloat in [12, 24, 42] {
+            var cursor = 0
+            while cursor < text.length {
+                let page = cache.current(text, cursor: cursor, box: box, font: font, style: style, columns: columns)
+                precondition(page.start == cursor && page.next > cursor && page.next <= text.length)
+                precondition(page.pages.count == columns || page.next == text.length)
+                precondition(page.content == text.substring(with: NSRange(location: cursor, length: page.next - cursor)))
+                let previous = cache.previous(text, cursor: page.next, box: box, font: font, style: style, columns: columns)
+                precondition(previous == cursor)
+                cursor = page.next
+            }
+        }
+    }
+    print("Novel single and facing pages, UTF-16 offsets and reverse turns passed")
+}
+try await verifyNovelLayout()
 """
 with tempfile.TemporaryDirectory() as directory:
     script = Path(directory) / "models.swift"

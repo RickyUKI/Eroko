@@ -37,11 +37,9 @@ import ImageIO
   @State private var retry=0
   @State private var loaded:CueRequest?
   @State private var highlighted: Int?
-  // Resolve the most recent cue once on request. Do not re-evaluate the
-  // complete transcript on every tick of the playback clock.
+  @State private var following = true
   private func nearestCue() -> Int? {
-    let time = now()
-    return cues.indices.last { cues[$0].startMs <= time } ?? cues.indices.first
+    cues.voiceCueIndex(at: now(), includeExpired: true) ?? cues.indices.first
   }
   private var shown:[VoiceNode]{state.joined ? tracks:tracks.filter{$0.id==current}}
   private var currentSection:VoiceNode?{shown.first{$0.id==selected} ?? shown.first{$0.id==current} ?? shown.first}
@@ -61,7 +59,7 @@ import ImageIO
           Spacer()
           Button {
             guard let index = nearestCue() else { return }
-            highlighted = index
+            following = true
             proxy.scrollTo(index, anchor: .center)
           } label: { TransportIcon(symbol: "scope", active: true) }
             .parkRoundButton().accessibilityLabel(Text(tr("当前曲目") + " · " + tr("字幕")))
@@ -113,16 +111,28 @@ import ImageIO
             else if failed { Button(tr("重试")) { retry += 1 }.parkSecondary() }
             else if loaded == request && !cues.isEmpty {
               ForEach(cues.indices, id: \.self) { index in
-                VoiceCueRow(cue: cues[index], seek: { select(request.track, $0) }, highlighted: index == highlighted).id(index)
+                VoiceCueRow(cue: cues[index], seek: {
+                  following = true
+                  select(request.track, $0)
+                }, highlighted: index == highlighted).id(index)
               }
             } else {
               ParkEmptyState(icon: "captions.bubble", title: tr("暂无内容"), detail: tr("字幕"))
             }
           }.padding(ParkGap.page).frame(maxWidth: 680).frame(maxWidth: .infinity)
         }
+        .simultaneousGesture(DragGesture(minimumDistance: 12).onChanged { _ in following = false })
+        .task(id: loaded) {
+          guard let loaded, loaded == request, loaded.track == current else { return }
+          await followVoiceCues(cues, now: now) { index in
+            highlighted = index
+            if following, let index { proxy.scrollTo(index, anchor: .center) }
+          }
+        }
       }
     }.tint(NextTheme.tint(scheme)).nextCanvas().task(id:request){
       highlighted = nil
+      following = true
       cues=[];loaded=nil;failed=false;wait=false
       guard let node else{return}
       wait=true
@@ -143,6 +153,18 @@ import ImageIO
   }
 }
 
+/// Move only when the active cue changes. A manual scroll stops automatic
+/// scrolling without stopping the clock or changing the active line.
+@MainActor private func followVoiceCues(_ cues: [VoiceCue], now: () -> Int64, changed: (Int?) -> Void) async {
+  guard !cues.isEmpty else { return }
+  var last: Int?
+  while !Task.isCancelled {
+    let index = cues.voiceCueIndex(at: now())
+    if index != last { changed(index); last = index }
+    do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
+  }
+}
+
 private struct VoiceCueRow: View {
   let cue: VoiceCue
   let seek: ((Int64) -> Void)?
@@ -154,14 +176,20 @@ private struct VoiceCueRow: View {
       Text(voiceTime(Double(cue.startMs) / 1000)).font(.caption.bold().monospacedDigit())
         .fixedSize().foregroundStyle(NextTheme.tint(scheme))
       Text(verbatim: cue.text).multilineTextAlignment(.leading).frame(maxWidth: .infinity, alignment: .leading)
-      if seek != nil { Image(systemName: "play.fill").font(.caption).foregroundStyle(.secondary) }
+      if seek != nil {
+        Image(systemName: highlighted ? "waveform" : "play.fill").font(.caption)
+          .foregroundStyle(.secondary).accessibilityHidden(true)
+      }
     }.frame(minHeight: 44).padding(.horizontal, 14).padding(.vertical, 6)
       .background(highlighted ? NextTheme.tint(scheme).opacity(0.13) : NextTheme.paper(scheme), in: RoundedRectangle(cornerRadius: 16))
       .contentShape(Rectangle())
   }
 
   var body: some View {
-    if let seek { Button { seek(cue.startMs) } label: { label }.buttonStyle(.plain) }
+    if let seek {
+      Button { seek(cue.startMs) } label: { label }.buttonStyle(.plain)
+        .accessibilityAddTraits(highlighted ? .isSelected : [])
+    }
     else { label.textSelection(.enabled) }
   }
 }
@@ -620,32 +648,64 @@ enum VoiceScriptPage {
   let tr: (String) -> String
   let dismiss: () -> Void
   let seek: ((Int64) -> Void)?
+  var now: (() -> Int64)? = nil
+  var preloaded: [VoiceCue]? = nil
+  var loaded: (([VoiceCue]) -> Void)? = nil
   @State private var attempt = 0
   @State private var cues: [VoiceCue]?
   @State private var failed = false
+  @State private var highlighted: Int?
+  @State private var following = true
 
   var body: some View {
-    VStack(spacing: 0) {
-      ParkTitleBar(backTitle: tr("返回"), title: tr("字幕"), back: dismiss)
-      ScrollView {
-        LazyVStack(alignment: .leading, spacing: 10) {
-          Label(node.name, systemImage: "captions.bubble.fill").font(.headline).padding(.vertical, 8)
-          if let cues {
-            if cues.isEmpty { ParkEmptyState(icon: "captions.bubble", title: tr("暂无内容")) }
-            ForEach(cues.indices, id: \.self) { index in
-              VoiceCueRow(cue: cues[index], seek: seek.map { action in
-                { value in action(value); dismiss() }
-              })
-            }
-          } else if failed {
-            Button(tr("重试")) { attempt += 1 }.parkSecondary()
-          } else { ProgressView().frame(maxWidth: .infinity) }
-        }.padding(ParkGap.page).frame(maxWidth: 680).frame(maxWidth: .infinity)
+    ScrollViewReader { proxy in
+      VStack(spacing: 0) {
+        HStack {
+          ParkBack(tr("返回"), action: dismiss).keyboardShortcut(.cancelAction)
+          Text(tr("字幕")).font(.headline).frame(maxWidth: .infinity).accessibilityAddTraits(.isHeader)
+          if let now {
+            Button {
+              following = true
+              if let cues, !cues.isEmpty {
+                proxy.scrollTo(cues.voiceCueIndex(at: now(), includeExpired: true) ?? 0, anchor: .center)
+              }
+            } label: { TransportIcon(symbol: "scope", active: following) }
+              .parkRoundButton().accessibilityLabel(Text(tr("当前曲目") + " · " + tr("字幕")))
+              .disabled(cues?.isEmpty != false)
+          }
+        }.parkHeader()
+        ScrollView {
+          LazyVStack(alignment: .leading, spacing: 10) {
+            Label(node.name, systemImage: "captions.bubble.fill").font(.headline).padding(.vertical, 8)
+            if let cues {
+              if cues.isEmpty { ParkEmptyState(icon: "captions.bubble", title: tr("暂无内容")) }
+              ForEach(cues.indices, id: \.self) { index in
+                VoiceCueRow(cue: cues[index], seek: seek.map { action in
+                  { value in following = true; action(value) }
+                }, highlighted: index == highlighted).id(index)
+              }
+            } else if failed {
+              Button(tr("重试")) { attempt += 1 }.parkSecondary()
+            } else { ProgressView().frame(maxWidth: .infinity) }
+          }.padding(ParkGap.page).frame(maxWidth: 680).frame(maxWidth: .infinity)
+        }
+        .simultaneousGesture(DragGesture(minimumDistance: 12).onChanged { _ in following = false })
+        .task(id: cues != nil) {
+          guard let now, let cues else { return }
+          await followVoiceCues(cues, now: now) { index in
+            highlighted = index
+            if following, let index { proxy.scrollTo(index, anchor: .center) }
+          }
+        }
       }
     }.nextCanvas().task(id: attempt) {
+      if let preloaded { cues = preloaded; return }
       do {
         failed = false
-        cues = try await session.voiceCues(library, key: key, node: node.id)
+        let result = try await session.voiceCues(library, key: key, node: node.id)
+        try Task.checkCancellation()
+        cues = result
+        loaded?(result)
       } catch { if !Task.isCancelled { failed = true } }
     }
   }
@@ -680,8 +740,19 @@ enum VoiceScriptPage {
             self.selected = track
           }).id(current)
       } else if failed {
-        ParkBack(tr("返回"), action: back)
-        Button(tr("重试")) { attempt += 1 }
+        VStack(spacing: 0) {
+          ParkTitleBar(backTitle: tr("返回"), title: tr("音声"), back: back)
+            .keyboardShortcut(.cancelAction)
+          ScrollView {
+            VStack(spacing: 16) {
+              ParkEmptyState(icon: "headphones", title: tr("媒体播放失败"))
+              Button { attempt += 1 } label: {
+                Label(tr("重试"), systemImage: "arrow.clockwise")
+              }.parkPrimary().controlSize(.large)
+            }.padding(24).frame(maxWidth: 480).nextTransportPanel().padding()
+              .frame(maxWidth: .infinity)
+          }
+        }.parkFoldSafePane().nextCanvas()
       } else { ProgressView() }
     }.task(id: attempt) {
       guard folder == nil else { return }

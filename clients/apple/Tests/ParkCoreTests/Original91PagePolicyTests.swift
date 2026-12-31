@@ -62,6 +62,22 @@ final class Original91PagePolicyTests: XCTestCase {
     XCTAssertEqual(rules.access("https://challenges.cloudflare.com/widget", "document"), .allowed)
   }
 
+  @MainActor func testCompiledRulesReuseOnlyIdenticalPolicies() async throws {
+    let another = try XCTUnwrap(URL(string: "https://91porn.com/view_video.php?viewkey=Other123"))
+    let first = try await SitePagePolicy.original91(work).compiledResourceRules()
+    let second = try await SitePagePolicy.original91(another).compiledResourceRules()
+    let verification = try await SitePagePolicy.verification(work).compiledResourceRules()
+    XCTAssertTrue(first === second)
+    XCTAssertNotEqual(first.identifier, verification.identifier)
+    XCTAssertFalse(first.identifier.contains("Test123"))
+    XCTAssertFalse(first.identifier.contains("91porn"))
+    let invalid = try XCTUnwrap(URL(string: "https://91porn.com/account"))
+    do {
+      _ = try await SitePagePolicy.original91(invalid).compiledResourceRules()
+      XCTFail("Previously cached rules must not authorize another URL")
+    } catch SiteReadError.malformed {}
+  }
+
   @MainActor func testOriginalRulesCompileInWebKit() async throws {
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)

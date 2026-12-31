@@ -122,6 +122,17 @@ private final class NovelSpeech: NSObject, ObservableObject, PlaybackOwner,
   private var rate: Float = 0.5
   private var follow: ((Int32) -> Void)?
   private var lastFollow = Date.distantPast
+  @Published private(set) var active = false
+  @Published private(set) var paused = false
+
+  func togglePause() {
+    guard active else { return }
+    if paused {
+      if synthesizer.continueSpeaking() { paused = false }
+    } else if synthesizer.pauseSpeaking(at: .immediate) {
+      paused = true
+    }
+  }
 
   override init() {
     super.init()
@@ -134,6 +145,7 @@ private final class NovelSpeech: NSObject, ObservableObject, PlaybackOwner,
     stop()
     guard from >= 0, from < text.length else { return }
     try PlaybackFocus.shared.claim(self, spoken: true)
+    active = true
     source=text;end=from;rate=Float(min(0.8,max(0.2,speed)));self.follow=follow;lastFollow = .distantPast
     next()
   }
@@ -148,6 +160,8 @@ private final class NovelSpeech: NSObject, ObservableObject, PlaybackOwner,
   }
   func stop() { interrupt() }
   func interrupt() {
+    if active { active = false }
+    if paused { paused = false }
     current = nil
     source=nil;follow=nil
     synthesizer.stopSpeaking(at: .immediate)
@@ -226,6 +240,7 @@ private enum NovelNotePanel: String, Identifiable {
   @Environment(\.colorScheme) private var colors
   @State private var query = ""
   @State private var results: [ChapterMatch] = []
+  @FocusState private var searchFocused: Bool
   @State private var completed: Request?
   private struct Request: Equatable {
     let query: String
@@ -238,6 +253,7 @@ private enum NovelNotePanel: String, Identifiable {
       ParkTitleBar(backTitle: tr("取消"), title: tr("本章搜索"), back: close)
         .keyboardShortcut(.cancelAction)
       ParkSearchField(title: tr("搜索正文"), text: $query, clearTitle: tr("清除"), submit: {})
+        .focused($searchFocused).onAppear { searchFocused = true }
         .padding(.horizontal, ParkGap.page)
       if !query.isEmpty && completed == request && results.isEmpty {
         ParkEmptyState(icon: "magnifyingglass", title: tr("没有结果"))
@@ -274,32 +290,136 @@ private enum NovelNotePanel: String, Identifiable {
   }
 }
 
-// Keep a single page on the main actor. A replacement presentation installs
+private struct NovelSpread {
+  let start: Int
+  let pages: [NovelPage]
+  var next: Int { pages.last?.next ?? start }
+  var content: String { pages.map(\.content).joined() }
+}
+
+// Keep one visible spread on the main actor. A replacement presentation installs
 // a new immutable NSString. Control visibility and speech ticks reuse CTLines.
 @MainActor private final class NovelPageCache {
   private struct Layout: Equatable {
-    let cursor: Int
+    let columns: Int
     let box: CGSize
     let fontSize: CGFloat
     let face: String?
     let bold, indent, justify: Bool?
     let spacing, lineHeight, paragraphGap: Double?
   }
-  private var last: (text: NSString, layout: Layout, start: Int, page: NovelPage)?
+  private var last: (text: NSString, layout: Layout, cursor: Int, spread: NovelSpread)?
+  // Paragraph gaps and line breaks are not symmetric when measured backwards.
+  // Keep only offsets for recent turns so Previous returns to the exact page.
+  private var starts = [(start: Int, end: Int)]()
 
   func current(_ text: NSString, cursor: Int, box: CGSize, font: CGFloat,
-               style: NovelPreferences?) -> (Int, NovelPage) {
-    let layout = Layout(cursor: cursor, box: box, fontSize: font, face: style?.novelFont,
+               style: NovelPreferences?, columns: Int = 1) -> NovelSpread {
+    let layout = Layout(columns: columns, box: box, fontSize: font, face: style?.novelFont,
                         bold: style?.novelBold, indent: style?.novelIndent, justify: style?.novelJustify,
                         spacing: style?.novelLetterSpacing, lineHeight: style?.novelLineHeight,
                         paragraphGap: style?.novelParagraphGap)
-    if let last, last.text === text, last.layout == layout { return (last.start, last.page) }
-    let start = cursor > 0 && cursor == text.length
-      ? NovelPage(text: text, cursor: cursor, box: box, fontSize: font, style: style, backwards: true).next
+    if let last, last.text === text, last.layout == layout {
+      if last.cursor == cursor { return last.spread }
+    } else {
+      starts.removeAll(keepingCapacity: true)
+    }
+    let start = cursor == text.length
+      ? previous(text, cursor: cursor, box: box, font: font, style: style, columns: columns)
       : cursor
-    let page = NovelPage(text: text, cursor: start, box: box, fontSize: font, style: style)
-    last = (text, layout, start, page)
-    return (start, page)
+    var pages = [NovelPage(text: text, cursor: start, box: box, fontSize: font, style: style)]
+    if columns == 2, pages[0].next < text.length {
+      pages.append(NovelPage(text: text, cursor: pages[0].next, box: box, fontSize: font, style: style))
+    }
+    let spread = NovelSpread(start: start, pages: pages)
+    if spread.next > start {
+      starts.append((start, spread.next))
+      if starts.count > 64 { starts.removeFirst() }
+    }
+    last = (text, layout, cursor, spread)
+    return spread
+  }
+
+  func previous(_ text: NSString, cursor: Int, box: CGSize, font: CGFloat,
+                style: NovelPreferences?, columns: Int) -> Int {
+    if let hit = starts.last(where: { $0.end == cursor }) { return hit.start }
+    var position = cursor
+    for _ in 0..<columns where position > 0 {
+      position = NovelPage(text: text, cursor: position, box: box, fontSize: font,
+                           style: style, backwards: true).next
+    }
+    return position
+  }
+}
+
+@MainActor struct ReaderChapterDirectory: View {
+  let chapters: [OfflineChapter]
+  let currentID: String
+  let tr: (String) -> String
+  let close: () -> Void
+  let goToChapter: (String) -> Void
+  @Environment(\.colorScheme) private var colors
+  @State private var chapterFilter = ""
+  @State private var descending = false
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 0) {
+      ParkTitleBar(backTitle: tr("取消"), title: tr("章节目录"), back: close)
+        .keyboardShortcut(.cancelAction)
+      HStack(spacing: 10) {
+        ParkSearchField(title: tr("搜索章节"), text: $chapterFilter, clearTitle: tr("清除"), submit: {})
+        Button { descending.toggle() } label: {
+          ParkControlIcon(symbol: descending ? "arrow.down" : "arrow.up")
+        }.parkRoundButton().accessibilityLabel(Text(tr("倒序"))).accessibilityAddTraits(descending ? .isSelected : [])
+      }.padding(.horizontal, ParkGap.page)
+      let matches = chapters.filter { chapterFilter.isEmpty || $0.title.localizedCaseInsensitiveContains(chapterFilter) }
+      if matches.isEmpty { ParkEmptyState(icon: "magnifyingglass", title: tr("没有结果")) }
+      ScrollViewReader { proxy in
+        List(descending ? Array(matches.reversed()) : matches, id: \.id) { chapter in
+          let current = chapter.id == currentID
+          Button { goToChapter(chapter.id) } label: {
+            HStack(spacing: 12) {
+              Image(systemName: current ? "book.fill" : "doc.text").frame(width: 24)
+                .foregroundStyle(current ? NextTheme.tint(colors) : Color.secondary)
+              Text(chapter.title).font(.body.weight(current ? .bold : .regular))
+                .multilineTextAlignment(.leading).frame(maxWidth: .infinity, alignment: .leading)
+              if current { Image(systemName: "checkmark.circle.fill").foregroundStyle(NextTheme.tint(colors)) }
+            }.frame(minHeight: 44).contentShape(Rectangle())
+          }.buttonStyle(.plain).parkListRow().accessibilityAddTraits(current ? .isSelected : []).id(chapter.id)
+        }.parkInsetList().onAppear { proxy.scrollTo(currentID, anchor: .center) }
+      }
+    }.nextCanvas()
+    #if os(macOS)
+      .frame(minWidth: 480, minHeight: 320)
+    #endif
+  }
+}
+
+/// Updating preferences writes to disk. Commit one value per drag.
+private struct NovelLightSlider: View {
+  let title: String
+  let value: Double
+  let limit: Double
+  let save: (Double) -> Void
+  @State private var preview: Double?
+
+  var body: some View {
+    VStack(spacing: 4) {
+      LabeledContent(title, value: (preview ?? value).formatted(.percent.precision(.fractionLength(0))))
+      Slider(value: Binding(get: { preview ?? value }, set: { preview = $0 }), in: 0...limit, step: 0.05) {
+        Text(title)
+      } onEditingChanged: { dragging in
+        if !dragging, let preview { save(min(limit, preview)); self.preview = nil }
+      }.labelsHidden()
+       .accessibilityValue(Text(preview ?? value, format: .percent.precision(.fractionLength(0))))
+       .accessibilityAdjustableAction { direction in
+         switch direction {
+         case .increment: save(min(limit, value + 0.05))
+         case .decrement: save(max(0, value - 0.05))
+         @unknown default: break
+         }
+       }
+    }
   }
 }
 
@@ -316,8 +436,9 @@ private enum NovelNotePanel: String, Identifiable {
   var changeChapter: ((ChapterKey) -> Void)?
   @Binding var navigationAnchor: NovelReaderAnchor?
   @State private var showingDirectory = false
-  @State private var chapterFilter = ""
-  @State private var descending = false
+  @State private var showingAppearance = false
+  @State private var selectedText: NSRange?
+  @State private var scrollCommands = NovelScrollCommands()
   @State private var document: NovelDocument?
   @State private var view: NovelPresentation?
   @State private var text: NSString = ""
@@ -328,6 +449,7 @@ private enum NovelNotePanel: String, Identifiable {
   @State private var fontSize = 22.0
   @State private var style: NovelPreferences?
   @State private var viewport: CGSize = .zero
+  @State private var pageColumns = 1
   @ScaledMetric(relativeTo: .body) private var fontScale: CGFloat = 1
   @State private var searchingChapter = false
   @State private var controls = true
@@ -356,9 +478,11 @@ private enum NovelNotePanel: String, Identifiable {
     work.chapters.first(where: { $0.id == key.chapterId })?.title ?? work.title
   }
   private var chapterIndex: Int? { work.chapters.firstIndex { $0.id == key.chapterId } }
-  private var readingPalette:(CGColor,CGColor) {
+  private var readingPalette: (CGColor, CGColor) { palette(for: style?.novelTheme ?? "paper") }
+
+  private func palette(for theme: String) -> (CGColor, CGColor) {
     func rgb(_ code:Int)->CGColor {CGColor(srgbRed:CGFloat((code>>16)&255)/255,green:CGFloat((code>>8)&255)/255,blue:CGFloat(code&255)/255,alpha:1)}
-    switch style?.novelTheme ?? "paper" {
+    switch theme {
     case "white":return(rgb(0xffffff),rgb(0x252525))
     case "green":return(rgb(0xcce2cb),rgb(0x243429))
     case "dark":return(rgb(0x191919),rgb(0xbcb7ad))
@@ -381,32 +505,125 @@ private enum NovelNotePanel: String, Identifiable {
   var body: some View {
     readerLifecycle
       .sheet(isPresented:$seeking){ progressSheet }
-      .sheet(isPresented:$showingDirectory){ directorySheet }
-      .sheet(isPresented:$searchingChapter){ searchSheet }
-      .sheet(item:$notePanel){ panel in notesSheet(panel) }
-  }
-  // Text margins are independent of control margins. A large reading margin
-  // must not squeeze the back button or place the toolbar over the first line.
-  private var readerContent: some View {
-    VStack(alignment: .leading, spacing: 8) {
-      readerHeader.padding(.horizontal, ParkGap.page)
-      #if os(iOS)
-      if controls && orientationDenied {
-        Text(tr("当前窗口的方向由系统管理")).font(.caption)
-          .foregroundStyle(.secondary).padding(.horizontal, ParkGap.page)
+      .sheet(isPresented: $showingDirectory) {
+        ReaderChapterDirectory(chapters: work.chapters, currentID: key.chapterId, tr: tr,
+                               close: { showingDirectory = false }, goToChapter: goToChapter)
       }
-      #endif
-      VStack(alignment: .leading, spacing: 6) {
-        readerFailure
-        readerPages
-      }.padding(.horizontal, CGFloat(min(48, max(8, style?.novelMargin ?? 16))))
+      .sheet(isPresented: $showingAppearance) { appearanceSheet }
+      .sheet(isPresented:$searchingChapter){ searchSheet }
+      .sheet(item: $notePanel, onDismiss: { selectedText = nil }) { panel in notesSheet(panel) }
+  }
+  private var scrolling: Bool { (style?.novelMode ?? "scroll") == "scroll" }
+  private var modalVisible: Bool {
+    notePanel != nil || showingDirectory || searchingChapter || seeking || showingAppearance
+  }
+
+  // Neither the controls nor a transient error participates in pagination.
+  // All coordinates here are local to the safe reading area.
+  private var readerContent: some View {
+    GeometryReader { proxy in
+      let layout = ComicViewport(size: proxy.size, fold: DisplayFold.read(in: proxy))
+      let pane = layout.singlePane ?? CGRect(origin: .zero, size: proxy.size)
+      let columns = scrolling ? nil : layout.bookColumns(in: proxy.size)
+      let toolbar = layout.lowerPane ?? pane
+      let margin = CGFloat(min(48, max(8, style?.novelMargin ?? 16)))
+      let paper = columns.map { $0[0].union($0[1]) } ?? pane
+      let width = max(1, (columns?.first?.width ?? pane.width) - 2 * margin)
+      let height = max(1, paper.height - 12)
+      let box = CGSize(width: width, height: height)
+      ZStack {
+        if let view {
+          let font = CGFloat(fontSize) * fontScale
+          Group {
+            if scrolling {
+              scrolledPages(view, font: font, width: width)
+            } else {
+              pagedPages(font: font, box: box, columns: columns?.count ?? 1, totalWidth: paper.width - 2 * margin)
+            }
+          }
+          .frame(width: max(1, paper.width - 2 * margin), height: height)
+          .position(x: paper.midX, y: paper.midY)
+          .onChange(of: box, initial: true) { _, value in viewport = value }
+          .onChange(of: columns?.count ?? 1, initial: true) { _, value in pageColumns = value }
+          .background { readerKeyboard }
+          if layout.lowerPane != nil {
+            Color.clear.frame(width: toolbar.width, height: toolbar.height)
+              .contentShape(Rectangle()).onTapGesture { controls.toggle() }
+              .gesture(turnGesture).accessibilityHidden(true)
+              .position(x: toolbar.midX, y: toolbar.midY)
+          }
+          readerFooter(tabletop: layout.lowerPane != nil)
+            .frame(width: toolbar.width, height: toolbar.height, alignment: .bottom)
+            .position(x: toolbar.midX, y: toolbar.midY)
+        } else if error == nil {
+          ProgressView().position(x: pane.midX, y: pane.midY)
+        }
+        VStack(spacing: 6) {
+          readerHeader
+          #if os(iOS)
+          if controls && orientationDenied {
+            Text(tr("当前窗口的方向由系统管理")).font(.caption).padding(8).parkGlass()
+          }
+          #endif
+          readerFailure
+        }
+        .padding(.horizontal, 10).padding(.top, 6)
+        .frame(width: pane.width, height: pane.height, alignment: .top)
+        .position(x: pane.midX, y: pane.midY)
+      }
     }
-    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+  }
+
+  @ViewBuilder private func readerFooter(tabletop: Bool) -> some View {
+    VStack(spacing: 6) {
+      if speech.active || autoScroll {
+        HStack(spacing: 10) {
+          if speech.active {
+            Button(action: speech.togglePause) {
+              ParkControlIcon(symbol: speech.paused ? "play.fill" : "pause.fill")
+            }.accessibilityLabel(tr(speech.paused ? "继续" : "暂停"))
+          }
+          Button {
+            autoScroll = false
+            speech.stop()
+          } label: {
+            Label(tr(autoScroll ? "停止自动滚动" : "停止朗读"), systemImage: "stop.fill")
+              .font(.subheadline).frame(minHeight: 44)
+          }
+        }.buttonStyle(.plain).padding(.horizontal, 12).parkGlass()
+      }
+      if controls && (!scrolling || tabletop) { pageButtons }
+      readerProgress
+    }
+    .padding(.horizontal, 12).padding(.bottom, 6)
+  }
+
+  @ViewBuilder private var readerKeyboard: some View {
+    if !obscured && phase == .active && !modalVisible {
+      // These commands remain available with the chrome hidden. Modal forms,
+      // including search and notes, own their own keyboard shortcuts.
+      ZStack {
+        if !controls { Button(tr("退出全屏")) { controls = true }.keyboardShortcut(.cancelAction) }
+        Button(tr("下一页")) { turnPage(true) }.keyboardShortcut(.space, modifiers: [])
+        Button(tr("上一页")) { turnPage(false) }.keyboardShortcut(.leftArrow, modifiers: [])
+        Button(tr("下一页")) { turnPage(true) }.keyboardShortcut(.rightArrow, modifiers: [])
+        if scrolling {
+          Button(tr("上一页")) { turnPage(false) }.keyboardShortcut(.upArrow, modifiers: [])
+          Button(tr("下一页")) { turnPage(true) }.keyboardShortcut(.downArrow, modifiers: [])
+        }
+      }
+      .frame(width: 0, height: 0).clipped().opacity(0).allowsHitTesting(false).accessibilityHidden(true)
+    }
+  }
+
+  private var chapterFind: (() -> Void)? {
+    guard !modalVisible, !obscured, phase == .active, view != nil else { return nil }
+    return { searchingChapter = true }
   }
 
   @ViewBuilder private var readerLayout: some View {
     readerContent
-    .padding(.vertical, 6)
+    .libraryShortcuts(tr: tr, find: chapterFind)
     .parkEdgeBack(enabled: showBack && !controls && view != nil, back)
     .background {
       if view != nil {
@@ -418,6 +635,7 @@ private enum NovelNotePanel: String, Identifiable {
     .environment(\.colorScheme, view == nil || style?.novelTheme == "system" ? colors :
       (style?.novelTheme == "dark" || (style?.novelDim ?? 0) > 0.45 ? .dark : .light))
     #if os(iOS)
+    .statusBar(hidden: view != nil && !controls)
     .background(ReaderSceneOrientation(preference:obscured ? "auto":style?.novelOrientation ?? "auto"){orientationDenied=$0})
     .background(NovelScreenBrightness(request:!obscured && phase == .active && view != nil ? style?.novelBrightness : nil){canSetBrightness=$0})
     #endif
@@ -441,7 +659,7 @@ private enum NovelNotePanel: String, Identifiable {
     .onAppear { display.set(holdingDisplay) }
     .onChange(of:holdingDisplay){ _, value in display.set(value)}
     .onChange(of: phase) { _, value in if value != .active { autoScroll=false;speech.stop() } }
-    .onChange(of: notePanel != nil || showingDirectory || searchingChapter || seeking || (style?.novelMode ?? "scroll") != "scroll"){ _, blocked in if blocked {autoScroll=false}}
+    .onChange(of: modalVisible || !scrolling){ _, blocked in if blocked {autoScroll=false}}
   }
   @ViewBuilder private var readerLifecycle: some View {
     readerActivity
@@ -467,36 +685,30 @@ private enum NovelNotePanel: String, Identifiable {
     if controls || view == nil {
       HStack(spacing: 6) {
         if showBack { ParkBack(tr("返回"), action: back) }
-        Text(document.flatMap { $0.title.isEmpty ? nil : $0.title } ?? title)
-          .font(.headline).lineLimit(2).truncationMode(.tail)
-          .frame(maxWidth: .infinity, alignment: .leading).accessibilityAddTraits(.isHeader)
-        if let document, view != nil {
-          if changeChapter != nil {
-            Button { chapterFilter = ""; descending = false; showingDirectory = true } label: {
-              TransportIcon(symbol: "list.bullet")
-            }.parkRoundButton().accessibilityLabel(Text(tr("章节目录"))).disabled(pending != nil)
+        HStack(spacing: 4) {
+          Text(document.flatMap { $0.title.isEmpty ? nil : $0.title } ?? title)
+            .font(.headline).lineLimit(2).truncationMode(.tail)
+            .frame(maxWidth: .infinity, alignment: .leading).accessibilityAddTraits(.isHeader)
+          if let document, view != nil {
+            if changeChapter != nil {
+              Button { showingDirectory = true } label: {
+                TransportIcon(symbol: "list.bullet")
+              }.buttonStyle(.plain).accessibilityLabel(Text(tr("章节目录"))).disabled(pending != nil)
+            }
+            Button { showingAppearance = true } label: { TransportIcon(symbol: "textformat.size") }
+              .buttonStyle(.plain).accessibilityLabel(Text(tr("阅读设置"))).disabled(pending != nil)
+            Menu {
+              navigationMenu(document)
+              Divider()
+              Menu { notesMenu(document) } label: { Label(tr("书签与标注"), systemImage: "bookmark") }
+              speechMenu
+              Button(tr("标记本章已读")) { jump(Int32(clamping: (document.text as NSString).length)) }
+              Button { controls = false } label: { Label(tr("全屏查看"), systemImage: "eye.slash") }
+            } label: { TransportIcon(symbol: "ellipsis") }
+              .buttonStyle(.plain).accessibilityLabel(Text(tr("更多"))).disabled(pending != nil)
           }
-          Menu {
-            Button(tr("字号") + " +") { resize(to: min(42, fontSize + 2)) }.disabled(fontSize >= 42)
-            Button(tr("字号") + " −") { resize(to: max(12, fontSize - 2)) }.disabled(fontSize <= 12)
-            Divider()
-            typeMenu
-          } label: { TransportIcon(symbol: "textformat.size") }
-            .parkRoundButton().accessibilityLabel(Text(tr("字体"))).disabled(pending != nil)
-          Menu {
-            navigationMenu(document)
-            Divider()
-            Menu { notesMenu(document) } label: { Label(tr("书签与标注"), systemImage: "bookmark") }
-            Menu { speechMenu } label: { Label(tr("朗读"), systemImage: "speaker.wave.2") }
-            Menu { displayMenu(document) } label: { Label(tr("阅读设置"), systemImage: "slider.horizontal.3") }
-            Button { controls = false } label: { Label(tr("全屏查看"), systemImage: "eye.slash") }
-          } label: { TransportIcon(symbol: "ellipsis") }
-            .parkRoundButton().accessibilityLabel(Text(tr("更多"))).disabled(pending != nil)
-        }
+        }.padding(.leading, 12).padding(.trailing, 4).frame(minHeight: 46).parkGlass()
       }
-    } else {
-      Button { controls = true } label: { TransportIcon(symbol: "arrow.down.right.and.arrow.up.left") }
-        .parkRoundButton().accessibilityLabel(Text(tr("退出全屏"))).accessibilityIdentifier("novel-show-controls")
     }
   }
 
@@ -522,67 +734,117 @@ private enum NovelNotePanel: String, Identifiable {
         Label(tr("阅读进度"), systemImage: "slider.horizontal.3")
       }.accessibilityIdentifier("novel-seek-menu")
     }
-    Menu(tr("阅读模式")){
-      Button(tr("上下滚动")){updateStyle(.readingMode("scroll"))}
-      Button(tr("左右翻页")){updateStyle(.readingMode("paged"))}
+  }
+
+  private var appearanceSheet: some View {
+    ErokoSheet(title: tr("阅读设置"), closeTitle: tr("关闭"), close: { showingAppearance = false }, actions: {}) {
+      Form {
+        Section {
+          Stepper(value: Binding(get: { fontSize }, set: resize), in: 12...42, step: 2) {
+            HStack {
+              Text(tr("字号"))
+              Spacer()
+              Text(fontSize, format: .number).monospacedDigit().foregroundStyle(.secondary)
+            }
+          }
+          Picker(tr("字体"), selection: setting(style?.novelFont ?? "serif", NovelStyleChange.family)) {
+            Text(tr("系统字体")).tag("system")
+            Text(tr("衬线字体")).tag("serif")
+            Text(tr("等宽字体")).tag("monospace")
+          }
+          Toggle(tr("粗体"), isOn: setting(style?.novelBold ?? false, NovelStyleChange.bold))
+          themes
+        }
+        typography
+        displaySettings
+        Section(tr("朗读")) {
+          numberPicker("朗读速度", value: style?.novelSpeechRate ?? 0.5,
+                       choices: [0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8], change: NovelStyleChange.speechRate)
+          if scrolling {
+            numberPicker("自动滚动速度", value: style?.novelAutoScroll ?? 30,
+                         choices: [10,20,30,40,50,60,70,80,90,100], change: NovelStyleChange.autoSpeed)
+          }
+        }
+      }.formStyle(.grouped).pickerStyle(.menu).disabled(pending != nil)
+    }.parkCompactSheet()
+  }
+
+  private func setting<Value>(_ value: Value, _ change: @escaping (Value) -> NovelStyleChange) -> Binding<Value> {
+    Binding(get: { value }, set: { updateStyle(change($0)) })
+  }
+
+  private func numberPicker(_ title: String, value: Double, choices: [Double],
+                            change: @escaping (Double) -> NovelStyleChange) -> some View {
+    Picker(tr(title), selection: setting(value, change)) {
+      ForEach(choices.contains(value) ? choices : (choices + [value]).sorted(), id: \.self) { item in
+        Text(item, format: .number).tag(item)
+      }
     }
   }
-  @ViewBuilder private func displayMenu(_ document:NovelDocument) -> some View {
-    screenMenu
-    Toggle(tr("显示阅读状态"),isOn:Binding(get:{style?.novelShowStatus ?? true},set:{updateStyle(.showStatus($0))}))
-    Toggle(tr("点击翻页"),isOn:Binding(get:{style?.novelTapToPage ?? true},set:{updateStyle(.tapToPage($0))}))
-    Toggle(tr("翻页动画"),isOn:Binding(get:{style?.novelAnimate ?? true},set:{updateStyle(.animate($0))}))
-    Toggle(tr("保持屏幕常亮"),isOn:Binding(get:{style?.novelKeepScreenOn ?? true},set:{updateStyle(.keepOn($0))}))
-    Menu(tr("亮度遮罩")) {
-      ForEach([0,10,20,30,40,50,60,70],id:\.self) { n in Button("\(n)%") { updateStyle(.dim(Double(n)/100)) } }
-    }
-    Button(tr("标记本章已读")) { jump(Int32(clamping: (document.text as NSString).length)) }
-  }
-  @ViewBuilder private var screenMenu: some View {
-    #if os(iOS)
-    Menu(tr("屏幕方向")){
-      Button(tr("自动")){updateStyle(.readingOrientation("auto"))}
-      Button(tr("竖屏")){updateStyle(.readingOrientation("portrait"))}
-      Button(tr("横屏")){updateStyle(.readingOrientation("landscape"))}
-    }
-    if canSetBrightness{
-      Toggle(tr("亮度跟随系统"),isOn:Binding(get:{(style?.novelBrightness ?? -1)<0},set:{updateStyle(.brightness($0 ? -1 : Double(UIScreen.main.brightness)))}))
-      if let brightness=style?.novelBrightness,brightness>=0{
-        Menu(tr("亮度")+" "+String(Int((brightness*100).rounded()))+"%"){
-          ForEach([5,10,20,30,40,50,60,70,80,90,100],id:\.self){n in Button("\(n)%"){updateStyle(.brightness(Double(n)/100))}}
+
+  private var themes: some View {
+    let names = ["paper":"纸张", "white":"白色", "green":"护眼绿", "dark":"夜间", "system":"跟随系统"]
+    let selected = style?.novelTheme ?? "paper"
+    return VStack(alignment: .leading, spacing: 4) {
+      LabeledContent(tr("阅读主题"), value: tr(names[selected] ?? "纸张"))
+      LazyVGrid(columns: [GridItem(.adaptive(minimum: 44), spacing: 4)], spacing: 4) {
+        ForEach(["paper","white","green","dark","system"], id: \.self) { name in
+          let palette = palette(for: name)
+          Button { updateStyle(.theme(name)) } label: {
+            Circle().fill(Color(cgColor: palette.0))
+              .overlay(Circle().stroke(.secondary.opacity(0.6)))
+              .overlay {
+                if selected == name || name == "system" {
+                  Image(systemName: selected == name ? "checkmark" : "circle.lefthalf.filled")
+                    .foregroundStyle(Color(cgColor: palette.1))
+                }
+              }
+              .frame(width: 34, height: 34).frame(minWidth: 44, minHeight: 44)
+              .contentShape(Rectangle())
+          }
+          .buttonStyle(.plain).accessibilityLabel(tr(names[name] ?? name))
+          .accessibilityAddTraits(selected == name ? .isSelected : [])
         }
       }
     }
-    #endif
-    #if !os(iOS)
-    EmptyView()
-    #endif
   }
-  @ViewBuilder private var typeMenu: some View {
-    Menu(tr("字体")) {
-      ForEach(["system","serif","monospace"],id: \.self) { family in
-        Button(tr(family == "system" ? "系统字体" : family == "serif" ? "衬线字体" : "等宽字体")) { updateStyle(.family(family)) }
+
+  private var typography: some View {
+    Section {
+      numberPicker("字距", value: style?.novelLetterSpacing ?? 0, choices: [0,1,2,3,4], change: NovelStyleChange.spacing)
+      numberPicker("行距", value: style?.novelLineHeight ?? 1.5, choices: [1.2,1.5,1.8,2.0,2.3,2.8], change: NovelStyleChange.leading)
+      numberPicker("段间距", value: style?.novelParagraphGap ?? 12, choices: [0,4,8,12,16,24,30,36], change: NovelStyleChange.gap)
+      numberPicker("页边距", value: style?.novelMargin ?? 16, choices: [8,12,16,20,24,32,40,48], change: NovelStyleChange.margin)
+      Toggle(tr("首行缩进"), isOn: setting(style?.novelIndent ?? true, NovelStyleChange.indent))
+      Toggle(tr("两端对齐"), isOn: setting(style?.novelJustify ?? false, NovelStyleChange.justify))
+    }
+  }
+
+  private var displaySettings: some View {
+    Section {
+      Picker(tr("阅读模式"), selection: setting(style?.novelMode ?? "scroll", NovelStyleChange.readingMode)) {
+        Text(tr("上下滚动")).tag("scroll")
+        Text(tr("左右翻页")).tag("paged")
       }
-    }
-    Toggle(tr("粗体"),isOn: Binding(get: { style?.novelBold ?? false },set: { updateStyle(.bold($0)) }))
-    Toggle(tr("两端对齐"),isOn: Binding(get: { style?.novelJustify ?? false },set: { updateStyle(.justify($0)) }))
-    Menu(tr("字距")) {
-      ForEach(0...4,id: \.self) { n in Button(String(n)) { updateStyle(.spacing(Double(n))) } }
-    }
-    Menu(tr("行距")) {
-      ForEach([1.2,1.5,1.8,2.0,2.3,2.8],id: \.self) { n in Button(String(n)) { updateStyle(.leading(n)) } }
-    }
-    Menu(tr("段间距")) {
-      ForEach([0,4,8,12,16,24,30,36],id:\.self){n in Button(String(n)){updateStyle(.gap(Double(n)))}}
-    }
-    Toggle(tr("首行缩进"),isOn:Binding(get:{style?.novelIndent ?? true},set:{updateStyle(.indent($0))}))
-    Menu(tr("阅读主题")){
-      ForEach(["paper","white","green","dark","system"],id:\.self){name in
-        Button(tr(["paper":"纸张","white":"白色","green":"护眼绿","dark":"夜间","system":"跟随系统"][name] ?? "跟随系统")){updateStyle(.theme(name))}
+      Toggle(tr("显示阅读状态"), isOn: setting(style?.novelShowStatus ?? true, NovelStyleChange.showStatus))
+      Toggle(tr("点击翻页"), isOn: setting(style?.novelTapToPage ?? true, NovelStyleChange.tapToPage))
+      Toggle(tr("翻页动画"), isOn: setting(style?.novelAnimate ?? true, NovelStyleChange.animate))
+      Toggle(tr("保持屏幕常亮"), isOn: setting(style?.novelKeepScreenOn ?? true, NovelStyleChange.keepOn))
+      NovelLightSlider(title: tr("亮度遮罩"), value: style?.novelDim ?? 0, limit: 0.7) { updateStyle(.dim($0)) }
+      #if os(iOS)
+      Picker(tr("屏幕方向"), selection: setting(style?.novelOrientation ?? "auto", NovelStyleChange.readingOrientation)) {
+        Text(tr("自动")).tag("auto")
+        Text(tr("竖屏")).tag("portrait")
+        Text(tr("横屏")).tag("landscape")
       }
-    }
-    Menu(tr("页边距")) {
-      ForEach([8,12,16,20,24,32,40,48],id: \.self) { n in Button(String(n)) { updateStyle(.margin(Double(n))) } }
+      if canSetBrightness {
+        Toggle(tr("亮度跟随系统"), isOn: Binding(get: { (style?.novelBrightness ?? -1) < 0 },
+          set: { updateStyle(.brightness($0 ? -1 : Double(UIScreen.main.brightness))) }))
+        if let brightness = style?.novelBrightness, brightness >= 0 {
+          NovelLightSlider(title: tr("亮度"), value: brightness, limit: 1) { updateStyle(.brightness($0)) }
+        }
+      }
+      #endif
     }
   }
   @ViewBuilder private func notesMenu(_ document:NovelDocument) -> some View {
@@ -596,42 +858,34 @@ private enum NovelNotePanel: String, Identifiable {
     }
   }
   @ViewBuilder private var speechMenu: some View {
-    Button(tr("朗读"), action: speak)
-    Menu(tr("朗读速度")){
-      ForEach([20,30,40,50,60,70,80],id:\.self){ n in Button(String(format:"%.1f",Double(n)/100)) { updateStyle(.speechRate(Double(n)/100)) } }
-    }
-    if (style?.novelMode ?? "scroll") == "scroll" {
-      Button(tr(autoScroll ? "停止自动滚动":"自动滚动")){
-        speech.stop();autoScroll.toggle()
-      }
-      Menu(tr("自动滚动速度")){
-        ForEach([10,20,30,40,50,60,70,80,90,100],id:\.self){n in Button(String(n)){updateStyle(.autoSpeed(Double(n)))}}
+    if speech.active { Button(tr("停止朗读")) { speech.stop() } }
+    else { Button(tr("朗读"), action: speak) }
+    if scrolling {
+      Button(tr(autoScroll ? "停止自动滚动" : "自动滚动")) {
+        speech.stop()
+        autoScroll.toggle()
       }
     }
-    Button(tr("停止朗读")) { speech.stop() }
   }
   @ViewBuilder private var readerFailure: some View {
     if let error {
       HStack {
         Text(tr(error.message))
         Button { repeatAction(error) } label: { Label(tr("重试"), systemImage: "arrow.clockwise") }.parkSecondary().disabled(pending != nil)
-      }
+      }.padding(10).parkGlass()
     }
   }
-  @ViewBuilder private var readerPages: some View {
-    if let view {
-      let font = CGFloat(fontSize) * fontScale
-      if (style?.novelMode ?? "scroll")=="scroll" {scrolledPages(view,font:font)}
-      else {pagedPages(view,font:font)}
-      readerProgress
-    } else if error == nil {ProgressView().frame(maxWidth:.infinity,maxHeight:.infinity)}
-  }
-  @ViewBuilder private func scrolledPages(_ view:NovelPresentation,font:CGFloat) -> some View {
+  @ViewBuilder private func scrolledPages(_ view:NovelPresentation,font:CGFloat,width:CGFloat) -> some View {
     let appearance=NovelScrollStyle(size:font,family:style?.novelFont ?? "serif",bold:style?.novelBold ?? false,
       justified:style?.novelJustify ?? false,spacing:CGFloat(style?.novelLetterSpacing ?? 0),leading:CGFloat(style?.novelLineHeight ?? 1.5),
-      gap:CGFloat(style?.novelParagraphGap ?? 12),indent:style?.novelIndent ?? true,theme:style?.novelTheme ?? "paper",dark:colors == .dark)
-    GeometryReader{ geometry in
-      NovelScrollingText(text:text,anchor:cursor,style:appearance,paper:readingPalette.0,ink:readingPalette.1,
+      gap:CGFloat(style?.novelParagraphGap ?? 12),indent:style?.novelIndent ?? true,theme:style?.novelTheme ?? "paper",dark:colors == .dark,
+      indentLimit: min(width / 3, font * 2))
+    NovelScrollingText(commands: scrollCommands, noteTitle: tr("添加标注"), annotate: { range in
+          speech.stop()
+          autoScroll = false
+          selectedText = range
+          notePanel = .selection
+        }, text:text,anchor:cursor,style:appearance,paper:readingPalette.0,ink:readingPalette.1,
         moved:{display in
           guard !obscured else{return}
           if pending != nil {pendingScroll=display}
@@ -639,19 +893,41 @@ private enum NovelNotePanel: String, Identifiable {
         },toggle:{controls.toggle()},tapPages:style?.novelTapToPage ?? true,animate:!reduceMotion && (style?.novelAnimate ?? true),
           autoSpeed:autoScroll && !obscured && phase == .active ? style?.novelAutoScroll ?? 30 : nil,stopAuto:{autoScroll=false})
         .overlay(Color.black.opacity(min(0.7,max(0,style?.novelDim ?? 0))).allowsHitTesting(false))
-        .onAppear{viewport=geometry.size}
-        .onChange(of:geometry.size){ _, value in viewport=value}
-    }
+        .accessibilityAction(named: Text(tr("阅读设置"))) { showingAppearance = true }
+        .accessibilityAction(named: Text(tr(controls ? "全屏查看" : "退出全屏"))) { controls.toggle() }
   }
-  @ViewBuilder private func pagedPages(_ view:NovelPresentation,font:CGFloat) -> some View {
-    let (start, page) = pageCache.current(text, cursor: Int(cursor), box: viewport, font: font, style: style)
-    let canAdvance = viewport.width > 0 && viewport.height > 0 && pending == nil
-      && page.next > Int(cursor) && page.next < text.length
-    VStack(spacing:0) {
-      pageArtwork(view,font:font,start:start,page:page,canAdvance:canAdvance)
-      pageButtons(view,font:font,start:start,page:page,canAdvance:canAdvance)
+
+  @ViewBuilder private func pagedPages(font: CGFloat, box: CGSize, columns: Int, totalWidth: CGFloat) -> some View {
+    let spread = pageCache.current(text, cursor: Int(cursor), box: box, font: font, style: style, columns: columns)
+    HStack(spacing: 0) {
+      ForEach(0..<columns, id: \.self) { index in
+        if index > 0 { Spacer(minLength: 0) }
+        Canvas { context, bounds in
+          if spread.pages.indices.contains(index) {
+            context.withCGContext { cg in drawPage(spread.pages[index], cg: cg, bounds: bounds) }
+          }
+        }
+        .frame(width: box.width, height: box.height)
+        .id(spread.start + index).transition(.opacity)
+      }
     }
+    .animation(!reduceMotion && (style?.novelAnimate ?? true) ? .easeOut(duration: 0.16) : nil, value: spread.start)
+    .overlay(Color.black.opacity(min(0.7, max(0, style?.novelDim ?? 0))).allowsHitTesting(false))
+    .contentShape(Rectangle())
+    .onTapGesture(coordinateSpace: .local) { point in
+      let edge = totalWidth / 4
+      if style?.novelTapToPage != false, point.x < edge || point.x > totalWidth - edge {
+        turnPage(direction == .rightToLeft ? point.x < edge : point.x >= edge)
+      } else { controls.toggle() }
+    }
+    .simultaneousGesture(turnGesture)
+    .accessibilityElement(children: .ignore).accessibilityLabel(Text(spread.content))
+    .accessibilityAction(named: Text(tr("上一页"))) { turnPage(false) }
+    .accessibilityAction(named: Text(tr("下一页"))) { turnPage(true) }
+    .accessibilityAction(named: Text(tr("阅读设置"))) { showingAppearance = true }
+    .accessibilityAction(named: Text(tr(controls ? "全屏查看" : "退出全屏"))) { controls.toggle() }
   }
+
   private func drawPage(_ page:NovelPage, cg:CGContext, bounds:CGSize) {
     cg.setFillColor(readingPalette.0);cg.fill(CGRect(origin:.zero,size:bounds))
     cg.translateBy(x: 0, y: bounds.height)
@@ -672,71 +948,54 @@ private enum NovelNotePanel: String, Identifiable {
       CTLineDraw(line, cg)
     }
   }
-  private func pageTapped(_ point:UnitPoint,view:NovelPresentation,font:CGFloat,start:Int,page:NovelPage,canAdvance:Bool) {
-    guard style?.novelTapToPage != false, point.x < 0.25 || point.x > 0.75 else { controls.toggle();return }
-    guard pending == nil,viewport != .zero else{return}
-    let forward = direction == .rightToLeft ? point.x < 0.25 : point.x > 0.75
-    if forward,canAdvance {jump(view.source(offset:Int32(page.next)),display:Int32(page.next))}
-    else if !forward,start>0 {
-      let previous=NovelPage(text:text,cursor:start,box:viewport,fontSize:font,style:style,backwards:true).next
-      jump(view.source(offset:Int32(previous)),display:Int32(previous))
+  private var turnGesture: some Gesture {
+    DragGesture(minimumDistance: 30).onEnded { drag in
+      let distance = drag.translation
+      guard abs(distance.width) > 1.4 * abs(distance.height) else { return }
+      #if os(iOS)
+      if showBack && direction == .leftToRight && drag.startLocation.x < 24 && distance.width > 0 { return }
+      #endif
+      turnPage(direction == .rightToLeft ? distance.width > 0 : distance.width < 0)
     }
   }
-  private func pageDragged(_ distance:CGSize,view:NovelPresentation,font:CGFloat,start:Int,page:NovelPage,canAdvance:Bool) {
-    let x=distance.width
-    guard abs(x)>1.4*abs(distance.height),pending==nil,viewport != .zero else{return}
-    if direction == .rightToLeft ? x>0 : x<0 {
-      if canAdvance{jump(view.source(offset:Int32(page.next)),display:Int32(page.next))}
-    } else if start>0 {
-      let prev=NovelPage(text:text,cursor:start,box:viewport,fontSize:font,style:style,backwards:true).next
-      jump(view.source(offset:Int32(prev)),display:Int32(prev))
-    }
+
+  private var visibleSpread: NovelSpread {
+    pageCache.current(text, cursor: Int(cursor), box: viewport, font: CGFloat(fontSize) * fontScale,
+                      style: style, columns: pageColumns)
   }
-  @ViewBuilder private func pageArtwork(_ view:NovelPresentation,font:CGFloat,start:Int,page:NovelPage,canAdvance:Bool) -> some View {
-    GeometryReader { geometry in
-      ZStack {
-      Canvas { context, bounds in
-            context.withCGContext {cg in drawPage(page,cg:cg,bounds:bounds)}
-      }.id(start).transition(.opacity)
-      }
-      .animation(!reduceMotion && (style?.novelAnimate ?? true) ? .easeOut(duration:0.16):nil,value:start)
-      .overlay(Color.black.opacity(min(0.7,max(0,style?.novelDim ?? 0))).allowsHitTesting(false))
-      .contentShape(Rectangle())
-      .modifier(ReaderTaps(tap:{point in
-        pageTapped(point,view:view,font:font,start:start,page:page,canAdvance:canAdvance)
-      },doubleTap:{_ in controls.toggle()}))
-      .simultaneousGesture(DragGesture(minimumDistance:30).onEnded{drag in
-        #if os(iOS)
-        if showBack && drag.startLocation.x < 24 && drag.translation.width > 0 { return }
-        #endif
-        pageDragged(drag.translation,view:view,font:font,start:start,page:page,canAdvance:canAdvance)
-      })
-      .accessibilityElement(children: .ignore).accessibilityLabel(
-        Text(page.content)
-      )
-      .accessibilityAction(named: Text(tr("下一页"))) {
-        if canAdvance {
-          jump(view.source(offset: Int32(page.next)), display: Int32(page.next))
-        }
-      }
-      .onAppear { viewport = geometry.size }
-      .accessibilityAction(named:Text(tr("阅读设置"))){controls.toggle()}
-      .onChange(of: geometry.size) { _, value in viewport = value }
+
+  private func turnPage(_ forward: Bool) {
+    guard pending == nil, !obscured, let view, viewport.width > 0, viewport.height > 0 else { return }
+    if scrolling {
+      autoScroll = false
+      scrollCommands.turn?(forward)
+      return
     }
+    let spread = visibleSpread
+    let target: Int
+    if forward {
+      guard spread.next > Int(cursor), spread.next < text.length else { return }
+      target = spread.next
+    } else {
+      guard spread.start > 0 else { return }
+      target = pageCache.previous(text, cursor: spread.start, box: viewport, font: CGFloat(fontSize) * fontScale,
+                                  style: style, columns: pageColumns)
+    }
+    let offset = Int32(clamping: target)
+    jump(view.source(offset: offset), display: offset)
   }
-  @ViewBuilder private func pageButtons(_ view:NovelPresentation,font:CGFloat,start:Int,page:NovelPage,canAdvance:Bool) -> some View {
-    if controls {HStack {
-      Button {
-        let previous = NovelPage(
-          text: text, cursor: start, box: viewport, fontSize: font, style: style, backwards: true)
-        jump(view.source(offset: Int32(previous.next)), display: Int32(previous.next))
-      } label: { ReaderStep(title: tr("上一页"), next: false) }.disabled(start <= 0 || pending != nil || viewport == .zero)
+
+  private var pageButtons: some View {
+    let spread = scrolling || viewport == .zero ? nil : visibleSpread
+    return HStack {
+      Button { turnPage(false) } label: { ReaderStep(title: tr("上一页"), next: false) }
+        .disabled(spread?.start == 0)
       Spacer()
-      Button {
-        jump(view.source(offset: Int32(page.next)), display: Int32(page.next))
-      } label: { ReaderStep(title: tr("下一页"), next: true) }.disabled(!canAdvance)
-    }.buttonStyle(.plain).padding(.horizontal, 8).parkGlass()
-    .fixedSize(horizontal: false, vertical: true)}
+      Button { turnPage(true) } label: { ReaderStep(title: tr("下一页"), next: true) }
+        .disabled(spread.map { $0.next >= text.length || $0.next <= Int(cursor) } ?? false)
+    }
+    .disabled(pending != nil || viewport == .zero)
+    .buttonStyle(.plain).padding(.horizontal, 8).parkGlass().fixedSize(horizontal: false, vertical: true)
   }
   @ViewBuilder private var readerProgress: some View {
     if style?.novelShowStatus != false, let document {
@@ -744,7 +1003,7 @@ private enum NovelNotePanel: String, Identifiable {
         NextReadingProgress(progress: chapterProgress(document), chapter: chapterIndex,
                             total: work.chapters.count, title: tr("阅读进度")) {
           showProgress(document)
-        }.disabled(pending != nil)
+        }.disabled(pending != nil).padding(.horizontal, 12).parkGlass()
       } else {
         ProgressView(value: chapterProgress(document)).progressViewStyle(.linear)
           .tint(.secondary).accessibilityLabel(Text(tr("阅读进度")))
@@ -789,37 +1048,6 @@ private enum NovelNotePanel: String, Identifiable {
     .frame(minWidth: 420, minHeight: 350)
     #endif
   }
-  @ViewBuilder private var directorySheet: some View {
-    VStack(alignment: .leading, spacing: 0) {
-      ParkTitleBar(backTitle: tr("取消"), title: tr("章节目录"), back: { showingDirectory = false })
-        .keyboardShortcut(.cancelAction)
-      HStack(spacing: 10) {
-        ParkSearchField(title: tr("搜索章节"), text: $chapterFilter, clearTitle: tr("清除"), submit: {})
-        Button { descending.toggle() } label: {
-          ParkControlIcon(symbol: descending ? "arrow.down" : "arrow.up")
-        }.parkRoundButton().accessibilityLabel(Text(tr("倒序"))).accessibilityAddTraits(descending ? .isSelected : [])
-      }.padding(.horizontal, ParkGap.page)
-      let matches = work.chapters.filter { chapterFilter.isEmpty || $0.title.localizedCaseInsensitiveContains(chapterFilter) }
-      if matches.isEmpty { ParkEmptyState(icon: "magnifyingglass", title: tr("没有结果")) }
-      ScrollViewReader { proxy in
-        List(descending ? Array(matches.reversed()) : matches, id: \.id) { chapter in
-          let current = chapter.id == key.chapterId
-          Button { goToChapter(chapter.id) } label: {
-            HStack(spacing: 12) {
-              Image(systemName: current ? "book.fill" : "doc.text").frame(width: 24)
-                .foregroundStyle(current ? NextTheme.tint(colors) : Color.secondary)
-              Text(chapter.title).font(.body.weight(current ? .bold : .regular))
-                .multilineTextAlignment(.leading).frame(maxWidth: .infinity, alignment: .leading)
-              if current { Image(systemName: "checkmark.circle.fill").foregroundStyle(NextTheme.tint(colors)) }
-            }.frame(minHeight: 44).contentShape(Rectangle())
-          }.buttonStyle(.plain).parkListRow().accessibilityAddTraits(current ? .isSelected : []).id(chapter.id)
-        }.parkInsetList().onAppear { proxy.scrollTo(key.chapterId, anchor: .center) }
-      }
-    }.nextCanvas()
-    #if os(macOS)
-      .frame(minWidth: 480, minHeight: 320)
-    #endif
-  }
   private var searchSheet: some View {
     ChapterSearch(text: document?.text ?? "", tr: tr, close: { searchingChapter = false }) {
       searchingChapter = false
@@ -828,10 +1056,11 @@ private enum NovelNotePanel: String, Identifiable {
   }
   @ViewBuilder private func notesSheet(_ panel:NovelNotePanel) -> some View {
     if let view, let document {
-      let font = CGFloat(fontSize) * fontScale
-      let (start, page) = pageCache.current(text, cursor: Int(cursor), box: viewport, font: font, style: style)
+      let selected = panel == .selection ? selectedText : nil
+      let page = selected.map { text.substring(with: $0) } ?? visibleSpread.content
+      let start = selected?.location ?? visibleSpread.start
       NovelNotesView(session: session, key: key, work: work, panel: panel,
-                     page: page.content, original: document.text, pageStart: start, anchor: sourcePosition,
+                     page: page, directSelection: selected != nil, original: document.text, pageStart: start, anchor: sourcePosition,
                      presentation: view, tr: tr, close: { notePanel = nil }) { note in
         if note.chapterId == key.chapterId {
           notePanel = nil
@@ -990,6 +1219,7 @@ private enum NovelNotePanel: String, Identifiable {
   @Environment(\.colorScheme) private var colors
   let panel: NovelNotePanel
   let page: String
+  let directSelection: Bool
   let original: String
   let pageStart: Int
   let anchor: Int32
@@ -1012,6 +1242,7 @@ private enum NovelNotePanel: String, Identifiable {
       let at = min(max(Int(anchor), 0), body.length)
       return NSRange(location: at, length: min(60, body.length - at))
     }
+    let selection = directSelection ? NSRange(location: 0, length: (page as NSString).length) : self.selection
     guard selection.location != NSNotFound, selection.length > 0,
           NSMaxRange(selection) <= (page as NSString).length else { return nil }
     let start = Int(presentation.source(offset: Int32(clamping: pageStart + selection.location)))
@@ -1074,7 +1305,7 @@ private enum NovelNotePanel: String, Identifiable {
       } else {
         ScrollView {
           VStack(alignment: .leading, spacing: 12) {
-            if panel == .selection {
+            if panel == .selection && !directSelection {
               NoteTextSelection(text: page, range: $selection).frame(minHeight: 240)
             } else if let editing {
               Text(verbatim: editing.quote).fixedSize(horizontal: false, vertical: true)

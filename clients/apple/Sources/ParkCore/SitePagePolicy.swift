@@ -1,4 +1,6 @@
 import Foundation
+import CryptoKit
+import WebKit
 
 public enum SitePagePolicy: Sendable {
   case login(SiteLoginWindow)
@@ -55,6 +57,10 @@ public enum SitePagePolicy: Sendable {
     case .video(let video):
       return video.allowsNavigation(url: address.absoluteString, subframe: subframe)
     }
+  }
+
+  @MainActor public func compiledResourceRules() async throws -> WKContentRuleList {
+    try await ContentRuleCache.rules(for: resourceRules())
   }
 
   public func resourceRules() throws -> String {
@@ -121,6 +127,31 @@ public enum SitePagePolicy: Sendable {
         rules.append(rule(prefix + suffix + "(:443)?/", "block"))
       }
     }
-    return String(decoding: try JSONSerialization.data(withJSONObject: rules), as: UTF8.self)
+    return String(decoding: try JSONSerialization.data(withJSONObject: rules, options: [.sortedKeys]), as: UTF8.self)
+  }
+}
+
+/// Only deterministic resource rules are shared. No cookies or page URLs.
+@MainActor private enum ContentRuleCache {
+  private static let cache = NSCache<NSString, WKContentRuleList>()
+  private static var compiling: [String: Task<WKContentRuleList, Error>] = [:]
+
+  static func rules(for json: String) async throws -> WKContentRuleList {
+    let key = "Eroko.resources." + SHA256.hash(data: Data(json.utf8)).map { String(format: "%02x", $0) }.joined()
+    if let hit = cache.object(forKey: key as NSString) { return hit }
+    if let task = compiling[key] { return try await task.value }
+    let task = Task { @MainActor () throws -> WKContentRuleList in
+      guard let store = WKContentRuleListStore.default() else { throw SiteReadError.malformed }
+      if let existing = try? await store.contentRuleList(forIdentifier: key) { return existing }
+      guard let compiled = try await store.compileContentRuleList(forIdentifier: key, encodedContentRuleList: json)
+      else { throw SiteReadError.malformed }
+      return compiled
+    }
+    compiling[key] = task
+    defer { compiling[key] = nil }
+    let rules = try await task.value
+    cache.countLimit = 24
+    cache.setObject(rules, forKey: key as NSString)
+    return rules
   }
 }

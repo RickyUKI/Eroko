@@ -787,31 +787,6 @@ struct DiscoveryTab: View {
   }
 }
 
-/// All actions share the same width and grow together if a translation wraps.
-private struct SiteActionLayout: Layout {
-  private let spacing: CGFloat = 9
-
-  func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-    guard !subviews.isEmpty else { return .zero }
-    let count = CGFloat(subviews.count)
-    let gaps = spacing * (count - 1)
-    let width = proposal.width.flatMap { $0.isFinite ? $0 : nil }
-      ?? (subviews.map { $0.sizeThatFits(.unspecified).width }.max() ?? 0) * count + gaps
-    let cell = ProposedViewSize(width: max(0, width - gaps) / count, height: nil)
-    let height = subviews.map { $0.sizeThatFits(cell).height }.max() ?? 0
-    return CGSize(width: width, height: max(44, height))
-  }
-
-  func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-    guard !subviews.isEmpty else { return }
-    let step = (bounds.width + spacing) / CGFloat(subviews.count)
-    let cell = ProposedViewSize(width: max(0, step - spacing), height: bounds.height)
-    for (index, view) in subviews.enumerated() {
-      view.place(at: CGPoint(x: bounds.minX + CGFloat(index) * step, y: bounds.minY), proposal: cell)
-    }
-  }
-}
-
 @MainActor struct SiteOrderView: View {
   @Environment(SiteDisplayOrder.self) private var displayOrder
   @Environment(\.colorScheme) private var scheme
@@ -869,8 +844,8 @@ private struct SiteActionLayout: Layout {
       .contentShape(Capsule())
   }
 
-  private var managementActions: some View {
-    SiteActionLayout {
+  private var actions: some View {
+    ParkAdaptiveActions(spacing: 9, maxColumns: typeSize.isAccessibilitySize ? 1 : 3) {
       if selecting {
         let all = selected.count == rows.count
         Button { selecting = false; selected.removeAll() } label: {
@@ -911,15 +886,6 @@ private struct SiteActionLayout: Layout {
         }.parkFilterPill(active: false).accessibilityIdentifier("sites-check-updates")
       }
     }.buttonStyle(.plain)
-  }
-
-  @ViewBuilder private var actions: some View {
-    if typeSize.isAccessibilitySize {
-      ScrollView(.horizontal) { managementActions.fixedSize() }
-        .fixedSize(horizontal: false, vertical: true).scrollClipDisabled()
-    } else {
-      managementActions
-    }
   }
 
   private func siteLabel(_ row: ProgressSession.ManagedSite) -> some View {
@@ -1175,6 +1141,11 @@ private struct SiteActionLayout: Layout {
             else { managedRow(row, index: index) }
           }.alignmentGuide(.listRowSeparatorLeading) { _ in 44 }
             .parkListRow(.regular)
+            .moveDisabled(selecting || measuring || checking || busy)
+        }.onMove { indices, destination in
+          guard !selecting, !measuring, !checking, !busy, indices.count == 1, let index = indices.first else { return }
+          let target = destination > index ? destination - 1 : destination
+          if target != index { move(index, target - index) }
         }
       }.parkInsetList().disabled(checking)
         .refreshable {
@@ -1374,18 +1345,24 @@ private struct SiteActionLayout: Layout {
           Label(tr("重试"), systemImage: "arrow.clockwise").frame(maxWidth: .infinity)
         }.parkSecondary().controlSize(.large).padding(.horizontal, ParkGap.page)
       }
-      List(Array(rows.enumerated()), id: \.element) { index, id in
-        let option = appleCategoryOptions.first { $0.id == id }
-        let label = tr(option?.label ?? id)
-        HStack(spacing: 8) {
-          if let option { ParkGlyph(name: option.symbol, tint: option.tint, size: 32) }
-          Text(label)
-          Spacer()
-          Button { move(index, -1) } label: { ParkControlIcon(symbol: "arrow.up") }
-            .accessibilityLabel(Text(tr("上移") + " " + label)).disabled(index == 0)
-          Button { move(index, 1) } label: { ParkControlIcon(symbol: "arrow.down") }
-            .accessibilityLabel(Text(tr("下移") + " " + label)).disabled(index + 1 == rows.count)
-        }.buttonStyle(.borderless).parkListRow(.regular)
+      List {
+        ForEach(Array(rows.enumerated()), id: \.element) { index, id in
+          let option = appleCategoryOptions.first { $0.id == id }
+          let label = tr(option?.label ?? id)
+          HStack(spacing: 8) {
+            if let option { ParkGlyph(name: option.symbol, tint: option.tint, size: 32) }
+            Text(label)
+            Spacer()
+            Button { move(index, -1) } label: { ParkControlIcon(symbol: "arrow.up") }
+              .accessibilityLabel(Text(tr("上移") + " " + label)).disabled(index == 0)
+            Button { move(index, 1) } label: { ParkControlIcon(symbol: "arrow.down") }
+              .accessibilityLabel(Text(tr("下移") + " " + label)).disabled(index + 1 == rows.count)
+          }.buttonStyle(.borderless).parkListRow(.regular)
+        }.onMove { offsets, destination in
+          var updated = rows
+          updated.move(fromOffsets: offsets, toOffset: destination)
+          if rows != updated { save(updated) }
+        }
       }.parkInsetList()
     }.parkCanvas(ParkTone.iris)
     .disabled(saving).interactiveDismissDisabled(saving)

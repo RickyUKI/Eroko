@@ -1,11 +1,11 @@
 import AVKit
+import ImageIO
 import Observation
 import ParkCore
 import SwiftUI
 import WebKit
 
-// Lifetime is scoped to one visible subscription page. A fresh view per peer
-// prevents a fast hash change from picking up the previous chat's bubbles.
+// The reader and its decoded images belong to one visible subscription batch.
 @MainActor @Observable final class TelegramFeed {
   typealias Target = TelegramWeb.FeedTarget
   struct Request: Identifiable {
@@ -20,8 +20,17 @@ import WebKit
     let index: Int
   }
 
+  @ObservationIgnored private(set) var previews = TelegramPreviews()
   var pending: Request?
   var selected: Selection?
+  var loginMode: TelegramWebPanel.Mode?
+  var loginTarget: Target?
+
+  func signIn(_ mode: TelegramWebPanel.Mode, for target: Target) {
+    loginTarget = target
+    loginMode = mode
+  }
+
   private(set) var buffer = TelegramWeb.FeedBuffer()
   private(set) var issues: [String: String] = [:]
   private(set) var sessionID = UUID()
@@ -40,18 +49,21 @@ import WebKit
     clear()
     sessionID = request.id
     opened = request.opened
-    targets = request.targets
+    var ids = Set<String>()
+    targets = request.targets.filter { ids.insert($0.id).inserted }
   }
 
-  func clear() {
+  func clear(keepingSignIn: Bool = false) {
     sessionID = UUID()
     selected = nil
+    if !keepingSignIn { loginTarget = nil; loginMode = nil }
     pending = nil
     targets.removeAll()
     issues.removeAll()
     position = 0
     opened = false
     buffer = .init()
+    previews = TelegramPreviews()
   }
 
   func received(_ batch: TelegramBatch, target: Target, request: UUID) {
@@ -92,7 +104,13 @@ enum TelegramBatch {
   @State private var browser: WKWebView?
   @State private var loading = true
   @State private var failed = false
-  @State private var finished = false
+  private struct ReadID: Equatable {
+    let address: URL
+    let scene: ScenePhase
+    let obscured: Bool
+  }
+  @State private var finished: URL?
+  @State private var previousPeer: String?
   @Environment(\.scenePhase) private var scene
   @Environment(\.privacyObscured) private var obscured
 
@@ -101,25 +119,42 @@ enum TelegramBatch {
       if let browser {
         TelegramPage(view: browser, url: address, mode: .browse, suspended: obscured || scene != .active,
                      loading: $loading, failed: $failed, manual: .constant(false))
+          .id(ObjectIdentifier(browser))
       }
       // Web K renders lazily. Leave it laid out behind an opaque shield rather
       // than shrinking its viewport, including during navigation and failures.
       Color.black
     }
     .allowsHitTesting(false).accessibilityHidden(true).opacity(0.001)
-    .task(id: scene) {
-      guard !obscured, scene == .active, !finished else { return }
+    .task(id: ReadID(address: address, scene: scene, obscured: obscured)) {
+      guard !obscured, scene == .active, finished != address else { return }
       do {
-        let config = WKWebViewConfiguration()
-        config.websiteDataStore = try TelegramWeb.store(proxy: await session.privacySettings().proxy)
-        config.preferences.javaScriptCanOpenWindowsAutomatically = false
-        config.mediaTypesRequiringUserActionForPlayback = .all
-        #if os(iOS)
-        config.allowsInlineMediaPlayback = true
-        #endif
-        try Task.checkCancellation()
-        let view = browser ?? WKWebView(frame: .zero, configuration: config)
-        if browser == nil { browser = view }
+        let view: WKWebView
+        var stalePeer: String?
+        if let browser, let previousPeer, let finished, browser.url == finished,
+           !failed, !loading, !browser.isLoading, TelegramWeb.allows(finished), TelegramWeb.allows(address),
+           let fragment = address.fragment(percentEncoded: true) {
+          // Public handles do not encode a peer ID. The old header and bubbles
+          // can remain visible after the hash changes. Never accept that peer.
+          if fragment.hasPrefix("@") { stalePeer = previousPeer }
+          view = browser
+          _ = try await view.callAsyncJavaScript("location.hash = next;", arguments: ["next": fragment],
+                                                  in: nil, contentWorld: .defaultClient)
+          try Task.checkCancellation()
+        } else {
+          let config = WKWebViewConfiguration()
+          config.websiteDataStore = try TelegramWeb.store(proxy: await session.privacySettings().proxy)
+          config.preferences.javaScriptCanOpenWindowsAutomatically = false
+          config.mediaTypesRequiringUserActionForPlayback = .all
+          #if os(iOS)
+          config.allowsInlineMediaPlayback = true
+          #endif
+          try Task.checkCancellation()
+          loading = true
+          failed = false
+          view = WKWebView(frame: .zero, configuration: config)
+          browser = view
+        }
         let deadline = ContinuousClock.now.advanced(by: .seconds(18))
         var signInSince: ContinuousClock.Instant?
         while ContinuousClock.now < deadline {
@@ -140,12 +175,13 @@ enum TelegramBatch {
             } else {
               signInSince = nil
             }
-            if signInSince == nil, let chat = try await TelegramWeb.currentJoinedChat(in: view),
+            if signInSince == nil, let chat = try await TelegramWeb.currentJoinedChat(in: view, previousPeer: stalePeer),
                view.url == url, accepts(chat, url) {
               try Task.checkCancellation()
               try await read(view, chat)
               try Task.checkCancellation()
-              finished = true
+              previousPeer = chat.id
+              finished = address
               return
             }
           }
@@ -161,13 +197,14 @@ enum TelegramBatch {
       }
     }
     .onChange(of: failed) { _, failed in
-      if failed && !finished { reject("暂时无法打开 Telegram，请检查网络或代理后重试。") }
+      if failed && finished != address { reject("暂时无法打开 Telegram，请检查网络或代理后重试。") }
     }
   }
 
   private func reject(_ key: String) {
-    guard !Task.isCancelled, !finished, !obscured, scene == .active else { return }
-    finished = true
+    guard !Task.isCancelled, finished != address, !obscured, scene == .active else { return }
+    previousPeer = nil
+    finished = address
     fail(key)
   }
 }
@@ -181,14 +218,15 @@ enum TelegramBatch {
     if let url = target.url {
       TelegramReadSurface(session: session, address: url, accepts: target.matches) { view, chat in
         // The header is often available before the message list and image previews.
-        var messages: [TelegramWeb.TimelineMessage] = []
         for attempt in 0..<7 {
           try await Task.sleep(for: .milliseconds(attempt == 0 ? 650 : 400))
           guard let url = view.url, target.matches(chat, at: url) else { throw SourceFailure.AccessDenied }
-          messages = try await TelegramWeb.timeline(in: view, chat: chat)
-          if attempt >= 2, !messages.isEmpty,
-             !messages.contains(where: { $0.media.contains(where: { $0.thumbnail == nil }) }) { break }
+          if attempt == 6 { break }
+          if try await TelegramWeb.timelineReady(in: view, chat: chat) { break }
         }
+        guard let url = view.url, target.matches(chat, at: url) else { throw SourceFailure.AccessDenied }
+        let messages = try await TelegramWeb.timeline(in: view, chat: chat)
+        guard view.url == url else { throw SourceFailure.AccessDenied }
         let filtered = try await session.visibleTelegramMessages(messages, chat: chat)
         try Task.checkCancellation()
         complete(.ready(chat, filtered))
@@ -215,7 +253,7 @@ enum TelegramBatch {
         if let target = feed.current, feed.selected == nil, !obscured, scene == .active {
           TelegramFeedReader(session: session, target: target) { batch in
             feed.received(batch, target: target, request: request)
-          }.id([request.uuidString, target.id]).allowsHitTesting(false)
+          }.id(request).allowsHitTesting(false)
         }
       }
       .alert(tr("在 Eroko 中查看消息"), isPresented: Binding(get: { feed.pending != nil },
@@ -233,12 +271,19 @@ enum TelegramBatch {
         Text(verbatim: (choice.targets.count == 1 ? choice.targets[0].title + "\n\n" : "") +
              tr("将使用此设备已登录的 Telegram 读取所选订阅的近期消息，可能会将消息标为已读。图片、视频和文字仅在本页临时显示，离开后清除。"))
       }
+      .sheet(item: $model.loginMode, onDismiss: {
+        defer { feed.loginTarget = nil }
+        // Closing Web K is not authentication or consent to read the chat.
+        if let target = feed.loginTarget, !obscured, scene == .active { feed.request([target]) }
+      }) { mode in
+        TelegramWebPanel(mode: mode, channel: nil, session: session, tr: tr) { feed.loginMode = nil }
+      }
       .sheet(item: $model.selected) { item in
         TelegramMediaSheet(item: item, session: session, tr: tr)
       }
       .onReceive(NotificationCenter.default.publisher(for: TelegramWeb.willClear)) { _ in feed.clear() }
-      .onChange(of: scene) { _, next in if next == .background { feed.clear() } }
-      .onChange(of: obscured) { _, locked in if locked { feed.clear() } }
+      .onChange(of: scene) { _, next in if next == .background { feed.clear(keepingSignIn: true) } }
+      .onChange(of: obscured) { _, locked in if locked { feed.clear(keepingSignIn: true) } }
       .onDisappear { feed.clear() }
   }
 }
@@ -268,7 +313,13 @@ enum TelegramBatch {
               Text(verbatim: target.title).font(.headline)
               Text(tr(key)).font(.subheadline).foregroundStyle(.secondary)
               if feed.current == nil {
-                Button(tr("重新读取")) { feed.request([target]) }.buttonStyle(.borderless).frame(minHeight: 44)
+                ParkAdaptiveActions {
+                  if key == "请先在站点设置中登录 Telegram。" {
+                    Button(tr("手机号登录")) { feed.signIn(.phone, for: target) }.frame(minHeight: 44)
+                    Button(tr("扫码登录")) { feed.signIn(.qr, for: target) }.frame(minHeight: 44)
+                  }
+                  Button(tr("重新读取")) { feed.request([target]) }.frame(minHeight: 44)
+                }.buttonStyle(.borderless)
               }
             }.parkListRow(.large)
           }
@@ -277,7 +328,7 @@ enum TelegramBatch {
           Text(tr("没有可显示的近期消息")).foregroundStyle(.secondary)
         }
         ForEach(feed.buffer.entries) { entry in
-          TelegramMessageCard(entry: entry, tr: tr) { index in
+          TelegramMessageCard(entry: entry, previews: feed.previews, tr: tr) { index in
             feed.selected = .init(entry: entry, index: index)
           }.parkListRow(.large)
         }
@@ -296,6 +347,7 @@ enum TelegramBatch {
 
 @MainActor private struct TelegramMessageCard: View {
   let entry: TelegramWeb.FeedEntry
+  let previews: TelegramPreviews
   let tr: (String) -> String
   let select: (Int) -> Void
   @State private var expanded = false
@@ -320,8 +372,8 @@ enum TelegramBatch {
             Button { select(index) } label: {
               Color.secondary.opacity(0.12).aspectRatio(columns == 1 ? 1.55 : 1, contentMode: .fit)
                 .overlay {
-                  if let data = media.thumbnail, let image = telegramImage(data) {
-                    image.resizable().aspectRatio(contentMode: columns == 1 ? .fit : .fill)
+                  if let data = media.thumbnail {
+                    TelegramPreview(data: data, previews: previews, fit: columns == 1).id(data)
                   } else if !media.isVideo {
                     Image(systemName: "photo").font(.title2).foregroundStyle(.secondary)
                   }
@@ -350,14 +402,50 @@ enum TelegramBatch {
   }
 }
 
-private func telegramImage(_ data: Data) -> Image? {
-  #if os(iOS)
-  guard let image = UIImage(data: data) else { return nil }
-  return Image(uiImage: image)
-  #else
-  guard let image = NSImage(data: data) else { return nil }
-  return Image(nsImage: image)
-  #endif
+private func telegramImage(_ data: Data, limit: Int) async -> CGImage? {
+  await Task.detached { () -> CGImage? in
+    guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+    let options: [CFString: Any] = [
+      kCGImageSourceCreateThumbnailFromImageAlways: true,
+      kCGImageSourceThumbnailMaxPixelSize: limit,
+      kCGImageSourceShouldCacheImmediately: true
+    ]
+    return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
+  }.value
+}
+
+@MainActor final class TelegramPreviews {
+  private let cache = NSCache<NSData, CGImage>()
+  init() {
+    cache.countLimit = 48
+    cache.totalCostLimit = 12 * 1024 * 1024
+  }
+
+  func image(_ data: Data) async -> CGImage? {
+    if let cached = cache.object(forKey: data as NSData) { return cached }
+    guard let image = await telegramImage(data, limit: 360), !Task.isCancelled else { return nil }
+    cache.setObject(image, forKey: data as NSData, cost: image.bytesPerRow * image.height)
+    return image
+  }
+}
+
+@MainActor private struct TelegramPreview: View {
+  let data: Data
+  let previews: TelegramPreviews
+  let fit: Bool
+  @State private var pixels: CGImage?
+
+  var body: some View {
+    ZStack {
+      Color.clear
+      if let pixels {
+        Image(decorative: pixels, scale: 1).resizable().aspectRatio(contentMode: fit ? .fit : .fill)
+      }
+    }.task(id: data) {
+      let image = await previews.image(data)
+      if !Task.isCancelled { pixels = image }
+    }.onDisappear { pixels = nil }
+  }
 }
 
 /// Only the selected attachment is requested, using its exact peer and
@@ -367,6 +455,44 @@ private func telegramImage(_ data: Data) -> Image? {
   let session: ProgressSession
   let tr: (String) -> String
   @Environment(\.dismiss) private var dismiss
+  @State private var selectedIndex: Int?
+  @Environment(\.privacyObscured) private var obscured
+
+  var body: some View {
+    let index = selectedIndex ?? item.index
+    let count = item.entry.message.media.count
+    ErokoSheet(title: item.entry.chat.title, closeTitle: tr("关闭"), close: { dismiss() }) {
+      EmptyView()
+    } content: {
+      VStack(spacing: 0) {
+        // Each attachment owns its loader and player. An outgoing web task
+        // must never publish media into the newly selected attachment.
+        TelegramAttachment(item: .init(entry: item.entry, index: index), session: session, tr: tr) { next in
+          if (0..<count).contains(next) { selectedIndex = next }
+        }.id(index).frame(maxWidth: .infinity, maxHeight: .infinity)
+        if count > 1 {
+          ErokoPager(position: index, count: count, tr: tr) { selectedIndex = $0 }
+            .padding(.horizontal, ParkGap.page)
+        }
+      }.background(.black).environment(\.colorScheme, .dark).parkFoldSafePane()
+    }
+    .privacySensitive().opacity(obscured ? 0 : 1).accessibilityHidden(obscured).allowsHitTesting(!obscured)
+    .onReceive(NotificationCenter.default.publisher(for: TelegramWeb.willClear)) { _ in dismiss() }
+  }
+}
+
+@MainActor private struct TelegramAttachment: View {
+  let item: TelegramFeed.Selection
+  let session: ProgressSession
+  let tr: (String) -> String
+  let jump: (Int) -> Void
+  @State private var scale: CGFloat = 1
+  @State private var origin: CGSize = .zero
+  @State private var loginMode: TelegramWebPanel.Mode?
+  @State private var pinching = false
+  @GestureState private var magnification: CGFloat = 1
+  @GestureState private var drag: CGSize = .zero
+  @Environment(\.layoutDirection) private var direction
   @Environment(\.privacyObscured) private var obscured
   @Environment(\.scenePhase) private var scene
   @State private var source: TelegramTimelineMedia?
@@ -376,11 +502,8 @@ private func telegramImage(_ data: Data) -> Image? {
   @State private var attempt = 0
 
   var body: some View {
-    ErokoSheet(title: item.entry.chat.title, closeTitle: tr("关闭"), close: { dismiss() }) {
-      EmptyView()
-    } content: {
       ZStack {
-        if error == nil, let url = TelegramWeb.chatURL(id: item.entry.chat.id) {
+        if image == nil, error == nil, let url = TelegramWeb.chatURL(id: item.entry.chat.id) {
           TelegramReadSurface(session: session, address: url, accepts: { chat, location in
             chat.id == item.entry.chat.id && chat.isGroup == item.entry.chat.isGroup
               && location.fragment == chat.id
@@ -388,11 +511,16 @@ private func telegramImage(_ data: Data) -> Image? {
         }
         Color.black
         if let error {
-          ParkEmptyState(icon: "exclamationmark.triangle", title: tr(error), actionTitle: tr("重试")) {
-            stop()
-            attempt += 1
-            self.error = nil
-          }.padding().foregroundStyle(.white)
+          VStack(spacing: 8) {
+            ParkEmptyState(icon: "exclamationmark.triangle", title: tr(error), actionTitle: tr("重试")) {
+              stop()
+              attempt += 1
+              self.error = nil
+            }.padding()
+            if error == "请先在站点设置中登录 Telegram。" {
+              Button(tr("网页登录")) { loginMode = .phone }.parkSecondary()
+            }
+          }
         } else if let player {
           VideoPlayer(player: player)
             .task {
@@ -407,38 +535,92 @@ private func telegramImage(_ data: Data) -> Image? {
               }
             }
         } else if let image {
-          image.resizable().scaledToFit()
+          GeometryReader { proxy in
+            let factor = min(5, max(1, scale * magnification))
+            image.resizable().scaledToFit().frame(width: proxy.size.width, height: proxy.size.height)
+              .scaleEffect(factor).offset(clamped(drag, at: factor, size: proxy.size))
+              .contentShape(Rectangle())
+              .gesture(MagnifyGesture().updating($magnification) { value, state, _ in state = value.magnification }
+                .onChanged { _ in pinching = true }
+                .onEnded { value in
+                  scale = min(5, max(1, scale * value.magnification))
+                  origin = clamped(.zero, at: scale, size: proxy.size)
+                })
+              .onTapGesture(count: 2) { scale = scale > 1 ? 1 : 2; origin = .zero }
+          }.clipped()
         } else {
           ProgressView(tr("正在加载媒体…")).foregroundStyle(.white).tint(.white)
         }
       }.privacySensitive().opacity(obscured ? 0 : 1)
-    }
-    .onChange(of: scene) { _, value in if value != .active { player?.pause() } }
-    .onReceive(NotificationCenter.default.publisher(for: TelegramWeb.willClear)) { _ in stop(); dismiss() }
-    .onDisappear { stop() }
+      .contentShape(Rectangle())
+      .simultaneousGesture(DragGesture(minimumDistance: 18)
+        .updating($drag) { value, state, _ in if scale > 1 { state = value.translation } }
+        .onEnded { value in
+          guard !pinching else { return }
+          let delta = value.translation
+          if scale > 1 {
+            origin = clamped(delta, at: scale, size: canvas)
+          } else if magnification == 1, abs(delta.width) > 55, abs(delta.width) > 2 * abs(delta.height),
+                    player == nil || value.startLocation.y < canvas.height - 80 {
+            jump(item.index + ((delta.width < 0) == (direction == .leftToRight) ? 1 : -1))
+          }
+        })
+      .onGeometryChange(for: CGSize.self) { $0.size } action: { size in
+        canvas = size
+        origin = clamped(.zero, at: scale, size: size)
+      }
+      .task(id: magnification == 1) {
+        if magnification == 1 {
+          try? await Task.sleep(for: .milliseconds(180))
+          if !Task.isCancelled { pinching = false }
+        }
+      }
+      .sheet(item: $loginMode) { mode in
+        TelegramWebPanel(mode: mode, channel: nil, session: session, tr: tr) { loginMode = nil }
+      }
+      .onChange(of: scene) { _, value in if value != .active { player?.pause() } }
+      .onChange(of: obscured) { _, hidden in if hidden { stop() } }
+      .onDisappear { stop() }
+  }
+
+  @State private var canvas: CGSize = .zero
+  @State private var aspect: CGFloat = 1
+  private func clamped(_ delta: CGSize, at factor: CGFloat, size: CGSize) -> CGSize {
+    let x = max(0, (min(size.width, size.height * aspect) * factor - size.width) / 2)
+    let y = max(0, (min(size.height, size.width / aspect) * factor - size.height) / 2)
+    return CGSize(width: min(x, max(-x, origin.width + delta.width)),
+                  height: min(y, max(-y, origin.height + delta.height)))
   }
 
   private func present(_ view: WKWebView, chat: TelegramWeb.JoinedChat) async throws {
     let message = item.entry.message
     for i in 0...6 {
-      let rows = try await TelegramWeb.timeline(in: view, chat: chat)
-      if let row = rows.first(where: { $0.id == message.id }), row.media.indices.contains(item.index),
-         row.media[item.index].isVideo == message.media[item.index].isVideo {
+      let isVideo = message.media[item.index].isVideo
+      if try await TelegramWeb.hasAttachment(in: view, chat: chat, mid: message.id,
+                                             index: item.index, isVideo: isVideo) {
+        try Task.checkCancellation()
         source?.stop()
         let media = TelegramTimelineMedia(view: view, chat: chat, mid: message.id, index: item.index)
         source = media
         do {
-          if row.media[item.index].isVideo {
+          if isVideo {
             let result = try await media.player()
             try Task.checkCancellation()
             player = result
           } else {
             let data = try await media.image()
             try Task.checkCancellation()
-            image = telegramImage(data)
-            if image == nil { error = "此媒体暂时无法加载，请刷新后重试。" }
+            let pixels = await telegramImage(data, limit: 2560)
+            try Task.checkCancellation()
+            guard let pixels else { throw URLError(.cannotDecodeContentData) }
+            media.stop()
+            source = nil
+            aspect = CGFloat(pixels.width) / CGFloat(pixels.height)
+            image = Image(decorative: pixels, scale: 1)
           }
         } catch {
+          media.stop()
+          if source === media { source = nil }
           if !Task.isCancelled { self.error = "此媒体暂时无法加载，请刷新后重试。" }
         }
         return

@@ -25,6 +25,7 @@ PROTECTED = (".dsym", ".dsym.zip", ".dwarf", ".bcsymbolmap", ".xcarchive", ".xcr
              ".parkbak", ".bak", ".backup", ".pem", ".p12", ".keychain-db", ".mobileprovision",
              ".log", ".crash", ".ips", ".ipa", ".sha256", ".zip")
 MB, GB = 1000**2, 1000**3
+NO_RECEIPT = object()
 
 
 def require(ok, reason):
@@ -47,11 +48,17 @@ def clean_path(path):
 
 
 def fingerprint(path, *, content=False):
-    """Do not cross links, mount points, nested repositories, or protected data."""
+    stamp, proof = fingerprints(path, content=content)
+    return (proof, stamp[1]) if content else stamp
+
+
+def fingerprints(path, *, content):
+    """Take the deletion stamp and optional compatible receipt in one traversal."""
     clean_path(path)
     device = path.stat().st_dev
     todo = [path]
-    digest = hashlib.sha256()
+    stamp = hashlib.sha256()
+    proof = hashlib.sha256() if content else None
     size = 0
     while todo:
         entry = todo.pop()
@@ -74,10 +81,14 @@ def fingerprint(path, *, content=False):
             require(s.st_nlink == 1, "有目录外的硬链接，保留")
             size += s.st_blocks * 512
         data = (str(entry.relative_to(path)), s.st_mode, s.st_size, s.st_dev, s.st_ino, s.st_mtime_ns)
-        digest.update(repr(data).encode())
-        if content and not is_dir:
-            digest.update(sha(entry).encode())
-    return digest.hexdigest(), size
+        # Receipts keep their original format. The transient deletion check also
+        # detects a same-length edit with the original modification time restored.
+        stamp.update(repr((*data, s.st_ctime_ns)).encode())
+        if proof is not None:
+            proof.update(repr(data).encode())
+            if not is_dir:
+                proof.update(sha(entry).encode())
+    return (stamp.hexdigest(), size), proof.hexdigest() if proof is not None else None
 
 
 @dataclass(frozen=True)
@@ -168,15 +179,21 @@ def relative(root, path):
     return str(path.relative_to(root))
 
 
-def evidence(root, current, previous, digest):
-    # Pin both ends. Includes the app and simulator project needed by the next upgrade.
+def evidence(root, current, previous, digest, *, planning_inputs=None):
+    # Paths always come from the versions. Cleanup planning only needs to pin
+    # them. Before any deletion we recompute every digest independently.
     inputs = {}
     for v in (previous, current):
         app, project = v.inputs(root)
         check_app(app, v)
         check_project(project, ["ios-arm64-simulator"])
         for p in (app, project):
-            inputs[relative(root, p)] = fingerprint(p, content=True)[0]
+            key = relative(root, p)
+            if planning_inputs is None:
+                inputs[key] = fingerprint(p, content=True)[0]
+            else:
+                require(key in planning_inputs, "升级输入未登记")
+                inputs[key] = planning_inputs[key]
     script = current.folder(root) / "upgrade/check.sh"
     clean_path(script)
     return {"version": current.name, "build": current.build, "from": previous.name,
@@ -319,13 +336,18 @@ class Report:
 
 
 def busy_paths():
-    # Fail closed if the process inventory is unavailable or incomplete.
-    names = run(ROOT, "ps", "-A", "-o", "comm=").splitlines()
-    require(names and not any(Path(n.strip()).name in {"xcodebuild", "xctest", "swift-build",
-            "swift-test", "swiftc", "swift-frontend", "cargo", "rustc", "codesign", "altool"}
-            for n in names), "有构建、签名或测试任务运行，或无法核实进程")
-    result = subprocess.run(["lsof", "-nP", "-F0n"], capture_output=True, timeout=90, check=True)
-    require(not result.stderr and b"n/" in result.stdout, "不能完整确认目录占用")
+    # A transient lsof warning can outlive a process or mount point. Retry
+    # the complete inventory once. Never trust a partial scan or suppress warnings.
+    for _ in range(2):
+        names = run(ROOT, "ps", "-A", "-o", "comm=").splitlines()
+        require(names and not any(Path(n.strip()).name in {"xcodebuild", "xctest", "swift-build",
+                "swift-test", "swiftc", "swift-frontend", "cargo", "rustc", "codesign", "altool"}
+                for n in names), "有构建、签名或测试任务运行，或无法核实进程")
+        result = subprocess.run(["lsof", "-nP", "-F0n"], capture_output=True, timeout=90, check=True)
+        if not result.stderr.strip():
+            break
+    else:
+        raise RuntimeError("不能完整确认目录占用")
     fields = (s.lstrip(b"\n") for s in result.stdout.split(b"\x00"))
     paths = {Path(os.fsdecode(s[1:])) for s in fields if s.startswith(b"n/")}
     require(paths, "未读取到进程文件列表")
@@ -341,16 +363,17 @@ def check_targets(entries, pins, opened):
     # once rather than scanning the process list again for every leaf.
     targets = {p for p, _, _ in entries}
     occupied = targets.intersection(opened)
-    for item in opened:
-        occupied.update(targets.intersection(item.parents))
+    if any(p.is_dir() for p in targets):
+        for item in opened:
+            occupied.update(targets.intersection(item.parents))
     for path, stamp, _ in entries:
         require(not blocked(path, pins) and path not in occupied,
                 "目标在用或仍有依赖")
         require(fingerprint(path) == stamp, "目标在检查后发生变化")
 
 
-def remove_checked(entries, pins, cache, root):
-    check_targets(entries, pins, busy_paths())
+def remove_checked(entries, pins, cache, root, opened):
+    check_targets(entries, pins, opened)
     if cache:
         require(cache.unchanged(root), "缓存标记变化或恢复主用")
     for path, _, _ in entries:
@@ -376,12 +399,13 @@ def message(exc):
 def checksum(ipa):
     for suffix in (ipa.with_suffix(".sha256"), ipa.with_suffix(".ipa.sha256"), ipa.parent / "SHA256.txt"):
         if suffix.exists() or suffix.is_symlink():
-            clean_path(suffix)
+            stamps = {p: fingerprint(p) for p in (ipa, suffix)}
             text = suffix.read_text().strip()
             require(re.fullmatch(r"[a-fA-F0-9]{64}[ \t]+\*?" + re.escape(ipa.name), text),
                     "校验文件缺失、包含其他文件或文件名不一致")
-            require(sha(ipa) == text[:64].lower(), "本地安装包和校验文件不一致")
-            return suffix
+            digest = sha(ipa)
+            require(digest == text[:64].lower(), "本地安装包和校验文件不一致")
+            return stamps, digest
     raise RuntimeError("缺少配套校验文件")
 
 
@@ -420,7 +444,8 @@ class Cleanup:
         self.groups = []
         self.verified = {}
 
-    def group(self, label, paths, *, rotation=None, cache=None, expected=None):
+    def group(self, label, paths, *, rotation=None, cache=None, expected=NO_RECEIPT, verified=None):
+        require(expected is NO_RECEIPT or isinstance(expected, dict), "缺少有效的文件登记")
         # Take a fresh identity after the ownership checks. Only accept known local outputs.
         entries = []
         for p in paths:
@@ -429,10 +454,12 @@ class Cleanup:
                     or self.outputs and p.parent.parent == self.root.parent
                     and re.fullmatch(rf"Eroko-{VERSION}-[0-9]+", p.parent.name),
                     "目标不在本地发布目录")
-            stamp = fingerprint(p)
-            if expected is not None:
-                require(expected.get(relative(self.root, p)) == fingerprint(p, content=True)[0],
-                        f"{p.name} 未登记或升级验证后有变化")
+            stamp, proof = fingerprints(p, content=expected is not NO_RECEIPT)
+            if verified is not None:
+                require(verified.get(p) == stamp, "核验期间本地安装包或校验文件已变化")
+            if expected is not NO_RECEIPT:
+                require(expected.get(relative(self.root, p)) == proof,
+                        f"{p.name} 未登记或升级验证后已有变更")
             entries.append((p, stamp, stamp[1]))
         if entries:
             self.groups.append((label, entries, rotation, cache))
@@ -475,14 +502,14 @@ class Cleanup:
                 try:
                     clean_path(ipa)
                     require(v in versions, "没有对应正式发布记录")
-                    sidecar = checksum(ipa)
+                    pair, local_digest = checksum(ipa)
                     digest, build = self.verify(v)
-                    require(sha(ipa) == digest and (not number or number == build), "与线上 IPA 不一致")
+                    require(local_digest == digest and (not number or number == build), "与线上 IPA 不一致")
                     if folder.name in ("dist", "returned"):
                         require(folder.parent.name == "release" + build, "本地发布目录与构建号不符")
                     if folder.parent == self.root.parent:
                         require(folder.name == f"Eroko-{v}-{build}", "外部目录与构建号不符")
-                    self.group("清理重复安装包", [ipa, sidecar])
+                    self.group("清理重复安装包", pair.keys(), verified=pair)
                 except Exception as exc:
                     self.report.issues.append(f"{ipa.name} 保留，{message(exc)}")
 
@@ -494,9 +521,7 @@ class Cleanup:
                 try:
                     clean_path(app)
                     check_app(app, current)
-                    require(record["extra"].get(relative(self.root, app)) == fingerprint(app, content=True)[0],
-                            "打包中间产物未登记或已经变更")
-                    self.group("清理临时构建文件", [app])
+                    self.group("清理临时构建文件", [app], expected=record["extra"])
                 except Exception as exc:
                     self.report.issues.append(f"{app.parent.parent.name} 保留，{message(exc)}")
         directory = base / "test-ipas"
@@ -507,11 +532,11 @@ class Cleanup:
                     clean_path(ipa)
                     require(re.fullmatch(rf"Eroko-{re.escape(current.name)}-[a-zA-Z][\w.-]*\.ipa", ipa.name),
                             "测试包命名或版本不符")
-                    digest = sha(ipa)
+                    pair, digest = checksum(ipa)
                     require(digest != self.verified[current.name][0], "内容是正式 IPA")
                     require(record.get("test_ipas", {}).get(ipa.name) == digest, "测试包未登记或已变化")
                     ipa_identity(ipa, current)
-                    self.group("清理重复安装包", [ipa, checksum(ipa)])
+                    self.group("清理重复安装包", pair.keys(), verified=pair)
                 except Exception as exc:
                     self.report.issues.append(f"{ipa.name} 保留，{message(exc)}")
 
@@ -541,12 +566,11 @@ class Cleanup:
                     require((record["from"], record["from_build"]) == (name, v.build),
                             "升级起点未登记")
                     stamps = record["inputs"]
-                for p in paths:
-                    require(stamps.get(relative(self.root, p)) == fingerprint(p, content=True)[0],
-                            "测试环境未登记或已修改")
-                    if p == folder / "snapshot":
-                        archived_snapshot(self.root, v, p)
-                self.group("清理历史测试和快照", paths, rotation=None if inputs else name)
+                snapshot = folder / "snapshot"
+                if snapshot in paths:
+                    fingerprint(snapshot)  # Reject links before reading any snapshot files.
+                    archived_snapshot(self.root, v, snapshot)
+                self.group("清理历史测试和快照", paths, rotation=None if inputs else name, expected=stamps)
             except Exception as exc:
                 self.report.issues.append(f"{name} 历史环境保留，{message(exc)}")
 
@@ -588,10 +612,12 @@ class Cleanup:
         record = read_receipt(self.root, current)
         require((record["sha256"], record["from"], record["from_build"]) ==
                 (digest, previous.name, previous.build), "升级测试未通过或输入版本、安装包已变更")
-        expected = evidence(self.root, current, previous, digest)
+        expected = evidence(self.root, current, previous, digest,
+                            planning_inputs=record["inputs"] if self.apply else None)
         require(all(record.get(k) == v for k, v in expected.items()), "升级输入、提交或测试脚本已变化")
-        report.checks["上一版升级测试"] = "通过"
-        report.checks["升级测试输入完整性"] = "通过"
+        if not self.apply:
+            report.checks["上一版升级测试"] = "通过"
+            report.checks["升级测试输入完整性"] = "通过"
         report.issues.extend(record.get("preserve", []))
         report.checks["打包依赖完整性"] = "未通过"
         dependencies(self.root)
@@ -629,15 +655,26 @@ class Cleanup:
         require(read_receipt(self.root, current) == record, "升级测试记录在清理前已变化")
         require(evidence(self.root, current, previous, package(self.root, current)) == expected,
                 "清理前安装包或升级输入发生变化")
+        report.checks["上一版升级测试"] = "通过"
+        report.checks["升级测试输入完整性"] = "通过"
         if origin:
             require(origin == retained_origin(self.root, previous, versions[2:]), "升级起点在清理前已变化")
         dependencies(self.root)
-        busy_paths()
         before = shutil.disk_usage(self.root).free
+        opened = busy_paths()
         report.status = "已执行"
-        for label, entries, version, cache in self.groups:
+        for index, (label, entries, version, cache) in enumerate(self.groups):
+            # The first scan is also the global preflight. A later group must
+            # never reuse a process inventory from before the previous deletion.
+            if index:
+                try:
+                    opened = busy_paths()
+                except Exception as exc:
+                    report.status = "已中止清理"
+                    report.issues.append(f"跳过剩余目标，{message(exc)}")
+                    break
             try:
-                remove_checked(entries, self.pins, cache, self.root)
+                remove_checked(entries, self.pins, cache, self.root, opened)
                 report.totals[label] = report.totals.get(label, 0) + sum(e[2] for e in entries)
                 if version:
                     report.rotated.append(version)

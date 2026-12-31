@@ -224,21 +224,23 @@ public enum SiteImageVerification: Sendable {
       digest = SHA256.hash(data: Data(url.absoluteString.utf8))
     }
   }
-  fileprivate static var generation = UUID()
+  private static var generation = UUID()
+  private static var sourceGenerations: [String: UUID] = [:]
+  fileprivate static func generation(for source: String) -> UUID { sourceGenerations[source] ?? generation }
   private static var pending: [Pending: ContinuousClock.Instant] = [:]
   private static var grants: [Scope: WKWebsiteDataStore] = [:]
-  private let epoch = ImageHostVisit.generation
+  private let epoch: UUID
   private let key: Pending
   private let scope: Scope
   private let proxy: URL?
   public let url: URL
   public var active: Bool {
-    guard epoch == Self.generation, let expiry = Self.pending[key] else { return false }
+    guard epoch == Self.generation(for: scope.source), let expiry = Self.pending[key] else { return false }
     return expiry > .now
   }
 
   fileprivate static func record(_ scope: Scope, url: URL, generation: UUID) {
-    guard generation == Self.generation else { return }
+    guard generation == Self.generation(for: scope.source) else { return }
     let now = ContinuousClock.now
     pending = pending.filter { $0.value > now }
     if pending.count >= 128, let oldest = pending.min(by: { $0.value < $1.value }) {
@@ -251,13 +253,22 @@ public enum SiteImageVerification: Sendable {
     let key = Pending(scope, url)
     guard let expiry = Self.pending[key], expiry > .now else { return nil }
     self.key = key
+    self.epoch = Self.generation(for: scope.source)
     self.scope = scope
     self.url = url
     self.proxy = proxy
   }
 
+  public static func reset(source: String) {
+    VerifiedSiteSession.discardPreLoginSession(source: source)
+    sourceGenerations[source] = UUID()
+    pending = pending.filter { $0.key.scope.source != source }
+    grants = grants.filter { $0.key.source != source }
+  }
+
   public static func reset() {
     VerifiedSiteSession.reset()
+    sourceGenerations.removeAll()
     generation = UUID()
     pending.removeAll()
     grants.removeAll()
@@ -341,6 +352,7 @@ final class AppleSourceBrowser: SourceBrowser, @unchecked Sendable {
                          object: nil, queue: .main) { [weak self] _ in
         Task { @MainActor [weak self] in
           guard let self else { return }
+          self.trimMediaPages(to: 0)
           let previous = self.idle
           self.idle.removeAll()
           for entry in previous.values { entry.page.close(#"{"error":"CANCELLED"}"#) }
@@ -491,7 +503,7 @@ final class AppleSourceBrowser: SourceBrowser, @unchecked Sendable {
         return
       }
       let verifiedStore = verifiedRead.flatMap { VerifiedSiteSession.store(for: $0) }
-      let imageGeneration = ImageHostVisit.generation
+      let imageGeneration = ImageHostVisit.generation(for: source)
       let imageStore = scope.flatMap { ImageHostVisit.grant(for: $0) }
       let page: BrowserPage
       if let session, let existing = self.mediaPages[session], !existing.closed {
@@ -499,8 +511,10 @@ final class AppleSourceBrowser: SourceBrowser, @unchecked Sendable {
           reply.send(#"{"error":"BLOCKED"}"#)
           return
         }
+        existing.lastUse = .now
         page = existing
       } else {
+        if session != nil { self.trimMediaPages(to: 5) }
         let previous = reusable ? self.idle.removeValue(forKey: key)?.page : nil
         let detailPlayer = reusable && imageStore == nil
           ? Detail91Player.claim(verifiedRead) : nil
@@ -555,6 +569,18 @@ final class AppleSourceBrowser: SourceBrowser, @unchecked Sendable {
     DispatchQueue.main.asyncAfter(deadline: .now() + 60) { [weak self] in self?.cancelled.remove(id) }
   }
 
+  // Browser media is bootstrapped on demand. Only release sessions between
+  // requests. The three admission slots always fit within the six-page cap.
+  @MainActor private func trimMediaPages(to limit: Int) {
+    guard mediaPages.count > limit else { return }
+    let active = Set(pages.values.map(ObjectIdentifier.init))
+    let candidates = mediaPages.filter { !active.contains(ObjectIdentifier($0.value)) }
+      .sorted { $0.value.lastUse < $1.value.lastUse }
+    for entry in candidates.prefix(mediaPages.count - limit) {
+      mediaPages.removeValue(forKey: entry.key)?.close(#"{"error":"CANCELLED"}"#)
+    }
+  }
+
   @MainActor private func close(_ session: Session) {
     closed.insert(session)
     mediaPages.removeValue(forKey: session)?.close(#"{"error":"CANCELLED"}"#)
@@ -576,6 +602,7 @@ final class AppleSourceBrowser: SourceBrowser, @unchecked Sendable {
   private var current: Job?
   private var ready = false
   private(set) var closed = false
+  var lastUse = ContinuousClock.now
   private var status = 200
   private var syncSession = false
   private var documentURL: URL?
@@ -1001,26 +1028,29 @@ final class AppleSourceBrowser: SourceBrowser, @unchecked Sendable {
           let job = queue.first, let input = try? JSONSerialization.jsonObject(with: Data(job.payload.utf8)) as? [String:Any],
           input["confirmation"] as? [String:Any] == nil else { return }
     let version = generation
-    func checkDOM() {
-      guard !closed, generation == version, inspectingGeneration != version,
-            current == nil, queue.first?.id == job.id, DispatchTime.now() < requestDeadline - 1 else { return }
-      let probe = """
-        document.contentType === 'text/html' && document.readyState !== 'loading' &&
-          !!document.body && document.links.length >= 12
-        """
-      view.evaluateJavaScript(probe, in: nil, in: .defaultClient) { [weak self] result in
-        guard let self, !self.closed, self.generation == version, self.inspectingGeneration != version,
-              self.queue.first?.id == job.id, self.current == nil else { return }
-        if (try? result.get() as? Bool) == true, self.allowed(self.view.url) {
-          self.inspectingGeneration = version
-          self.documentDeadline = min(self.requestDeadline - 2, .now() + 25)
-          self.inspectDocument(job, stable: false)
-        } else {
-          DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { checkDOM() }
-        }
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self, id = job.id] in
+      self?.checkDOM(version, id: id)
+    }
+  }
+
+  private func checkDOM(_ version: Int, id: String) {
+    guard !closed, generation == version, inspectingGeneration != version,
+          current == nil, let job = queue.first, job.id == id, DispatchTime.now() < requestDeadline - 1 else { return }
+    let probe = """
+      document.contentType === 'text/html' && document.readyState !== 'loading' &&
+        !!document.body && document.links.length >= 12
+      """
+    view.evaluateJavaScript(probe, in: nil, in: .defaultClient) { [weak self] result in
+      guard let self, !self.closed, self.generation == version, self.inspectingGeneration != version,
+            self.queue.first?.id == job.id, self.current == nil else { return }
+      if (try? result.get() as? Bool) == true, self.allowed(self.view.url) {
+        self.inspectingGeneration = version
+        self.documentDeadline = min(self.requestDeadline - 2, .now() + 25)
+        self.inspectDocument(job, stable: false)
+      } else {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in self?.checkDOM(version, id: id) }
       }
     }
-    DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { checkDOM() }
   }
 
   func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {

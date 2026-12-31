@@ -22,11 +22,13 @@ import ParkCore
       case .video(_, let preview):
         if let preview, !preview.isEmpty {
           ArticlePicture(session: session, library: library, site: site, address: preview,
-            title: title, maximum: 1200, tr: tr, open: { select(index) })
+            title: title, maximum: 1200, tr: tr, open: { select(index) }, video: true)
+            .accessibilityIdentifier("article-video-" + String(index))
+        } else {
+          Button { select(index) } label: {
+            Label(tr("播放"), systemImage: "play.fill").frame(maxWidth: .infinity)
+          }.parkPrimary().tint(NextTheme.accent).accessibilityIdentifier("article-video-" + String(index))
         }
-        Button { select(index) } label: {
-          Label(tr("播放"), systemImage: "play.fill").frame(maxWidth: .infinity)
-        }.parkPrimary().tint(NextTheme.accent).accessibilityIdentifier("article-video-" + String(index))
       }
     }
   }
@@ -45,25 +47,51 @@ import ParkCore
     let media = blocks.indices.filter { blocks[$0].isMedia }
     VStack(spacing: 0) {
       ParkTitleBar(backTitle: tr("返回"), title: work.title, back: { select(nil) })
+        .keyboardShortcut(.cancelAction)
       if let position = media.firstIndex(of: selection) {
         #if os(iOS)
         TabView(selection: Binding(get: { selection }, set: { select($0) })) {
-          ForEach(media, id: \.self) { index in
+          ForEach(media.indices, id: \.self) { page in
+            let index = media[page]
             Group {
-              if selection == index { content(index, paged: media.count > 1) } else { Color.clear }
+              if page == position || (abs(page - position) == 1 && isPicture(index)) {
+                // Keep the image view's identity when it becomes current.
+                // Only the selected page may ever own a player.
+                content(index, paged: media.count > 1)
+              } else if abs(page - position) == 1, case .video(_, let preview) = blocks[index] {
+                ZStack {
+                  Color.black
+                  if let preview, !preview.isEmpty {
+                    ArticlePicture(session: session, library: library, site: site, address: preview,
+                      title: work.title, maximum: 1200, tr: tr, previewOnly: true)
+                  }
+                  Image(systemName: "play.circle.fill").font(.largeTitle).foregroundStyle(.white)
+                }.allowsHitTesting(false).accessibilityHidden(true)
+              } else { Color.clear }
             }.tag(index)
           }
         }.tabViewStyle(.page(indexDisplayMode: .never))
         #else
-        content(selection)
+        content(selection, paged: media.count > 1)
         #endif
         if media.count > 1 {
           ErokoPager(position: position, count: media.count, tr: tr) { select(media[$0]) }
+            .background {
+              if isPicture(selection), position + 1 < media.count {
+                Button(tr("下一页")) { select(media[position + 1]) }
+                  .keyboardShortcut(.space, modifiers: []).hidden().accessibilityHidden(true)
+              }
+            }
         }
       } else {
         ParkEmptyState(icon: "photo", title: tr("暂无内容"))
       }
-    }.nextCanvas()
+    }.parkFoldSafePane().nextCanvas()
+  }
+
+  private func isPicture(_ index: Int) -> Bool {
+    if case .image = blocks[index] { return true }
+    return false
   }
 
   @ViewBuilder private func content(_ index: Int, paged: Bool = false) -> some View {
@@ -90,6 +118,8 @@ import ParkCore
   let tr: (String) -> String
   var open: (() -> Void)? = nil
   var openFailedImage: (() -> Void)? = nil
+  var video = false
+  var previewOnly = false
   @State private var pixels: CGImage?
   @State private var failed = false
   @State private var retry = 0
@@ -102,10 +132,19 @@ import ParkCore
   var body: some View {
     let artwork = ParkArtwork.shared
     let key = ParkImageKey(session: session.artworkID, source: site, address: address,
-                           size: maximum, revision: artwork.revision)
+                           size: maximum, revision: artwork.revision(for: site))
     Group {
       if let pixels {
-        if open == nil && maximum < 4096 {
+        if previewOnly {
+          Image(decorative: pixels, scale: 1).resizable().scaledToFit()
+        } else if video, let open {
+          ErokoPicture(pixels: pixels, title: title, open: open).id(address)
+            .overlay(alignment: .bottomTrailing) {
+              Image(systemName: "play.fill").font(.headline).foregroundStyle(.white)
+                .frame(width: 44, height: 44).background(.black.opacity(0.72), in: Circle())
+                .padding(10).accessibilityHidden(true).allowsHitTesting(false)
+            }.accessibilityLabel(Text(tr("播放") + " · " + title))
+        } else if open == nil && maximum < 4096 {
           ErokoInlinePicture(pixels: pixels, title: title.isEmpty ? tr("预览图") : title, tr: tr).id(address)
         } else {
           ErokoPicture(pixels: pixels, title: title, open: open).id(address)
@@ -115,12 +154,20 @@ import ParkCore
           Button { retry += 1 } label: {
             Label(tr("重试"), systemImage: "arrow.clockwise").frame(maxWidth: .infinity)
           }.parkSecondary()
+          if video, let open {
+            Button(action: open) {
+              Label(tr("播放"), systemImage: "play.fill").frame(maxWidth: .infinity)
+            }.parkPrimary()
+          }
           if let openFailedImage {
             Button(action: openFailedImage) {
               Label(tr("查看图片"), systemImage: "photo").frame(maxWidth: .infinity)
             }.parkSecondary()
           }
         }.controlSize(.large).frame(maxWidth: .infinity, minHeight: 96)
+      } else if video, let open {
+        Button(action: open) { Label(tr("播放"), systemImage: "play.fill").frame(minHeight: 44) }
+          .parkPrimary().frame(maxWidth: .infinity, minHeight: 96)
       } else { ProgressView().frame(maxWidth: .infinity, minHeight: 96) }
     }.task(id: Request(key: key, retry: retry, verification: artwork.verificationID(site))) {
       pixels = nil

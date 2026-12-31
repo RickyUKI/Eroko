@@ -9,7 +9,15 @@ struct Tag {
     translation: String,
     search_name: String,
     search_translation: String,
-    order: Vec<u16>,
+}
+
+impl Tag {
+    fn order(&self) -> impl Iterator<Item = u16> + '_ {
+        self.scope
+            .encode_utf16()
+            .chain([b':' as u16])
+            .chain(self.name.encode_utf16())
+    }
 }
 
 pub struct TagDictionary {
@@ -67,7 +75,6 @@ impl TagDictionary {
                 translation: translation.into(),
                 search_name: normalized_search_text(name),
                 search_translation: normalized_search_text(translation),
-                order: format!("{scope}:{name}").encode_utf16().collect(),
             });
         }
         Some(Self {
@@ -121,8 +128,9 @@ impl TagDictionary {
             };
             ranked.push((score, tag));
         }
-        let order =
-            |a: &(u8, &Tag), b: &(u8, &Tag)| a.0.cmp(&b.0).then_with(|| a.1.order.cmp(&b.1.order));
+        let order = |a: &(u8, &Tag), b: &(u8, &Tag)| {
+            a.0.cmp(&b.0).then_with(|| a.1.order().cmp(b.1.order()))
+        };
         if ranked.len() > 20 {
             ranked.select_nth_unstable_by(20, order);
             ranked.truncate(20);

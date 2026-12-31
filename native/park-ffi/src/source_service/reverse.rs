@@ -389,7 +389,11 @@ impl ProgressStore {
     fn persist_reverse_rows(&self, rows: &[Value]) -> Result<()> {
         let mut file =
             tempfile::NamedTempFile::new_in(&self.root).map_err(|_| SourceFailure::Storage)?;
-        serde_json::to_writer(&mut file, rows).map_err(|_| SourceFailure::Storage)?;
+        {
+            let mut out = std::io::BufWriter::new(&mut file);
+            serde_json::to_writer(&mut out, rows).map_err(|_| SourceFailure::Storage)?;
+            std::io::Write::flush(&mut out).map_err(|_| SourceFailure::Storage)?;
+        }
         file.as_file()
             .sync_all()
             .map_err(|_| SourceFailure::Storage)?;

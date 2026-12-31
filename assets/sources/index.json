@@ -396,7 +396,7 @@
     {
       "key": "porn91",
       "name": "91视频",
-      "version": "0.0.30",
+      "version": "0.0.31",
       "type": "video",
       "category": "adult",
       "file": "porn91.js",
@@ -536,7 +536,7 @@
     {
       "key": "fansly",
       "name": "Fansly",
-      "version": "0.0.16",
+      "version": "0.0.17",
       "type": "video",
       "category": "shortvideo",
       "file": "fansly.js",
@@ -676,7 +676,7 @@
     {
       "key": "pixiv",
       "name": "Pixiv",
-      "version": "0.0.17",
+      "version": "0.0.18",
       "type": "comic",
       "category": "other",
       "file": "pixiv.js",
@@ -726,7 +726,7 @@
     {
       "key": "telegram",
       "name": "电报",
-      "version": "0.0.17",
+      "version": "0.0.18",
       "type": "video",
       "category": "other",
       "file": "telegram.js",

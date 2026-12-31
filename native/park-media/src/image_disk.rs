@@ -14,6 +14,8 @@ static DISK: Mutex<()> = Mutex::new(());
 // Serialize publication and clear, but let cache hits pin an inode while a
 // writer scans the tree. Removals only make the estimate conservative.
 static WRITER: Mutex<Option<Budget>> = Mutex::new(None);
+// Only one tree walk at a time. Concurrent stores can still publish files.
+static TRIM: Mutex<()> = Mutex::new(());
 struct Budget {
     root: PathBuf,
     bytes: u64,
@@ -294,11 +296,25 @@ impl ImageCacheEntry {
             .as_mut()
             .is_some_and(|b| b.charge(&self.root, bytes.len() as u64, self.limit))
         {
+            let Ok(_trimming) = TRIM.try_lock() else {
+                // A different root or an overflow during a scan needs a fresh estimate.
+                *writer = None;
+                return;
+            };
             *writer = Some(Budget {
                 root: self.root.clone(),
-                bytes: self.trim(),
+                bytes: 0,
                 measured: Instant::now(),
             });
+            drop(writer);
+            let observed = self.trim();
+            // Conservatively include stores made during the walk. A concurrent
+            // cache clear or root change invalidates the in-flight measurement.
+            if let Ok(mut state) = WRITER.lock() {
+                if let Some(b) = state.as_mut().filter(|b| b.root == self.root) {
+                    b.bytes = b.bytes.saturating_add(observed);
+                }
+            }
         }
     }
     fn trim(&self) -> u64 {
@@ -354,12 +370,19 @@ impl ImageCacheEntry {
             return bytes.saturating_add(media);
         }
         images.sort_unstable();
-        for (_, file, len) in images {
+        for (modified, file, len) in images {
             if bytes <= budget / 5 * 4 {
                 break;
             }
             let Ok(_guard) = DISK.lock() else { break };
-            if fs::remove_file(file).is_ok() {
+            if self.generation != GENERATION.load(std::sync::atomic::Ordering::SeqCst) {
+                break;
+            }
+            // Don't evict a file refreshed or replaced since the scan.
+            if fs::symlink_metadata(&file)
+                .is_ok_and(|m| m.is_file() && m.len() == len && m.modified().ok() == Some(modified))
+                && fs::remove_file(file).is_ok()
+            {
                 bytes = bytes.saturating_sub(len)
             }
         }

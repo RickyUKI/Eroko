@@ -115,6 +115,9 @@ import UIKit
   private static let collapseDiameter: CGFloat = 44
   private let back = collapseBackground()
   private var tr: (String) -> String = { $0 }
+  var overlayInsets: UIEdgeInsets = .zero {
+    didSet { if overlayInsets != oldValue { setNeedsLayout() } }
+  }
   var onInnerDisplay = false {
     didSet { if onInnerDisplay != oldValue { setNeedsLayout() } }
   }
@@ -304,9 +307,10 @@ import UIKit
 
   override func layoutSubviews() {
     super.layoutSubviews()
-    let safe = bookLayout?.area ?? bounds.inset(by: safeAreaInsets)
+    let visible = bookLayout?.area ?? bounds.inset(by: safeAreaInsets)
+    let safe = separated ? visible : visible.inset(by: overlayInsets)
     let gap = bookLayout?.gap
-    let pad: CGFloat = safe.width < 360 ? 14 : 22
+    let pad: CGFloat = safe.width < 270 ? 4 : safe.width < 360 ? 14 : 22
     let width = gap == nil ? min(830, max(0, safe.width - 2 * pad)) : safe.width - 2 * pad
     let left = safe.midX - width / 2
     let right = left + width
@@ -327,11 +331,11 @@ import UIKit
                         width: Self.collapseDiameter, height: Self.collapseDiameter)
     collapse.frame = back.bounds
     timeline.gap = gap.map { ($0.minX - left)...($0.maxX - left) }
-    if separated && safe.height >= 260 {
+    if separated {
       layoutPanel(in: safe, top: top + 44, width: min(width, 560))
       return
     }
-    let labelY = trackY - (compact ? 6 : 11)
+    let labelY = trackY - 21
     let durationX = gap?.maxX ?? safe.midX
     clock.frame = CGRect(x: left, y: labelY, width: gap.map { $0.minX - left } ?? width * 0.48, height: 20)
     length.frame = CGRect(x: durationX, y: labelY, width: right - durationX, height: 20)
@@ -373,7 +377,21 @@ import UIKit
     let mid = safe.midX
     let left = mid - width / 2
     let right = left + width
-    let available = safe.maxY - 10 - top
+    let available = safe.maxY - (safe.height < 245 ? 4 : 10) - top
+    // Four 44pt rows including the tools. MoviePaneLayout already checked
+    // the usable height, including the home indicator, before separating.
+    if available < 192 {
+      let start = top + max(0, (available - 132) / 2)
+      clock.frame = CGRect(x: left, y: start + 12, width: width * 0.48, height: 20)
+      length.frame = CGRect(x: mid, y: start + 12, width: width / 2, height: 20)
+      let liveWidth = min(132, width / 2)
+      live.frame = CGRect(x: right - liveWidth, y: start, width: liveWidth, height: 44)
+      timeline.frame = CGRect(x: left - 9, y: start + 44, width: width + 18, height: 44)
+      let row = start + 88
+      layoutTransport(in: CGRect(x: left, y: row, width: width >= 430 ? 156 : 44, height: 44))
+      layoutAccessories(row: row, start: transport.frame.maxX, end: right, compact: true)
+      return
+    }
     let gap = max(0, min(36, (available - 192) / 4))
     let start = top + (available - 192) / 2 - gap
     clock.frame = CGRect(x: left, y: start + 12, width: width * 0.48, height: 20)
@@ -392,12 +410,19 @@ import UIKit
   private func layoutAccessories(row: CGFloat, start: CGFloat, end: CGFloat, compact: Bool, panel: Bool = false) {
     screenButton.frame = CGRect(x: end - 44, y: row, width: 44, height: 44)
     fullscreen.frame = screenButton.bounds
-    let gap: CGFloat = compact ? 6 : 12
-    let speedWidth: CGFloat = compact ? 58 : 68
+    let span = end - start
+    let gap: CGFloat = span < 164 ? 3 : compact ? 6 : 12
+    let speedWidth: CGFloat = span < 164 ? 44 : compact ? 58 : 68
     speed.frame = CGRect(x: screenButton.frame.minX - gap - speedWidth, y: row, width: speedWidth, height: 44)
     let audioX = start + (panel ? 0 : gap)
-    let audioWidth = min(panel ? 304 : 210, max(44, speed.frame.minX - gap - audioX))
-    audio.frame = CGRect(x: audioX, y: row, width: audioWidth, height: 44)
+    let available = speed.frame.minX - gap - audioX
+    // Never place a shrunken rail underneath a menu. On extremely narrow
+    // embedded surfaces move mute above the bottom row.
+    let stacked = available < 44
+    let audioWidth = min(panel ? 304 : 210, max(44, available))
+    let audioOrigin = stacked ? CGPoint(x: start - 44, y: tools.frame.minY) : CGPoint(x: audioX, y: row)
+    audio.frame = CGRect(origin: audioOrigin, size: CGSize(width: audioWidth, height: 44))
+    audio.isHidden = stacked && (audio.frame.intersects(tools.frame) || (!back.isHidden && audio.frame.intersects(back.frame)))
     mute.frame = CGRect(x: 0, y: 0, width: 44, height: 44)
     volume.frame = CGRect(x: 44, y: 0, width: max(0, audioWidth - 52), height: 44)
     volume.isHidden = volume.bounds.width < 30

@@ -2411,5 +2411,11 @@
   "自定义 DoH": "Custom DoH",
   "解析地址被安全策略拒绝，请检查 DNS 或代理": "The resolved address was blocked by security policy. Check DNS or proxy settings.",
   "请先选择上级条件或输入关键词": "Please select the upper level condition or enter keywords first",
-  "请输入有效的公网 HTTPS DoH 地址": "Enter a valid public HTTPS DoH URL"
+  "请输入有效的公网 HTTPS DoH 地址": "Enter a valid public HTTPS DoH URL",
+  "请输入有效的数字": "Enter a valid number",
+  "会话设置": "Chat settings",
+  "内容已隐藏": "Content hidden",
+  "身份验证未通过，请重试": "Authentication failed. Try again.",
+  "自动备份失败，请检查存储空间后重试": "Automatic backup failed. Check available storage and try again.",
+  "将删除所选的 {count} 条反搜记录和本机保存的反搜图片，原图不受影响。": "Selected searches ({count}) and their local image copies will be deleted. Original images will be kept."
 }

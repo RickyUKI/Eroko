@@ -72,9 +72,10 @@ pub fn pin_resource(db: &Connection, uid: &str, pinned: bool) -> Result<()> {
 pub fn delete_resource(db: &mut Connection, uid: &str) -> Result<()> {
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let used: bool = tx.query_row(
-        "SELECT EXISTS(SELECT 1 FROM tavern_sessions
-         WHERE resource_uid=?1 OR json_extract(data_json,'$.speaker')=?1
-            OR EXISTS (SELECT 1 FROM json_each(data_json,'$.books') WHERE value=?1))",
+        "SELECT CASE WHEN EXISTS(SELECT 1 FROM tavern_sessions WHERE resource_uid=?1)
+         THEN 1 ELSE EXISTS(SELECT 1 FROM tavern_sessions
+         WHERE json_extract(data_json,'$.speaker')=?1
+            OR EXISTS (SELECT 1 FROM json_each(data_json,'$.books') WHERE value=?1)) END",
         [uid],
         |row| row.get(0),
     )?;
