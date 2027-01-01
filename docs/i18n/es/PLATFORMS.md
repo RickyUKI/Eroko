@@ -4,7 +4,9 @@
 
 ## iPhone / iPad
 
-iOS 17+ · iPadOS 17+
+Eroko 0.12.4 · iOS 18+ · iPadOS 18+
+
+Para iOS 17 o iPadOS 17, descarga el [IPA de la versión 0.12.3](https://github.com/RickyUKI/Eroko/releases/tag/v0.12.3).
 
 Firma el IPA antes de instalarlo. Antes de actualizar, haz una copia de la biblioteca y conserva la identidad de firma y el identificador de la app para mantener el acceso a los datos.
 
@@ -12,9 +14,9 @@ El sistema puede pausar las descargas y grabaciones en segundo plano. Los format
 
 ## Mac
 
-macOS 14+ · [Xcode](../../BUILD_APPLE.md)
+Eroko 0.12.3 · macOS 14+
 
-Compila Eroko desde el código fuente en Xcode. Elige el esquema Eroko y un Mac como destino.
+Eroko 0.12.4 ya no incluye un destino de compilación independiente para Mac. Para Mac, cambia a la etiqueta [v0.12.3](https://github.com/RickyUKI/Eroko/tree/v0.12.3) y sigue la [guía de compilación de esa versión](https://github.com/RickyUKI/Eroko/blob/v0.12.3/docs/BUILD_APPLE.md#首次构建). Selecciona Mac como destino en Xcode.
 
 ## Actualizaciones de la aplicación
 

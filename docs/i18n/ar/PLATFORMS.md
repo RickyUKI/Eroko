@@ -6,7 +6,9 @@
 
 ## iPhone / iPad
 
-iOS 17+ · iPadOS 17+
+<span dir="ltr">Eroko 0.12.4 · iOS 18+ · iPadOS 18+</span>
+
+لنظامَي iOS 17 وiPadOS 17، نزّل [ملف IPA للإصدار 0.12.3](https://github.com/RickyUKI/Eroko/releases/tag/v0.12.3).
 
 وقّع ملف IPA قبل التثبيت. أنشئ نسخة احتياطية من المكتبة قبل التحديث واحتفظ بهوية التوقيع ومعرّف التطبيق نفسيهما للحفاظ على الوصول إلى البيانات.
 
@@ -14,9 +16,9 @@ iOS 17+ · iPadOS 17+
 
 ## Mac
 
-macOS 14+ · [Xcode](../../BUILD_APPLE.md)
+<span dir="ltr">Eroko 0.12.3 · macOS 14+</span>
 
-لبناء التطبيق من المصدر في Xcode، اختر مخطط Eroko وجهاز Mac هدفًا للتشغيل.
+لم يعد Eroko يوفّر هدف بناء مستقلًا لأجهزة Mac بدءًا من الإصدار 0.12.4. على Mac، انتقل إلى [شفرة الإصدار v0.12.3](https://github.com/RickyUKI/Eroko/tree/v0.12.3)، ثم اتّبع [دليل البناء الخاص به](https://github.com/RickyUKI/Eroko/blob/v0.12.3/docs/BUILD_APPLE.md#首次构建) واختر Mac هدفًا للبناء في Xcode.
 
 ## تحديثات التطبيق
 

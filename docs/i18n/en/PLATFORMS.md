@@ -4,7 +4,9 @@
 
 ## iPhone / iPad
 
-iOS 17+ · iPadOS 17+
+Eroko 0.12.4 · iOS 18+ · iPadOS 18+
+
+For iOS 17 or iPadOS 17, download the [0.12.3 IPA](https://github.com/RickyUKI/Eroko/releases/tag/v0.12.3).
 
 Sign the IPA before installing it. Back up your library before upgrading and keep the same signing identity and app identifier to retain access to your data.
 
@@ -12,9 +14,9 @@ The system may pause background downloads and recording. Apps and sites may supp
 
 ## Mac
 
-macOS 14+ · [Xcode](../../BUILD_APPLE.md)
+Eroko 0.12.3 · macOS 14+
 
-Build Eroko from source in Xcode using the Eroko scheme and a Mac destination.
+Eroko 0.12.4 removed the standalone Mac target. For Mac, check out [v0.12.3](https://github.com/RickyUKI/Eroko/tree/v0.12.3) and follow its [build guide](https://github.com/RickyUKI/Eroko/blob/v0.12.3/docs/BUILD_APPLE.md#首次构建) with Mac selected as the destination in Xcode.
 
 ## App updates
 

@@ -4,7 +4,9 @@
 
 ## iPhone / iPad
 
-iOS 17+ · iPadOS 17+
+Eroko 0.12.4 · iOS 18+ · iPadOS 18+
+
+iOS 17 または iPadOS 17 では [0.12.3 の IPA](https://github.com/RickyUKI/Eroko/releases/tag/v0.12.3) をダウンロードしてください。
 
 IPA に署名してからインストールしてください。更新前にライブラリのバックアップを取り、データを引き継ぐために同じ署名 ID とアプリ識別子を使用してください。
 
@@ -12,9 +14,9 @@ IPA に署名してからインストールしてください。更新前にラ�
 
 ## Mac
 
-macOS 14+ · [Xcode](../../BUILD_APPLE.md)
+Eroko 0.12.3 · macOS 14+
 
-Xcode で Eroko スキームと Mac の実行先を選び、ソースからビルドします。
+Eroko 0.12.4 で Mac 専用のビルドターゲットを廃止しました。Mac ではソースを [v0.12.3](https://github.com/RickyUKI/Eroko/tree/v0.12.3) に切り替え、[同バージョンのビルドガイド](https://github.com/RickyUKI/Eroko/blob/v0.12.3/docs/BUILD_APPLE.md#首次构建)に沿って Xcode で実行先に Mac を選び、ビルドしてください。
 
 ## アプリの更新
 
