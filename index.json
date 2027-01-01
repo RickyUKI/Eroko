@@ -1523,14 +1523,14 @@
     {
       "key": "x",
       "name": "X",
-      "version": "0.0.33",
-      "description": "登录后浏览推荐、关注博主与查看已关注列表",
+      "version": "0.0.35",
+      "description": "浏览推荐、查找已关注账号与订阅帖子",
       "category": "other",
       "rankingOnly": false,
       "reverseSearchOnly": false,
       "metadataOnly": false,
-      "url": "https://raw.githubusercontent.com/RickyUKI/Eroko/3ea1cd392773a6b6de415269ca0ea461f08160a3/assets/sources/x.js",
-      "sha256": "77eee98eca23dee9f81860f74c8e8e3e2194b6cc868d3b5e70f556b0d71b76a4",
+      "url": "https://raw.githubusercontent.com/RickyUKI/Eroko/b9771f6295ca12e58eb957a5a2693b01e2078c22/assets/sources/x.js",
+      "sha256": "59b039ed6302cf42cdb78da0486e0fbfbd63af7d64609d2a9d6467d8ce3502e3",
       "apiVersion": 2,
       "minAppVersion": "0.13.6"
     },
