@@ -1,15 +1,89 @@
-import QuartzCore
+import CoreText
 import Foundation
+import QuartzCore
 import SwiftUI
-#if os(iOS)
 import UIKit
-private typealias ReadingFont = UIFont
-private typealias ReadingColor = UIColor
-#elseif os(macOS)
-import AppKit
-private typealias ReadingFont = NSFont
-private typealias ReadingColor = NSColor
-#endif
+
+/// Shared typography and direction resolver for both paged CoreText and scrolled UITextView.
+/// Activates system Songti on demand for Chinese serif reading and falls back to PingFang while loading.
+@MainActor @Observable final class NovelFontLoader {
+  static let shared = NovelFontLoader()
+  private(set) var revision = 0
+  @ObservationIgnored private var requested = Set<String>()
+
+  func requestIfNeeded(postScriptName: String) {
+    guard requested.insert(postScriptName).inserted else { return }
+    let descriptor = CTFontDescriptorCreateWithNameAndSize(postScriptName as CFString, 0)
+    CTFontDescriptorMatchFontDescriptorsWithProgressHandler([descriptor] as CFArray, nil) { [weak self] state, _ in
+      if state == .didFinish {
+        Task { @MainActor [weak self] in
+          self?.revision &+= 1
+        }
+      }
+      return true
+    }
+  }
+}
+
+enum NovelTypography {
+  enum ScriptDirection: Equatable { case leftToRight, rightToLeft }
+
+  static func containsCJK(_ text: NSString) -> Bool {
+    let limit = min(text.length, 4096)
+    for i in 0..<limit {
+      let c = text.character(at: i)
+      if (0x4E00...0x9FFF).contains(c) || (0x3400...0x4DBF).contains(c) || (0xF900...0xFAFF).contains(c) {
+        return true
+      }
+    }
+    return false
+  }
+
+  static func prefersTraditional(locale: String) -> Bool {
+    let lower = locale.lowercased()
+    return lower.contains("hant") || lower.hasSuffix("-tw") || lower.hasSuffix("-hk") || lower.hasSuffix("-mo")
+  }
+
+  // Use Unicode bidi classes so a BOM, punctuation or chapter number cannot
+  // determine alignment. Group 1 matches strong left-to-right text.
+  private static let firstStrong = try? NSRegularExpression(pattern: #"(\p{bc=L})|[\p{bc=R}\p{bc=AL}]"#)
+
+  static func baseWritingDirection(for text: NSString) -> ScriptDirection {
+    let range = NSRange(location: 0, length: text.length)
+    guard let first = firstStrong?.firstMatch(in: text as String, range: range) else { return .leftToRight }
+    return first.range(at: 1).location == NSNotFound ? .rightToLeft : .leftToRight
+  }
+
+  @MainActor static func uiFont(family: String, size: CGFloat, bold: Bool, cjk: Bool, traditional: Bool) -> UIFont {
+    let weight: UIFont.Weight = bold ? .bold : .regular
+    switch family {
+    case "system":
+      return .systemFont(ofSize: size, weight: weight)
+    case "monospace":
+      return .monospacedSystemFont(ofSize: size, weight: weight)
+    default:
+      if cjk {
+        let songti = traditional
+          ? (bold ? "STSongti-TC-Bold" : "STSongti-TC-Regular")
+          : (bold ? "STSongti-SC-Bold" : "STSongti-SC-Regular")
+        if let font = UIFont(name: songti, size: size) {
+          return font
+        }
+        NovelFontLoader.shared.requestIfNeeded(postScriptName: songti)
+        let pingFang = traditional
+          ? (bold ? "PingFangTC-Semibold" : "PingFangTC-Regular")
+          : (bold ? "PingFangSC-Semibold" : "PingFangSC-Regular")
+        return UIFont(name: pingFang, size: size) ?? .systemFont(ofSize: size, weight: weight)
+      }
+      return UIFont(name: bold ? "TimesNewRomanPS-BoldMT" : "TimesNewRomanPSMT", size: size)
+        ?? .systemFont(ofSize: size, weight: weight)
+    }
+  }
+
+  @MainActor static func ctFont(family: String, size: CGFloat, bold: Bool, cjk: Bool, traditional: Bool) -> CTFont {
+    uiFont(family: family, size: size, bold: bold, cjk: cjk, traditional: traditional) as CTFont
+  }
+}
 
 /// Offsets belong to the displayed UTF-16 string. The caller maps them through NovelPresentation before saving.
 struct NovelScrollStyle:Equatable {
@@ -17,24 +91,19 @@ struct NovelScrollStyle:Equatable {
   var spacing:CGFloat;var leading:CGFloat;var gap:CGFloat;var indent:Bool
   var theme:String;var dark:Bool
   var indentLimit: CGFloat
-  fileprivate func attributes(_ ink:CGColor)->[NSAttributedString.Key:Any] {
-    let weight:ReadingFont.Weight=bold ? .bold:.regular
-    let font:ReadingFont
-    switch family {
-    case "system":font = .systemFont(ofSize:size,weight:weight)
-    case "monospace":font = .monospacedSystemFont(ofSize:size,weight:weight)
-    default:font=ReadingFont(name:bold ? "TimesNewRomanPS-BoldMT":"TimesNewRomanPSMT",size:size) ?? .systemFont(ofSize:size,weight:weight)
-    }
+  var cjk: Bool = false
+  var traditional: Bool = false
+  var fontRevision: Int = 0
+  var writingDirection: NovelTypography.ScriptDirection = .leftToRight
+
+  @MainActor fileprivate func attributes(_ ink:CGColor)->[NSAttributedString.Key:Any] {
+    let font = NovelTypography.uiFont(family: family, size: size, bold: bold, cjk: cjk, traditional: traditional)
     let p=NSMutableParagraphStyle()
     p.alignment=justified ? .justified:.natural
-    p.baseWritingDirection = .natural
+    p.baseWritingDirection = writingDirection == .rightToLeft ? .rightToLeft : .leftToRight
     p.paragraphSpacing=gap;p.firstLineHeadIndent = indent ? indentLimit : 0
     p.minimumLineHeight=size*leading
-    #if os(iOS)
-    let color=ReadingColor(cgColor:ink)
-    #else
-    let color=ReadingColor(cgColor:ink) ?? .textColor
-    #endif
+    let color=UIColor(cgColor:ink)
     return [.font:font,.foregroundColor:color,.paragraphStyle:p,.kern:spacing]
   }
 }
@@ -81,11 +150,7 @@ struct NovelScrollStep {
   }
 }
 
-#if os(iOS)
 private typealias ReadingViewport = UIView
-#else
-private typealias ReadingViewport = NSView
-#endif
 
 /// A single display-driven clock follows the native view. Saving a position
 /// or changing a preference does not recreate a running display link.
@@ -116,11 +181,7 @@ private typealias ReadingViewport = NSView
     self.advance = advance
     self.ended = ended
     guard display == nil else { return }
-    #if os(iOS)
     let clock = CADisplayLink(target: self, selector: #selector(frame(_:)))
-    #else
-    let clock = view.displayLink(target: self, selector: #selector(frame(_:)))
-    #endif
     display = clock
     nextBudgetReview = 0
     clock.add(to: .main, forMode: .common)
@@ -131,11 +192,7 @@ private typealias ReadingViewport = NSView
     guard let viewport, viewport.window != nil else { stop(); return }
     if clock.timestamp >= nextBudgetReview {
       nextBudgetReview = clock.timestamp + 1
-      #if os(iOS)
       let peak = viewport.window?.windowScene?.screen.maximumFramesPerSecond ?? 60
-      #else
-      let peak = viewport.window?.screen?.maximumFramesPerSecond ?? 60
-      #endif
       let budget: Float = ErokoBudget.constrained ? 30 : Float(min(120, max(30, peak)))
       if clock.preferredFrameRateRange.maximum != budget {
         clock.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: budget, preferred: budget)
@@ -169,16 +226,15 @@ struct NovelBrightnessLease {
   }
 }
 
-#if os(iOS)
 @MainActor struct NovelScreenBrightness:UIViewRepresentable {
   let request:Double?
-  let availability:(Bool)->Void
+  let availability:(UIScreen?)->Void
   @MainActor final class Probe:UIView {
     private var state=NovelBrightnessLease()
     private weak var managed:UIScreen?
-    private var available:Bool?
+    private weak var available:UIScreen?
     var request:Double?
-    var changed:((Bool)->Void)?
+    var changed:((UIScreen?)->Void)?
     override init(frame:CGRect){
       super.init(frame:frame);isUserInteractionEnabled=false
       for name in [UIScene.didActivateNotification,UIScene.willDeactivateNotification,UIScene.didEnterBackgroundNotification,UIScene.didDisconnectNotification]{
@@ -195,15 +251,20 @@ struct NovelBrightnessLease {
     }
     func refresh(){
       let scene=window?.windowScene
+      let screen=scene?.screen
       let active=UIApplication.shared.connectedScenes.compactMap{$0 as? UIWindowScene}.filter{
-        $0.activationState == .foregroundActive && $0.screen === scene?.screen
+        $0.activationState == .foregroundActive && $0.screen === screen
       }
-      let eligible=scene?.screen === UIScreen.main && scene?.activationState == .foregroundActive && active.count==1
-      if available != eligible{
-        available=eligible
-        Task{@MainActor [weak self] in guard let self,self.available==eligible else{return};self.changed?(eligible)}
+      let eligible=screen != nil && screen?.mirrored == nil && scene?.activationState == .foregroundActive && active.count==1
+      let target = eligible ? screen : nil
+      if available !== target {
+        available = target
+        Task { @MainActor [weak self] in
+          guard let self, self.available === target else { return }
+          self.changed?(target)
+        }
       }
-      guard eligible,let screen=scene?.screen,let request else{releaseScreen();return}
+      guard let screen = target, let request else { releaseScreen(); return }
       if managed !== screen{releaseScreen();managed=screen}
       if let next=state.change(request:request,actual:Double(screen.brightness)){screen.brightness=CGFloat(next)}
     }
@@ -212,7 +273,6 @@ struct NovelBrightnessLease {
   func updateUIView(_ view:Probe,context:Context){view.changed=availability;view.request=request;view.refresh()}
   static func dismantleUIView(_ view:Probe,coordinator:()){view.changed=nil;view.request=nil;view.releaseScreen()}
 }
-#endif
 
 /// An acknowledgement of a user scroll is not a new programmatic seek.
 struct NovelScrollAnchorGate {
@@ -233,7 +293,6 @@ struct NovelScrollAnchorGate {
   }
 }
 
-#if os(iOS)
 extension NovelScrollingText:UIViewRepresentable {
   @MainActor final class Coordinator:NSObject,UITextViewDelegate,UIGestureRecognizerDelegate {
     var owner:NovelScrollingText
@@ -359,94 +418,3 @@ extension NovelScrollingText:UIViewRepresentable {
   func updateUIView(_ v:UITextView,context:Context){context.coordinator.update(v,self)}
   static func dismantleUIView(_ v:UITextView,coordinator:Coordinator){coordinator.stop();v.delegate=nil}
 }
-#elseif os(macOS)
-extension NovelScrollingText:NSViewRepresentable {
-  @MainActor final class Coordinator:NSObject {
-    var owner:NovelScrollingText;var style:NovelScrollStyle?;var identity:NSString?
-    var gate=NovelScrollAnchorGate();var width:CGFloat=0
-    private let autoClock=NovelScrollClock()
-    private var remaining: CGFloat = 0
-    func stop() { autoClock.stop(); remaining = 0 }
-    @objc func manualScroll(_ n:Notification){if owner.autoSpeed != nil{autoClock.stop();owner.stopAuto()}}
-    init(_ owner:NovelScrollingText){self.owner=owner}
-    @objc func stopped(_ n:Notification){
-      guard let scroll=n.object as? NSScrollView,let v=scroll.documentView as? NSTextView,let lm=v.layoutManager,let tc=v.textContainer,lm.numberOfGlyphs>0 else{return}
-      let p=CGPoint(x:1,y:max(0,scroll.contentView.bounds.minY-v.textContainerOrigin.y+0.5))
-      let g=min(lm.numberOfGlyphs-1,lm.glyphIndex(for:p,in:tc))
-      var r=NSRange();_=lm.lineFragmentUsedRect(forGlyphAt:g,effectiveRange:&r)
-      let index=Int32(clamping:lm.characterRange(forGlyphRange:r,actualGlyphRange:nil).location)
-      if gate.report(index){owner.moved(index)}
-    }
-    @objc func tapped(_ click:NSClickGestureRecognizer){
-      guard let s=click.view as? NSScrollView,let v=s.documentView as? NSTextView,v.selectedRange().length==0 else{return}
-      if owner.autoSpeed != nil{autoClock.stop();owner.stopAuto()}
-      let clip=s.contentView
-      let part=(click.location(in:clip).x-clip.bounds.minX)/max(1,clip.bounds.width)
-      guard owner.tapPages,part<0.25 || part>0.75 else{owner.toggle();return}
-      let forward = v.userInterfaceLayoutDirection == .rightToLeft ? part<0.25:part>0.75
-      turn(s, forward: forward)
-    }
-    func turn(_ s: NSScrollView, forward: Bool) {
-      guard let v = s.documentView as? NSTextView, v.selectedRange().length == 0 else { return }
-      let clip = s.contentView
-      let proposed=clip.bounds.offsetBy(dx:0,dy:(forward ? 1 : -1)*max(1,clip.bounds.height*0.9))
-      let target=clip.constrainBoundsRect(proposed).origin
-      guard abs(target.y-clip.bounds.origin.y)>0.5 else{return}
-      if owner.animate {
-        NSAnimationContext.runAnimationGroup({ context in
-          context.duration=0.16; clip.animator().setBoundsOrigin(target)
-        },completionHandler:{ [weak self,weak s] in
-          Task{@MainActor in if let s,s.window != nil{self?.stopped(Notification(name:NSScrollView.didEndLiveScrollNotification,object:s))}}
-        })
-      } else {
-        clip.scroll(to:target);s.reflectScrolledClipView(clip);stopped(Notification(name:NSScrollView.didEndLiveScrollNotification,object:s))
-      }
-    }
-    func update(_ s:NSScrollView,_ next:NovelScrollingText){
-      owner=next
-      next.commands.turn = { [weak self, weak s] forward in
-        if let s { self?.turn(s, forward: forward) }
-      }
-      if next.autoSpeed == nil { remaining = 0 }
-      autoClock.update(next.autoSpeed, in: s, advance:{[weak self,weak s] distance,report in
-        guard let self,let s,s.window != nil,let v=s.documentView as? NSTextView,v.selectedRange().length==0 else{return false}
-        let c=s.contentView
-        let target=c.constrainBoundsRect(c.bounds.offsetBy(dx:0,dy:distance + self.remaining)).origin
-        let note=Notification(name:NSScrollView.didEndLiveScrollNotification,object:s)
-        if target.y<=c.bounds.origin.y+0.01{self.stopped(note);return false}
-        c.scroll(to:target);s.reflectScrolledClipView(c)
-        self.remaining = min(1, max(-1, target.y - c.bounds.origin.y))
-        if report{self.stopped(note)}
-        return true
-      },ended:{[weak self] in self?.owner.stopAuto()})
-      guard let v=s.documentView as? NSTextView,let lm=v.layoutManager else{return}
-      let changed=identity !== next.text || style != next.style
-      if changed {
-        identity=next.text;style=next.style
-        v.textStorage?.setAttributedString(NSAttributedString(string:next.text as String,attributes:next.style.attributes(next.ink)))
-        v.backgroundColor=NSColor(cgColor:next.paper) ?? .textBackgroundColor
-      }
-      let w=s.contentSize.width;guard w>1 else{return};let resized=width != w;width=w
-      guard gate.shouldSeek(next.anchor,reflow:changed || resized),next.text.length>0 else{return}
-      let rg=lm.glyphRange(forCharacterRange:NSRange(location:min(next.text.length-1,max(0,Int(next.anchor))),length:1),actualCharacterRange:nil)
-      lm.ensureLayout(forGlyphRange:rg)
-      let rect=lm.lineFragmentRect(forGlyphAt:rg.location,effectiveRange:nil)
-      s.contentView.scroll(to:CGPoint(x:0,y:max(0,rect.minY+v.textContainerOrigin.y)))
-      s.reflectScrolledClipView(s.contentView)
-    }
-  }
-  func makeCoordinator()->Coordinator{Coordinator(self)}
-  func makeNSView(context:Context)->NSScrollView{
-    let s=NSTextView.scrollableTextView();guard let v=s.documentView as? NSTextView else{return s}
-    v.isEditable=false;v.isSelectable=true;v.textContainerInset = .zero;v.textContainer?.lineFragmentPadding=0
-    s.setAccessibilityIdentifier("novel-native-scroll")
-    let click=NSClickGestureRecognizer(target:context.coordinator,action:#selector(Coordinator.tapped(_:)))
-    click.delaysPrimaryMouseButtonEvents=false;s.addGestureRecognizer(click)
-    NotificationCenter.default.addObserver(context.coordinator,selector:#selector(Coordinator.stopped(_:)),name:NSScrollView.didEndLiveScrollNotification,object:s)
-    NotificationCenter.default.addObserver(context.coordinator,selector:#selector(Coordinator.manualScroll(_:)),name:NSScrollView.willStartLiveScrollNotification,object:s)
-    return s
-  }
-  func updateNSView(_ s:NSScrollView,context:Context){context.coordinator.update(s,self)}
-  static func dismantleNSView(_ nsView:NSScrollView,coordinator:Coordinator){coordinator.stop();NotificationCenter.default.removeObserver(coordinator)}
-}
-#endif

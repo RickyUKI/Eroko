@@ -1,4 +1,5 @@
 import AVKit
+import Observation
 import ParkCore
 import SwiftUI
 import WebKit
@@ -195,26 +196,26 @@ extension View {
 }
 
 /// 只在本次可见窗口与核心批准的原站之间同步。导航、取消和注销使在途检查失效。
-@MainActor final class VerificationWindow: ObservableObject {
-  private let read: ManualRead?
-  private let playback: PlaybackConfirmation?
-  private let imageHost: ImageHostVisit?
-  private var inspection: SiteDocumentSession?
-  private(set) var launched91: Detail91Player?
-  private var session: SiteDocumentSession?
-  private weak var view: WKWebView?
-  private var initialRequest: URLRequest?
-  @Published private(set) var stepTitle = "正在加载验证页"
-  @Published private(set) var pendingPosts: VerifiedPostResponse?
-  private(set) var returnedPostsOnly = false
-  private var progress = SiteVerificationProgress()
-  private var initialClearance = Set<String>()
-  private var generation = 0
-  private var successfulResponse = false
-  private var movieHTML = false
-  private(set) var awaitingListing = false
-  private(set) var awaitingDetail = false
-  private var finished = false
+@MainActor @Observable final class VerificationWindow {
+  @ObservationIgnored private let read: ManualRead?
+  @ObservationIgnored private let playback: PlaybackConfirmation?
+  @ObservationIgnored private let imageHost: ImageHostVisit?
+  @ObservationIgnored private var inspection: SiteDocumentSession?
+  @ObservationIgnored private(set) var launched91: Detail91Player?
+  @ObservationIgnored private var session: SiteDocumentSession?
+  @ObservationIgnored private weak var view: WKWebView?
+  @ObservationIgnored private var initialRequest: URLRequest?
+  private(set) var stepTitle = "正在加载验证页"
+  private(set) var pendingPosts: VerifiedPostResponse?
+  @ObservationIgnored private(set) var returnedPostsOnly = false
+  @ObservationIgnored private var progress = SiteVerificationProgress()
+  @ObservationIgnored private var initialClearance = Set<String>()
+  @ObservationIgnored private var generation = 0
+  @ObservationIgnored private var successfulResponse = false
+  @ObservationIgnored private var movieHTML = false
+  @ObservationIgnored private(set) var awaitingListing = false
+  @ObservationIgnored private(set) var awaitingDetail = false
+  @ObservationIgnored private var finished = false
 
   init(_ read: ManualRead) { self.read = read; playback = nil; imageHost = nil }
   init(playback: PlaybackConfirmation) { read = nil; self.playback = playback; imageHost = nil }
@@ -554,7 +555,6 @@ extension View {
 
 /// The detail inspector never starts playback or completes verification.
 /// The reader can keep this page alive while it prepares the native player.
-#if os(iOS)
 /// The two opening paths share the same native transport, with no scrubbing
 /// or progress writes until the actual movie takes over.
 @MainActor private struct OpeningPicture91: UIViewRepresentable {
@@ -573,7 +573,6 @@ extension View {
   func updateUIView(_ view: Picture, context: Context) { view.video.player = player }
   static func dismantleUIView(_ view: Picture, coordinator: ()) { view.video.player = nil }
 }
-#endif
 
 @MainActor struct Original91Page: View {
   let session: ProgressSession
@@ -632,7 +631,7 @@ extension View {
     if inline {
       page.environment(\.colorScheme, .dark).parkFoldSafePane()
     } else {
-      ErokoSheet(title: "91porn.com", closeTitle: tr("关闭"), close: { dismiss() }) {
+      ErokoSheet(title: "91porn.com", closeTitle: tr("关闭"), close: { dismiss() }, utilityActions: true) {
         Button { attempt += 1 } label: {
           Label(tr("刷新"), systemImage: "arrow.clockwise").labelStyle(.iconOnly)
         }
@@ -654,11 +653,7 @@ extension View {
           if coverPage { Color.black }
           if let opening {
             Group {
-              #if os(iOS)
               OpeningPicture91(player: opening)
-              #else
-              VideoPlayer(player: opening)
-              #endif
             }
             .onReceive(NotificationCenter.default.publisher(for: AVPlayerItem.didPlayToEndTimeNotification,
                                                             object: opening.currentItem)) { _ in openingEnded = true; openingEvents?.yield(()) }
@@ -822,9 +817,7 @@ extension View {
       player.pause()
       if opening === player { openingEvents = nil; opening = nil; transport = nil }
     }
-    #if os(iOS)
     MovieAudioMix.apply(to: player)
-    #endif
     player.play()
     sink.yield(())
     var waitingSince: ContinuousClock.Instant?
@@ -1035,7 +1028,7 @@ extension View {
 @MainActor struct SiteVisit: View {
   let tr: (String) -> String
   let finish: (Bool, Bool) -> Void
-  @StateObject private var window: VerificationWindow
+  @State private var window: VerificationWindow
   @Environment(\.privacyObscured) private var obscured
   @Environment(\.scenePhase) private var phase
   @State private var committing = false
@@ -1050,18 +1043,18 @@ extension View {
   init(visit: SitePrompt.Visit, tr: @escaping (String) -> String, finish: @escaping (Bool, Bool) -> Void) {
     self.tr = tr
     self.finish = finish
-    _window = StateObject(wrappedValue: VerificationWindow(visit.read))
+    _window = State(initialValue: VerificationWindow(visit.read))
   }
   init(playback: PlaybackConfirmation, tr: @escaping (String) -> String, finish: @escaping (Bool) -> Void) {
     self.tr = tr
     self.finish = { resume, _ in finish(resume) }
-    _window = StateObject(wrappedValue: VerificationWindow(playback: playback))
+    _window = State(initialValue: VerificationWindow(playback: playback))
   }
 
   init(image: ImageHostVisit, tr: @escaping (String) -> String, finish: @escaping (Bool) -> Void) {
     self.tr = tr
     self.finish = { resume, _ in finish(resume) }
-    _window = StateObject(wrappedValue: VerificationWindow(image: image))
+    _window = State(initialValue: VerificationWindow(image: image))
   }
 
   private var foreground: Bool { !obscured && phase == .active }
@@ -1078,15 +1071,63 @@ extension View {
     failed = false
   }
 
-  @ScaledMetric(relativeTo: .footnote) private var statusHeight: CGFloat = 104
+  @Environment(\.dynamicTypeSize) private var typeSize
+
+  private var useSubtitle: Bool {
+    if #available(iOS 26, *) { return !typeSize.isAccessibilitySize }
+    return false
+  }
+
+  private var needsAction: Bool { failed || committing || (canConfirm && visible) }
+
+  private var status: String {
+    if let message { return tr(message) }
+    if slow { return tr("验证较慢，可尝试刷新") }
+    return tr(ready || !useSubtitle ? "验证通过后自动返回" : window.stepTitle)
+  }
+
+  private var statusBar: some View {
+    VStack(spacing: 8) {
+      if needsAction {
+        // Keep the action reachable even if a long explanation needs to scroll.
+        if failed {
+          Button(action: reload) { Label(tr("重试"), systemImage: "arrow.clockwise") }
+            .parkSecondary().controlSize(.large).accessibilityLabel(tr("重新加载验证页"))
+        } else if committing {
+          ProgressView(tr("重新读取原内容"))
+        } else {
+          Button { committing = true } label: {
+            Label(tr(typeSize.isAccessibilitySize ? "重新读取" : "重新读取原内容"), systemImage: "arrow.turn.up.left")
+          }
+          .parkSecondary().controlSize(.large)
+          .accessibilityLabel(tr("重新读取原内容"))
+          .accessibilityIdentifier("verification-resume")
+        }
+        if !committing, let explanation = message ?? (failed ? "站点加载失败，请重试" : nil) {
+          Text(tr(explanation)).font(.footnote).foregroundStyle(.secondary)
+        }
+      } else {
+        // Measure both hints so a timeout never moves the web page under a tap.
+        ZStack {
+          Text(tr("验证通过后自动返回")).hidden()
+          Text(tr("验证较慢，可尝试刷新")).hidden()
+          Text(status)
+        }.font(.footnote).foregroundStyle(.secondary)
+      }
+    }
+    .multilineTextAlignment(.center)
+    .padding(.horizontal, 16).padding(.vertical, 10)
+    .frame(maxWidth: .infinity, minHeight: 44)
+  }
 
   var body: some View {
     ErokoSheet(title: URL(string: window.address)?.host ?? tr("打开原站"),
-               closeTitle: tr("取消"), close: { window.cancel(); finish(false, false) }) {
+               closeTitle: tr("取消"), close: { window.cancel(); finish(false, false) }, utilityActions: true) {
       if window.canResume {
         Button(action: reload) { Label(tr("重新加载验证页"), systemImage: "arrow.clockwise") }
           .labelStyle(.iconOnly).disabled(!foreground || committing)
           .accessibilityIdentifier("verification-reload")
+          .accessibilityHint(slow && !needsAction ? tr("验证用时较长。若页面没有变化，请点右上角刷新或检查网络。") : "")
       }
     } content: {
       if let url = URL(string: window.address), window.canResume {
@@ -1094,6 +1135,7 @@ extension View {
           IsolatedSitePage(policy: .verification(url), verification: window, ready: $ready, failed: $failed)
             .id(attempt)
             .accessibilityHidden(window.pendingPosts != nil)
+            .accessibilityHint(needsAction ? "" : tr("请在网页中完成验证，通过后将自动返回。"))
             .overlay(alignment: .top) {
               if window.pendingPosts != nil {
                 ZStack {
@@ -1109,35 +1151,15 @@ extension View {
                 ProgressView().progressViewStyle(.linear).allowsHitTesting(false)
               }
             }
-          // Do not resize the verification page while the user is tapping it.
-          ScrollView {
-            VStack(spacing: 0) {
-              if failed {
-                Text(tr(message ?? "站点加载失败，请重试")).font(.callout).padding(.top, 8)
-                Button(action: reload) { Label(tr("重新加载验证页"), systemImage: "arrow.clockwise") }
-                  .parkSecondary().padding()
-              } else if committing {
-                ProgressView(tr("重新读取原内容")).padding()
-              } else if canConfirm && visible {
-                if let message {
-                  Text(tr(message))
-                    .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
-                    .padding(.horizontal, 16).padding(.top, 10)
-                }
-                Button { committing = true } label: {
-                  Label(tr("重新读取原内容"), systemImage: "arrow.turn.up.left")
-                }.parkSecondary().padding(.vertical, 10).accessibilityIdentifier("verification-resume")
-              } else {
-                if !slow && message == nil {
-                  Text(tr(window.stepTitle)).font(.subheadline.weight(.semibold)).padding(.top, 10)
-                }
-                Text(tr(message ?? (slow ? "验证用时较长。若页面没有变化，请点右上角刷新或检查网络。" : "请在网页中完成验证，通过后将自动返回。")))
-                  .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
-                  .padding(.horizontal, 16).padding(.vertical, 10)
-              }
-            }.frame(maxWidth: .infinity)
-          }.scrollBounceBehavior(.basedOnSize).frame(height: min(168, statusHeight))
+          if needsAction || !useSubtitle {
+            Divider()
+            ViewThatFits(in: .vertical) {
+              statusBar.fixedSize(horizontal: false, vertical: true)
+              ScrollView { statusBar }
+            }
+          }
         }
+        .verificationSubtitle(useSubtitle && !needsAction ? status : "")
       } else {
         ContentUnavailableView(tr("请核对原站操作结果"), systemImage: "lock.shield")
       }
@@ -1192,6 +1214,16 @@ extension View {
         }
         if manual { committing = false; return }
       }
+    }
+  }
+}
+
+private extension View {
+  @ViewBuilder func verificationSubtitle(_ text: String) -> some View {
+    if #available(iOS 26, *) {
+      navigationSubtitle(Text(verbatim: text))
+    } else {
+      self
     }
   }
 }

@@ -295,19 +295,11 @@ import WebKit
     deinit { try? FileManager.default.removeItem(at: directory) }
 }
 
-#if os(iOS)
 private struct LensWebView: UIViewRepresentable {
     let visit: LensVisit
     func makeUIView(context: Context) -> WKWebView { visit.makeBrowser() }
     func updateUIView(_ view: WKWebView, context: Context) {}
 }
-#else
-private struct LensWebView: NSViewRepresentable {
-    let visit: LensVisit
-    func makeNSView(context: Context) -> WKWebView { visit.makeBrowser() }
-    func updateNSView(_ view: WKWebView, context: Context) {}
-}
-#endif
 
 @MainActor struct ErokoLens: View {
     let image: Data

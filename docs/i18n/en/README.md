@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="../../images/eroko/cover.svg" width="100%" alt="Eroko · iPhone, iPad, Mac">
+  <img src="../../images/eroko/cover.svg" width="100%" alt="Eroko · iPhone, iPad">
 </p>
 
 <p align="center" dir="ltr">
@@ -9,7 +9,7 @@
 
 <h1 align="center">Adult content aggregator · 18+</h1>
 
-Eroko is an open-source app for iPhone, iPad and Mac. Search multiple sites for adult videos, galleries, comics, novels and audio, then manage favorites, subscriptions and reading progress in one library.
+Eroko is an open-source app for iPhone and iPad. Search multiple sites for adult videos, galleries, comics, novels and audio, then manage favorites, subscriptions and reading progress in one library.
 
 <p align="center">
   <a href="https://github.com/RickyUKI/Eroko/releases/latest"><strong>Download&nbsp;IPA</strong></a> ·
@@ -29,13 +29,13 @@ Eroko is an open-source app for iPhone, iPad and Mac. Search multiple sites for 
 
 ## Get started
 
-**iPhone / iPad** · iOS 17+ / iPadOS 17+<br>
+**iPhone / iPad** · iOS 18+ / iPadOS 18+<br>
 Download the unsigned IPA from **Assets** in the [latest release](https://github.com/RickyUKI/Eroko/releases/latest). Sign it before installing it on your device.
 
 To track and install updates, copy the [official Eroko source URL](https://raw.githubusercontent.com/RickyUKI/Eroko/app-source/source.json) into Polaris, AltStore Classic or SideStore.
 
-**Mac** · macOS 14+<br>
-Use the [build guide](../../BUILD_APPLE.md#首次构建) to compile Eroko from source. In Xcode, select the Eroko scheme and a Mac destination.
+**iOS 17 · iPadOS 17 · macOS 14+**<br>
+For iOS 17 or iPadOS 17, download the [0.12.3 IPA](https://github.com/RickyUKI/Eroko/releases/tag/v0.12.3). For Mac, check out [v0.12.3](https://github.com/RickyUKI/Eroko/tree/v0.12.3) and follow its [build guide](https://github.com/RickyUKI/Eroko/blob/v0.12.3/docs/BUILD_APPLE.md#首次构建) with Mac selected as the destination in Xcode.
 
 > Back up your library before upgrading. Keep the same signing identity and app identifier when you install over an existing copy. Library backups exclude downloaded media.
 

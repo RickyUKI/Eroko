@@ -369,7 +369,7 @@ impl ProgressStore {
         source: String,
         work: String,
     ) -> Result<Option<DetailResume>, StorageError> {
-        Ok(self.lock()?.query_row("SELECT chapter_id,chapter_title,page,page_count,position FROM history WHERE source=? AND work_id=?",
+        Ok(self.reader()?.query_row("SELECT chapter_id,chapter_title,page,page_count,position FROM history WHERE source=? AND work_id=?",
             params![source, work], |r| Ok(DetailResume {chapter_id:r.get(0)?, chapter_title:r.get(1)?,
                 page:r.get::<_,Option<i64>>(2)?.unwrap_or(0), page_count:r.get::<_,Option<i64>>(3)?.unwrap_or(0), position:r.get(4)?})).optional()?)
     }
@@ -380,7 +380,7 @@ impl ProgressStore {
         work: String,
     ) -> Result<Option<String>, StorageError> {
         Ok(self
-            .lock()?
+            .reader()?
             .query_row(
                 "SELECT chapter_id FROM history WHERE source=? AND work_id=?",
                 params![source, work],
@@ -395,7 +395,7 @@ impl ProgressStore {
         work: String,
     ) -> Result<Option<String>, StorageError> {
         Ok(self
-            .lock()?
+            .reader()?
             .query_row(
                 "SELECT json FROM works WHERE source=? AND id=?",
                 params![source, work],
@@ -897,7 +897,7 @@ impl ProgressStore {
 
     pub fn video_file(&self, key: ChapterKey) -> Result<BundleFile, StorageError> {
         let root = self.download_directory(&key, "video")?;
-        let raw: String = self.lock()?.query_row(
+        let raw: String = self.reader()?.query_row(
             "SELECT json FROM download_tasks WHERE source=? AND uid=?",
             params![key.source, format!("{}:{}", key.source, key.work_id)],
             |r| r.get(0),

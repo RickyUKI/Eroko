@@ -83,9 +83,7 @@ struct TavernTextInput: View {
                         TextField(tr("接口地址"), text: $form.endpoint)
                             .accessibilityIdentifier("tavern-service-endpoint")
                             .textContentType(.URL).autocorrectionDisabled()
-                            #if os(iOS)
                             .textInputAutocapitalization(.never).keyboardType(.URL)
-                            #endif
                         SecureField("API Key", text: $key).privacySensitive().autocorrectionDisabled()
                         if form.hasKey { Toggle(tr("清除已保存的密钥"), isOn: $clear) }
                     } header: {
@@ -101,7 +99,7 @@ struct TavernTextInput: View {
                             .accessibilityIdentifier("tavern-service-model")
                         Button(action: models) {
                             Label(tr("获取模型"), systemImage: "arrow.down.circle")
-                        }.disabled(form.endpoint.isEmpty || library == nil)
+                        }.parkNeutralRow().disabled(form.endpoint.isEmpty || library == nil)
                         if !choices.isEmpty {
                             Menu {
                                 ForEach(choices,id: \.self) { name in
@@ -133,15 +131,11 @@ struct TavernTextInput: View {
         .onChange(of: form.endpoint) { choices = []; notice = nil }
         .onChange(of: key) { choices = [] }
         .onChange(of: clear) { choices = [] }
-        #if os(macOS)
-        .frame(minWidth:480,minHeight:520)
-        #endif
     }
 }
 
 /// The calling panel owns its draft. Returning from settings only reloads the service.
 @MainActor struct TavernAIForm<Content: View>: View {
-    @Environment(\.colorScheme) private var scheme
     let session: ProgressSession
     let tr: (String) -> String
     let locked: Bool
@@ -183,7 +177,7 @@ struct TavernTextInput: View {
                                         Text(verbatim: service.model).font(.body)
                                         Text(verbatim: service.endpoint).font(.footnote).foregroundStyle(.secondary)
                                     }.frame(maxWidth: .infinity, alignment: .leading)
-                                    Image(systemName: "slider.horizontal.3").foregroundStyle(NextTheme.tint(scheme))
+                                    Image(systemName: "slider.horizontal.3").foregroundStyle(.secondary)
                                 }.contentShape(Rectangle())
                             }.buttonStyle(.plain).parkListRow(.large).disabled(locked)
                                 .accessibilityLabel(tr("AI 服务设置"))
@@ -271,9 +265,6 @@ struct TavernTextInput: View {
                 }
             }
         }.onChange(of: direction) { preview = nil; failure = nil }.onDisappear { task?.cancel() }
-        #if os(macOS)
-        .frame(minWidth:440,minHeight:340)
-        #endif
     }
 }
 
@@ -421,8 +412,5 @@ struct TavernTextInput: View {
         }
         .onChange(of: brief) { outline = nil; reset(); error = nil }
         .onDisappear { job?.cancel() }
-        #if os(macOS)
-        .frame(minWidth: 480, minHeight: 440)
-        #endif
     }
 }

@@ -184,7 +184,7 @@ import SwiftUI
       (failures.isEmpty ? [] : [tr("未完成：{items}").replacingOccurrences(of:"{items}",with:failures.joined(separator:", "))])).joined(separator:"\n")
   }
   var body: some View {
-    ErokoSheet(title: tr("翻译包管理"), closeTitle: tr("关闭"), close: { dismiss() }) {
+    ErokoSheet(title: tr("翻译包管理"), closeTitle: tr("关闭"), close: { dismiss() }, utilityActions: true) {
       if operation != nil { ProgressView() }
       else {
         Button { run { _ = try await refresh(); message = tr("已更新可用词包列表") } } label: {
@@ -207,32 +207,38 @@ import SwiftUI
 
           Picker(tr("站点"),selection:$selected) {
             ForEach(sites,id:\.self) { site in Text(inventory?.names[site] ?? site).tag(site).accessibilityIdentifier("pack-site-"+site) }
-          }.pickerStyle(.menu).accessibilityIdentifier("pack-site")
+          }.parkSettingPicker().accessibilityIdentifier("pack-site")
           Picker(tr("语言"),selection:$locale) {
             ForEach(locales,id:\.self) { id in Text(language(id)).tag(id).accessibilityIdentifier("pack-language-"+id) }
-          }.pickerStyle(.menu).accessibilityIdentifier("pack-language")
+          }.parkSettingPicker().accessibilityIdentifier("pack-language")
           } footer: { Text(tr("词包优先显示译文；未命中时按内容翻译开关处理，搜索与屏蔽仍使用原文")) }
           if inventory?.bundled.contains(key) == true {
             let installed = inventory?.installed.contains(key) == true
-            Button(tr(installed ? "翻译包已安装" : "安装内置词包")) {
+            Button {
               let target = key
               run { try await session.installTagPack(target,library:library,index:nil); message = tr("翻译包已安装") }
-            }.disabled(installed)
+            } label: {
+              Label(tr(installed ? "翻译包已安装" : "安装内置词包"), systemImage: installed ? "checkmark.circle" : "shippingbox")
+            }.parkNeutralRow().disabled(installed)
           }
           if let entry = available.first(where: { $0.source == selected && $0.locale == locale }) {
             let resolved = localVersion?.key == key && localVersion?.revision == revision
             let current = resolved && ((localVersion?.value).map { entry.version.compare($0,options:.numeric) != .orderedDescending } ?? false)
-            Button(tr(current ? "翻译包已安装" : "从官方仓库下载更新")) {
+            Button {
               let target = key
               run { let index = try await refresh(); try await session.installTagPack(target,library:library,index:index); message = tr("翻译包已安装") }
-            }.disabled(!resolved || current)
+            } label: {
+              Label(tr(current ? "翻译包已安装" : "从官方仓库下载更新"), systemImage: current ? "checkmark.circle" : "arrow.down.circle")
+            }.parkNeutralRow().disabled(!resolved || current)
           }
           if inventory?.installed.contains(key) == true {
-            Button(role: .destructive) { removing = true } label: { Label(tr("移除词库"), systemImage: "trash") }
+            Button(role: .destructive) { removing = true } label: { Label(tr("移除词库"), systemImage: "trash") }.parkDestructiveRow()
           }
-          Button(tr("下载全部站点的 {language} 词包").replacingOccurrences(of:"{language}",with:language(locale))) {
+          Button {
             let lang = locale; run { try await bulk(lang) }
-          }.accessibilityIdentifier("pack-all-"+locale)
+          } label: {
+            Label(tr("下载全部站点的 {language} 词包").replacingOccurrences(of:"{language}",with:language(locale)), systemImage: "square.and.arrow.down")
+          }.parkNeutralRow().accessibilityIdentifier("pack-all-"+locale)
         } else if inventory != nil { Text(tr("暂无可用词包，可使用内容翻译")) }
       }.parkInsetList().disabled(operation != nil)
       .safeAreaInset(edge: .bottom) {

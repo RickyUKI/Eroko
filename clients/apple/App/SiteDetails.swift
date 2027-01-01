@@ -1,148 +1,7 @@
 import ParkCore
 import SwiftUI
 import ImageIO
-#if os(macOS)
-import AppKit
-#else
 import UIKit
-#endif
-
-@MainActor struct StoredSiteDetails: View {
-  let session: ProgressSession
-  let source: String
-  let workId: String
-  let title: String
-  let locale: String
-  let incognito: Bool
-  let tr: (String) -> String
-  let back: () -> Void
-  @State private var site: InstalledSite?
-  @State private var failed = false
-  @State private var retry = 0
-
-  var body: some View {
-    Group {
-      if let site, let library = InstalledSources.library {
-        SiteDetails(
-          session: session, library: library, site: site, workId: workId, preview: nil,
-          locale: locale, incognito: incognito, tr: tr, close: back)
-      } else {
-        VStack(spacing: 8) {
-          ParkTitleBar(backTitle: tr("返回"), title: title, back: back)
-          if failed {
-            ParkEmptyState(icon: "arrow.clockwise", title: tr("站点加载失败，请重试"), actionTitle: tr("重试"), action: { retry += 1 })
-            if let library = InstalledSources.library {
-              BundledSiteUpdateButton(session: session, library: library, key: source, tr: tr) {
-                failed = false
-                retry += 1
-              }
-            }
-          } else { ProgressView().frame(maxHeight: .infinity) }
-        }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-      }
-    }.task(id: retry) {
-      if site != nil { return }
-      failed = false
-      do {
-        guard let library = InstalledSources.library,
-          let found = try await session.sites(library).first(where: {
-            $0.key == source && $0.detail
-          })
-        else { throw SiteReadError.malformed }
-        site = found
-      } catch { if !Task.isCancelled { failed = true } }
-    }
-  }
-}
-
-struct SiteActionLabel: View {
-  let title: String
-  let symbol: String
-  let tint: Color
-  var body: some View {
-    HStack(spacing: 7) {
-      Image(systemName: symbol).foregroundStyle(tint).frame(width: 20)
-      Text(title).foregroundStyle(.primary).multilineTextAlignment(.leading)
-    }.font(.subheadline.weight(.semibold)).padding(.horizontal, 14).frame(minHeight: 46)
-     .contentShape(Capsule()).parkGlass(in: Capsule(), interactive: true)
-  }
-}
-
-private struct DetailDisclosure: View {
-  let title: String
-  let symbol: String
-  @Binding var expanded: Bool
-  @Environment(\.colorScheme) private var scheme
-
-  var body: some View {
-    Button { expanded.toggle() } label: {
-      HStack(spacing: 12) {
-        Image(systemName: symbol).foregroundStyle(NextTheme.tint(scheme)).frame(width: 24)
-        Text(title).font(.headline).multilineTextAlignment(.leading)
-        Spacer(minLength: 0)
-        Image(systemName: expanded ? "chevron.up" : "chevron.down").font(.footnote.bold()).foregroundStyle(.secondary)
-      }.frame(minHeight: 44).contentShape(Rectangle())
-    }.buttonStyle(.plain).accessibilityAddTraits(expanded ? .isSelected : [])
-  }
-}
-
-private struct DetailSection<Content: View>: View {
-  let title: String
-  @Binding var expanded: Bool
-  var symbol: String = "tag.fill"
-  @ViewBuilder let content: () -> Content
-  var body: some View {
-    VStack(alignment: .leading, spacing: 8) {
-      DetailDisclosure(title: title, symbol: symbol, expanded: $expanded)
-      if expanded { Divider(); content() }
-    }.padding(.horizontal, 8).erokoPanel(6)
-  }
-}
-
-private struct FavoriteFolder: Identifiable, Hashable {
-  let id: Int64
-  let name: String
-}
-
-private struct FavoriteFolderSelection: View {
-  let folders: [FavoriteFolder]
-  let saving: Bool
-  let failed: Bool
-  let tr: (String) -> String
-  let cancel: () -> Void
-  let save: ([Int64]) -> Void
-  @State private var selected = Set<Int64>()
-
-  var body: some View {
-    ErokoSheet(title: tr("收藏到"), closeTitle: tr("取消"), close: { if !saving { cancel() } }) {
-      if saving { ProgressView() }
-      else { Button(tr("确定")) { save(selected.sorted()) } }
-    } content: {
-      List {
-        if failed { Text(tr("保存失败，请重试")).foregroundStyle(.secondary) }
-        ForEach(folders) { folder in
-          Toggle(isOn: Binding(get: { selected.contains(folder.id) }, set: { enabled in
-            if enabled { selected.insert(folder.id) } else { selected.remove(folder.id) }
-          })) { Label(folder.name, systemImage: "folder") }
-        }
-      }.parkInsetList()
-    }.parkCompactSheet().disabled(saving).interactiveDismissDisabled(saving)
-  }
-}
-
-private enum DetailLink {
-  case author(String, String)
-  case search(DetailSearchTag)
-  case editions(String)
-  case related(SiteWork)
-}
-
-private enum DetailDestination: Hashable, Identifiable {
-  case similar(source: String, id: String, title: String)
-  case existing(source: String, id: String, title: String)
-  case category([FavoriteFolder])
-  var id: Self { self }
-}
 
 @MainActor struct SiteDetails: View {
   @Environment(BroadcastRecorder.self) private var recorder
@@ -264,17 +123,17 @@ private enum DetailDestination: Hashable, Identifiable {
     if let link {
       switch link {
       case .author(let address, let label):
-        AnyView(ContentLinkDestination(session: session, library: library, site: site, address: address, locale: locale,
-          incognito: incognito, tr: tr, authorLabel: label, close: closeContent))
+        ContentLinkDestination(session: session, library: library, site: site, address: address, locale: locale,
+          incognito: incognito, tr: tr, authorLabel: label, close: closeContent)
       case .search(let tag):
-        AnyView(SourceResults(session: session, library: library, site: site, locale: locale, incognito: incognito,
-          tr: tr, startingTag: tag, close: closeContent))
+        SourceResults(session: session, library: library, site: site, locale: locale, incognito: incognito,
+          tr: tr, startingTag: tag, close: closeContent)
       case .editions(let code):
-        AnyView(AggregateSearchPage(session: session, locale: locale, incognito: incognito, tr: tr,
-          back: closeContent, initialKeyword: code, category: site.category))
+        AggregateSearchPage(session: session, locale: locale, incognito: incognito, tr: tr,
+          back: closeContent, initialKeyword: code, category: site.category)
       case .related(let selected):
-        AnyView(SiteDetails(session: session, library: library, site: site, workId: selected.id, preview: selected,
-          locale: locale, incognito: incognito, tr: tr, close: closeContent).id(selected.id))
+        SiteDetails(session: session, library: library, site: site, workId: selected.id, preview: selected,
+          locale: locale, incognito: incognito, tr: tr, close: closeContent).id(selected.id)
       }
     } else if let index = selectedBlock, let detail {
       ArticleGallery(session: session, library: library, site: site.key, work: detail,
@@ -476,7 +335,7 @@ private enum DetailDestination: Hashable, Identifiable {
           ProgressView()
         } else {
           let icon = ParkAspect.placeholderSymbol(mediaType: item.mediaKind ?? site.mediaType, category: site.category)
-          Image(systemName: icon).font(.largeTitle).foregroundStyle(NextTheme.tint(scheme)).accessibilityHidden(true)
+          Image(systemName: icon).font(.largeTitle).foregroundStyle(ParkTone.Symbol.accent).accessibilityHidden(true)
         }
       }
       .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
@@ -573,9 +432,13 @@ private enum DetailDestination: Hashable, Identifiable {
 
   @ViewBuilder private func quickButtons(_ work: LibraryWork) -> some View {
     Button { changeFavorite(to: !work.favorite, checkSimilar: true) } label: {
-      Label(tr(work.favorite ? "取消应用内收藏" : "应用内收藏"), systemImage: work.favorite ? "heart.fill" : "heart")
-        .frame(maxWidth: .infinity)
-    }.parkSecondary().controlSize(.large).foregroundStyle(work.favorite ? ParkTone.rose : Color.primary)
+      Label {
+        Text(tr(work.favorite ? "取消应用内收藏" : "应用内收藏"))
+      } icon: {
+        Image(systemName: work.favorite ? "heart.fill" : "heart")
+          .foregroundStyle(work.favorite ? ParkTone.Symbol.rose : Color.primary)
+      }.frame(maxWidth: .infinity)
+    }.parkSecondary().controlSize(.large).foregroundStyle(.primary)
       .disabled(saving || favoriteReadFailed).accessibilityIdentifier("detail-favorite")
     if !work.chapters.isEmpty && (work.media == "comic" || work.media == "novel" || (work.media == "video" && site.nativeVideo)) {
       Button { downloadSheet = true } label: {
@@ -690,7 +553,6 @@ private enum DetailDestination: Hashable, Identifiable {
         Label(tr(label), systemImage: video ? "play.fill" : "book.fill").frame(maxWidth: .infinity)
       }.parkPrimary()
       Group {
-        #if os(iOS)
         if let ticket = detail91, ticket.valid {
           Detail91Button(ticket: ticket, onPlay: { [weak ticket] in
             guard let ticket, detail91 === ticket else { return }
@@ -707,9 +569,6 @@ private enum DetailDestination: Hashable, Identifiable {
           .frame(maxWidth: .infinity).frame(height: 50).clipShape(Capsule())
           .disabled(translationObscured || showingContent)
         } else { regular }
-        #else
-        regular
-        #endif
       }.disabled(!progressReady).accessibilityIdentifier("detail-open")
         .task(id: showingContent ? nil : progressAttempt) {
           guard !showingContent else { return }
@@ -780,17 +639,11 @@ private enum DetailDestination: Hashable, Identifiable {
                       }
                     }
                   }
-                  #if os(macOS)
-                  ScrollView(.horizontal) {
-                    LazyHStack(alignment: .top, spacing: 8) { tiles }
-                  }.frame(height: 124)
-                  #else
                   LazyVGrid(columns: [GridItem(.adaptive(minimum: 82, maximum: 140))]) { tiles }
-                  #endif
                   if previewPager.hasNext {
                     if let previewError { Text(tr(previewError)) }
                     else if previewPager.nextRemotePage > 1 && !previewPager.automatic {
-                      Text(tr("本页没有新增预览，可继续加载")).font(.caption).foregroundColor(.secondary)
+                      Text(tr("本页没有新增预览，可继续加载")).font(.caption).foregroundStyle(.secondary)
                     }
                     Button {
                       previewPager.startManually()
@@ -904,7 +757,7 @@ private enum DetailDestination: Hashable, Identifiable {
               if saveFailed { Text(tr("保存失败，请重试")) }
             }.erokoPanel(20).frame(maxWidth: 500).padding(ParkGap.page).frame(maxWidth: .infinity)
           }
-        }.parkCanvas(ParkTone.rose).disabled(saving)
+        }.nextCanvas().disabled(saving)
       case .existing(let source, let id, let title):
         AnyView(StoredSiteDetails(session: session, source: source, workId: id, title: title, locale: locale,
           incognito: incognito, tr: tr, back: { destination = nil })).parkModalRoot()
@@ -917,12 +770,10 @@ private enum DetailDestination: Hashable, Identifiable {
       problem = nil
       do {
         var ticket: Detail91Player?
-        #if os(iOS)
         if site.key == "porn91", site.detail, site.nativeVideo, openedDetail == nil, startChapter == nil,
            let document = try? await session.original91Page(library, work: workId) {
           ticket = try? await Detail91Player.reserve(document, work: workId)
         }
-        #endif
         defer { ticket?.close() }
         try Task.checkCancellation()
         let found: SiteWork
@@ -1010,7 +861,7 @@ private enum DetailDestination: Hashable, Identifiable {
         if canOpen {
           Button(action: open) {
             HStack(spacing: 8) {
-              Image(systemName: isAuthor ? "person.crop.circle.fill" : "number").foregroundStyle(ParkTone.iris)
+              Image(systemName: isAuthor ? "person.crop.circle.fill" : "number").foregroundStyle(ParkTone.Symbol.iris)
               label.multilineTextAlignment(.leading)
               Spacer(minLength: 3)
               Image(systemName: "chevron.forward").font(.caption.bold()).foregroundStyle(.secondary)
@@ -1018,8 +869,8 @@ private enum DetailDestination: Hashable, Identifiable {
           }.buttonStyle(.plain)
         } else { label; Spacer() }
         Menu { actions } label: { ParkControlIcon(symbol: "ellipsis") }
-          .parkRoundButton().accessibilityLabel(tr("更多") + " · " + tag.name)
-      }.contextMenu { actions }.disabled(saving)
+          .menuIndicator(.hidden).parkRoundButton().accessibilityLabel(tr("更多") + " · " + tag.name)
+      }.parkContextMenu { actions }.disabled(saving)
       if saving { ProgressView() }
       if let status { Text(status).font(.caption) }
       if checkFailed {
@@ -1046,7 +897,7 @@ private enum DetailDestination: Hashable, Identifiable {
             } else { ProgressView() }
           }.erokoPanel(20).frame(maxWidth: 560, alignment: .leading).padding(ParkGap.page)
         }
-      }.parkCanvas().task(id: attempt) {
+      }.nextCanvas().task(id: attempt) {
         guard localText == nil else { return }
         failed = false
         do {
@@ -1114,12 +965,7 @@ private enum DetailDestination: Hashable, Identifiable {
   }
 
   private func copy(_ value: String) {
-    #if os(macOS)
-    NSPasteboard.general.clearContents()
-    NSPasteboard.general.setString(value, forType: .string)
-    #else
     UIPasteboard.general.string = value
-    #endif
   }
 }
 
@@ -1453,7 +1299,7 @@ private struct AuthorPlayRequest: Identifiable {
           if let error {
             ParkEmptyState(icon: "play.slash", title: tr(error), actionTitle: tr("重试"), action: { retry += 1 })
           } else { ProgressView(tr("加载中…")).frame(maxWidth: .infinity, maxHeight: .infinity) }
-        }.frame(maxHeight: .infinity, alignment: .top).parkCanvas(ParkTone.slate)
+        }.frame(maxHeight: .infinity, alignment: .top).nextCanvas()
       }
     }.siteConfirmation(prompt, tr: tr)
     .task(id: retry) {
@@ -1583,7 +1429,7 @@ private struct AuthorPlayRequest: Identifiable {
                 attempt += 1
               })) {
                 ForEach(orders) { order in Text(tr(order.label)).tag(order.value) }
-              }.pickerStyle(.menu).labelsHidden()
+              }.parkSettingPicker().labelsHidden()
             }
           }
           LazyVStack(alignment: .leading, spacing: 12) {
@@ -1650,7 +1496,7 @@ private struct AuthorPlayRequest: Identifiable {
             locale: locale, incognito: incognito, tr: tr, prompt: replyPrompt, select: select, parent: row)
             .padding(.horizontal, ParkGap.page)
         }
-      }.parkCanvas(ParkTone.ocean).siteConfirmation(replyPrompt, tr: tr)
+      }.nextCanvas().siteConfirmation(replyPrompt, tr: tr)
     }
   }
 

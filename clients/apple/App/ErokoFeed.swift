@@ -268,7 +268,7 @@ import ParkCore
 
   private func toolLabel(_ title: String, symbol: String, menu: Bool = false, count: Int = 0) -> some View {
     HStack(spacing: 7) {
-      Image(systemName: symbol).foregroundStyle(accent)
+      Image(systemName: symbol).foregroundStyle(count > 0 ? accent : Color.primary)
       Text(title).fixedSize(horizontal: false, vertical: true).multilineTextAlignment(.center)
       if count > 0 {
         Text(String(count)).font(.caption.bold().monospacedDigit()).foregroundStyle(accent)
@@ -1053,18 +1053,17 @@ struct SiteCategorySelection {
       let title = catalog.localized(field.label ?? field.key)
       let current = rows.first { $0.value == values[field.key] }
       Menu {
-        ForEach(rows, id: \.value) { row in
-          Button { changeParent(field, to: row.value) } label: {
-            if values[field.key] == row.value { Label(label(field, row), systemImage: "checkmark") }
-            else { Text(label(field, row)) }
-          }
+        ParkMenuChoices(items: rows, id: \.value, selected: values[field.key], choose: {
+          changeParent(field, to: $0.value)
+        }) { row in
+          Text(verbatim: label(field, row))
         }
       } label: {
         HStack {
           Text(title)
           Spacer()
           Text(current.map { label(field, $0) } ?? tr("选择分类")).foregroundStyle(.secondary)
-          Image(systemName: "chevron.up.chevron.down").font(.caption.bold())
+          Image(systemName: "chevron.up.chevron.down").font(.caption.bold()).foregroundStyle(.secondary).accessibilityHidden(true)
         }.frame(minHeight: 44).contentShape(Rectangle())
       }.buttonStyle(.plain).parkListRow()
     }

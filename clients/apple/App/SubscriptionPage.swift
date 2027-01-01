@@ -72,7 +72,6 @@ import Observation
     return local.targets.map(TelegramWeb.FeedTarget.local) + handles
   }
   private var checksPublic: Bool { !telegramOnly && data?.targets.contains(where: \.enabled) == true }
-  @Environment(\.colorScheme) private var scheme
   private var data: SubscriptionUpdates? { inbox.data }
   private var pageStarts: [SubscriptionUpdates.Event] { inbox.pageStarts }
   private struct OpenedUpdate {
@@ -196,7 +195,9 @@ import Observation
             if telegramOnly {
               TelegramChannelAccess(session: session, channel: nil, tr: tr).parkListRow(.large)
             }
-            checkControls.id("subscription-actions")
+            if inbox.waiting || checksPublic || !telegramTargets.isEmpty {
+              checkControls.id("subscription-actions")
+            }
             TelegramFeedRows(feed: feed, tr: tr)
             if !telegramOnly { updateRows(data) }
             localRows
@@ -205,11 +206,11 @@ import Observation
               if !telegramOnly {
                 Button { joined = true } label: {
                   Label(tr("已加入或已关注"), systemImage: "person.2.fill")
-                }
+                }.parkSettingsDisclosure()
               }
               Button { editor = SubscriptionDraft(original: nil) } label: {
                 Label(tr("添加订阅"), systemImage: "plus.circle.fill")
-              }
+              }.parkSettingsDisclosure()
               if targets.isEmpty && TelegramChatSubscriptions.shared.targets.isEmpty {
                 Text(tr("还没有订阅")).foregroundStyle(.secondary)
               }
@@ -224,7 +225,7 @@ import Observation
           } else if inbox.status != nil {
             Button(tr("重试")) { retry += 1 }
           } else { ProgressView() }
-        }.parkInsetList().tint(NextTheme.tint(scheme)).id(pageStarts.last?.key)
+        }.parkInsetList().id(pageStarts.last?.key)
           .refreshable {
             guard !inbox.waiting else { return }
             if checksPublic || !telegramTargets.isEmpty { requestCheck() }
@@ -248,10 +249,10 @@ import Observation
         Button { inbox.cancel() } label: { Label(tr("取消"), systemImage: "stop.fill") }
           .parkSecondary().controlSize(.large)
       }.parkListRow()
-    } else if checksPublic || !telegramTargets.isEmpty {
+    } else {
       Button(action: requestCheck) {
         Label(tr("检查订阅更新"), systemImage: "arrow.clockwise")
-      }.disabled(feed.current != nil)
+      }.parkNeutralRow().disabled(feed.current != nil)
     }
   }
 
@@ -267,9 +268,7 @@ import Observation
       if try await !session.checkSubscriptions(library, force: true) {
         inbox.status = "部分订阅检查失败，请查看订阅状态"
       }
-      #if os(iOS)
         try await SubscriptionNotifications.shared.deliver(session)
-      #endif
     }
   }
 
@@ -364,7 +363,7 @@ import Observation
       }.frame(minHeight: 56).contentShape(Rectangle())
     }.buttonStyle(.plain).parkListRow(.large).disabled(inbox.waiting)
       .swipeActions(edge: .trailing, allowsFullSwipe: false) { removeEvent(event) }
-      .contextMenu { removeEvent(event) }
+      .parkContextMenu { removeEvent(event) }
       .accessibilityAction(named: Text(tr("删除订阅更新"))) { deletingEvent = event }
   }
 
@@ -424,12 +423,11 @@ private struct SubscriptionList<Rows: View>: View {
   let backTitle: String
   let close: () -> Void
   @ViewBuilder let rows: () -> Rows
-  @Environment(\.colorScheme) private var scheme
 
   var body: some View {
     VStack(spacing: 0) {
       ParkTitleBar(backTitle: backTitle, title: title, back: close).lineLimit(2)
-      List(content: rows).parkInsetList().tint(NextTheme.tint(scheme))
+      List(content: rows).parkInsetList()
     }.nextCanvas()
   }
 }
@@ -557,7 +555,9 @@ private func telegramWebRequired(_ message: String) -> Bool {
             ParkSearchField(title: tr("搜索"), text: $input, clearTitle: tr("清空"), embedded: true, submit: search)
             ParkSearchSubmit(title: tr("搜索"), action: search)
           }.parkListRow(.regular)
-          ForEach(rows) { row in Button(row.label ?? row.id) { target = row } }
+          ForEach(rows) { row in
+            Button(row.label ?? row.id) { target = row }.parkSettingsDisclosure()
+          }
           if let next, !loading, error == nil { Button(tr("加载更多")) { cursor = next; revision += 1 } }
           if !loading, error == nil, rows.isEmpty { Text(tr("暂无内容")) }
         }
@@ -738,7 +738,6 @@ private func telegramWebRequired(_ message: String) -> Bool {
   }
 
   @State private var feed = TelegramFeed()
-  @Environment(\.colorScheme) private var scheme
 
   private var channel: String? {
     site.key == "telegram" ? TelegramWeb.subscriptionUsername(value) : nil
@@ -780,7 +779,7 @@ private func telegramWebRequired(_ message: String) -> Bool {
         List {
           TelegramFeedRows(feed: feed, tr: tr)
           if !feed.active { postRows }
-        }.parkInsetList().tint(NextTheme.tint(scheme))
+        }.parkInsetList()
       }
     }.nextCanvas()
       .modifier(TelegramFeedHost(feed: feed, session: session, tr: tr))
@@ -809,14 +808,15 @@ private func telegramWebRequired(_ message: String) -> Bool {
           }
         }
         Divider()
-        Picker(tr("筛选"), selection: $filter) {
+        Picker(selection: $filter) {
           ForEach(modes.indices, id: \.self) { i in Text(tr(modes[i].1)).tag(modes[i].0) }
-        }.pickerStyle(.menu)
+        } label: { Label(tr("筛选"), systemImage: "line.3.horizontal.decrease") }
+          .pickerStyle(.menu)
         if hidePreview || rows.contains(where: \.onlyPreview) {
-          Button(tr(hidePreview ? "显示预览内容" : "隐藏预览内容")) { hidePreview.toggle() }
+          Button(tr(hidePreview ? "显示预览内容" : "隐藏预览内容"), systemImage: "photo") { hidePreview.toggle() }
         }
       }
-      Button(tr(reveal ? "隐藏被过滤内容" : "显示被过滤内容")) {
+      Button(tr(reveal ? "隐藏被过滤内容" : "显示被过滤内容"), systemImage: reveal ? "eye.slash" : "eye") {
         if reveal { toggle(false) } else { confirm = true }
       }.disabled(loading)
     } label: { ParkControlIcon(symbol: "ellipsis") }
@@ -830,13 +830,13 @@ private func telegramWebRequired(_ message: String) -> Bool {
         hidePreview = false
       } label: {
         Label(tr("清除筛选"), systemImage: "line.3.horizontal.decrease.circle")
-      }
+      }.parkNeutralRow()
     }
     ForEach(visible) { item in
       Button { error = nil; failedOpen = nil; opening = item.id } label: {
         HStack(spacing: 12) {
           Image(systemName: item.matches("video") ? "play.rectangle" : item.hasMedia ? "photo" : "text.alignleft")
-            .foregroundStyle(.tint).frame(width: 28).accessibilityHidden(true)
+            .foregroundStyle(.secondary).frame(width: 28).accessibilityHidden(true)
           Text(verbatim: item.title).multilineTextAlignment(.leading).lineLimit(4)
           Spacer(minLength: 0)
           if opening == item.id { ProgressView() }
@@ -849,7 +849,7 @@ private func telegramWebRequired(_ message: String) -> Bool {
         if channel != nil {
           Button(action: readChannel) {
             Label(tr("此频道没有公开预览，点按读取消息"), systemImage: "text.bubble")
-          }
+          }.parkNeutralRow()
         } else {
           Text(tr("公开预览不可用，请从已加入的频道中查找。"))
           TelegramChannelAccess(session: session, channel: nil, tr: tr).parkListRow(.large)
@@ -875,6 +875,7 @@ private func telegramWebRequired(_ message: String) -> Bool {
     }
     if rows.isEmpty && !loading && channel != nil && !needsTelegramWeb {
       Button(action: readChannel) { Label(tr("查看近期消息"), systemImage: "text.bubble") }
+        .parkNeutralRow()
     }
   }
 
@@ -994,11 +995,11 @@ private struct SubscriptionDraft: Identifiable {
                 dimension = sites.first { $0.key == value }?.dimensions.first?.key ?? ""
               })) {
                 ForEach(sites, id: \.key) { site in Text(site.name).tag(site.key) }
-              }
+              }.parkSettingPicker()
               if let site = sites.first(where: { $0.key == source }) {
                 Picker(tr("订阅维度"), selection: $dimension) {
                   ForEach(site.dimensions, id: \.key) { item in Text(item.label).tag(item.key) }
-                }
+                }.parkSettingPicker()
               }
             }
           } else if error != nil { Button(tr("重试")) { attempt += 1 } }

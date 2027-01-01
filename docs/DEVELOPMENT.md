@@ -6,16 +6,16 @@ Eroko 通过 SwiftUI 构建 Apple 客户端。Rust 核心负责站点运行、�
 
 ## 环境与构建
 
-首次构建请先按 [Apple 开发指南](BUILD_APPLE.md#首次构建)安装依赖并生成资源。iPhone 和 iPad 共用未签名 IPA，Mac 支持独立源码构建。开发时可只构建 arm64，以下完整打包命令还会构建 Intel Mac 和模拟器所需的库。
+首次构建请先按 [Apple 开发指南](BUILD_APPLE.md#首次构建)安装依赖并生成资源。iPhone 和 iPad 共用未签名 IPA，最低支持 iOS 和 iPadOS 18。以下命令构建 arm64 真机和模拟器所需的库。
 
 ```sh
 npm ci --prefix tools/apple-polyfills
-rustup target add aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios aarch64-apple-darwin x86_64-apple-darwin
-python3 tools/build_apple_core.py
+rustup target add aarch64-apple-ios aarch64-apple-ios-sim
+python3 tools/build_apple_core.py --arm64
 bash tools/package_apple.sh
 ```
 
-产物和 SHA-256 校验文件保存在 `test/distribution/`。测试包和正式包的校验文件均将末尾的 `.ipa` 替换为 `.sha256`。若重命名 IPA，请在产物目录重新生成校验文件，确保文件内记录的是最终的 IPA 文件名。本地打包同时生成使用临时签名的通用 Mac ZIP。公开下载内容以 [Eroko 发布页](https://github.com/RickyUKI/Eroko/releases/latest)为准。
+产物和 SHA-256 校验文件保存在 `test/distribution/`。测试包和正式包的校验文件均将末尾的 `.ipa` 替换为 `.sha256`。若重命名 IPA，请在产物目录重新生成校验文件，确保文件内记录的是最终的 IPA 文件名。公开下载内容以 [Eroko 发布页](https://github.com/RickyUKI/Eroko/releases/latest)为准。
 
 标签译文的数据来源、许可、词包格式及重建步骤见[词包维护说明](TAG_TRANSLATIONS.md)。
 
@@ -23,7 +23,7 @@ bash tools/package_apple.sh
 
 | 目录 | 内容 |
 | --- | --- |
-| `clients/apple/` | SwiftUI iPhone、iPad 和 macOS 应用 |
+| `clients/apple/` | SwiftUI iPhone 和 iPad 应用 |
 | `native/` | 共享 Rust 核心、网络运行时、存储和平台绑定 |
 | `assets/sources/` | 站点插件，唯一的站点实现；`index.json` 是官方清单 |
 | `assets/runtime/park_runtime.js` | 插件运行时（应用与 Node 共用） |

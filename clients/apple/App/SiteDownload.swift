@@ -34,7 +34,7 @@ import SwiftUI
   var body: some View {
     ErokoSheet(
       title: tr("选择要下载的章节（{count}）").replacingOccurrences(of: "{count}", with: String(selectedCount)),
-      closeTitle: tr("取消"), close: { dismiss() }, closeID: "download-dismiss"
+      closeTitle: tr("取消"), close: { dismiss() }, closeID: "download-dismiss", utilityActions: true
     ) {
       if work.chapters.count > 1 {
         Button(tr(selectedCount == work.chapters.count ? "取消全选" : "全选")) {
@@ -87,6 +87,7 @@ import SwiftUI
       }
       if options.isEmpty && message != nil {
         Button { retry += 1 } label: { Label(tr("重试"), systemImage: "arrow.clockwise") }
+          .parkNeutralRow()
       }
     }.parkInsetList().nextCanvas().navigationTitle(tr("选择下载线路"))
     .task(id: retry) {
@@ -131,7 +132,7 @@ struct DownloadLineButton: View {
       HStack(spacing: 12) {
         Text(title).font(.body).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
         Spacer(minLength: 0)
-        Image(systemName: "arrow.down.circle.fill").foregroundStyle(.tint).font(.title2).accessibilityHidden(true)
+        Image(systemName: "arrow.down.circle").foregroundStyle(.secondary).font(.title2).accessibilityHidden(true)
       }.frame(minHeight: 44).contentShape(Rectangle())
     }.buttonStyle(.plain).parkListRow()
   }
@@ -209,16 +210,16 @@ struct ChapterSelectionRow: View {
               Button { open(row) } label: {
                 HStack(spacing: 12) {
                   Image(systemName: work.media == "video" ? "play.circle.fill" : "book.fill")
-                    .foregroundStyle(current ? Color.accentColor : NextTheme.accent).font(.title3).frame(width: 25)
+                    .foregroundStyle(current ? NextTheme.tint(scheme) : Color.secondary).font(.title3).frame(width: 25)
                   Text(row.title).font(.body.weight(current ? .bold : .regular)).multilineTextAlignment(.leading)
                   Spacer(minLength: 0)
-                  if readIDs.contains(row.id) { Image(systemName: "checkmark.circle.fill").foregroundStyle(ParkTone.mint).accessibilityLabel(tr("已读")) }
+                  if readIDs.contains(row.id) { Image(systemName: "checkmark.circle.fill").foregroundStyle(ParkTone.Symbol.mint).accessibilityLabel(tr("已读")) }
                   Image(systemName: "chevron.forward").font(.caption.bold()).foregroundStyle(.secondary)
                 }.padding(.horizontal, 15).padding(.vertical, 8).frame(minHeight: 56)
                  .background(NextTheme.paper(scheme), in: RoundedRectangle(cornerRadius: 17))
                  .overlay(RoundedRectangle(cornerRadius: 17).strokeBorder(current ? Color.accentColor : .clear))
                  .contentShape(Rectangle())
-              }.buttonStyle(.plain).contextMenu {
+              }.buttonStyle(.plain).parkContextMenu {
                 Button { choose([row.id]) } label: { Label(tr("管理章节"), systemImage: "checklist") }
               }
             }
@@ -236,7 +237,7 @@ struct ChapterSelectionRow: View {
       .sheet(isPresented: $editing) {
         ErokoSheet(
           title: tr("已选 {count}").replacingOccurrences(of: "{count}", with: String(selected.count)),
-          closeTitle: tr("取消"), close: { editing = false }
+          closeTitle: tr("取消"), close: { editing = false }, utilityActions: true
         ) {
           Button(tr(selected.count == work.chapters.count ? "取消全选" : "全选")) {
             selected = selected.count == work.chapters.count ? [] : Set(work.chapters.map(\.id))
@@ -266,9 +267,6 @@ struct ChapterSelectionRow: View {
           }.padding(.horizontal, ParkGap.page).padding(.bottom, 12)
           }
         }
-        #if os(macOS)
-        .frame(minWidth: 320, minHeight: 300)
-        #endif
         .disabled(saving).interactiveDismissDisabled(saving)
         .sheet(isPresented: $downloading) {
           SiteDownload(session: session, library: library, detail: detail, work: work, tr: tr, initialSelection: selected)
@@ -339,17 +337,14 @@ struct ChapterSelectionRow: View {
   @ViewBuilder private var groupBar: some View {
     if size.isAccessibilityCategory || ranges.count > 12 {
       Menu {
-        ForEach(ranges, id: \.self) { index in
-          Button { chosenGroup = index } label: {
-            if start == index { Label(rangeTitle(index), systemImage: "checkmark") }
-            else { Text(rangeTitle(index)) }
-          }
+        ParkMenuChoices(items: ranges, id: \.self, selected: start, choose: { chosenGroup = $0 }) { index in
+          Text(rangeTitle(index))
         }
       } label: {
         HStack {
           Text(rangeTitle(start)).font(.headline.monospacedDigit())
           Spacer()
-          Image(systemName: "chevron.up.chevron.down").font(.subheadline.bold())
+          Image(systemName: "chevron.up.chevron.down").font(.subheadline.bold()).foregroundStyle(.secondary)
         }.padding(.horizontal, 16).padding(.vertical, 10)
           .frame(maxWidth: .infinity, minHeight: 44).contentShape(Rectangle())
       }.buttonStyle(.plain).menuIndicator(.hidden)
@@ -396,7 +391,7 @@ struct ChapterSelectionRow: View {
     }.buttonStyle(.plain)
       .accessibilityIdentifier("episode-" + String(index + 1))
       .accessibilityLabel(row.title).accessibilityAddTraits(active ? .isSelected : [])
-      .contextMenu { Button(tr("管理章节")) { manage([row.id]) } }
+      .parkContextMenu { Button(tr("管理章节")) { manage([row.id]) } }
   }
 
   var body: some View {
@@ -420,7 +415,7 @@ struct ChapterSelectionRow: View {
         let episode = episodes[resumeIndex]
         Button { play(episode) } label: {
           HStack(spacing: 12) {
-            Image(systemName: "play.circle.fill").font(.title).foregroundStyle(NextTheme.tint(scheme))
+            Image(systemName: "play.circle.fill").font(.title).foregroundStyle(ParkTone.Symbol.accent)
             VStack(alignment: .leading, spacing: 5) {
               Text(tr("上次看到这里")).font(.caption).foregroundStyle(NextTheme.muted(scheme))
               Text(episode.title).font(.subheadline.weight(.semibold)).multilineTextAlignment(.leading)

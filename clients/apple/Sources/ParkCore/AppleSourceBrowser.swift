@@ -2,9 +2,7 @@ import Foundation
 import CryptoKit
 import Network
 import WebKit
-#if canImport(UIKit)
 import UIKit
-#endif
 
 public enum SiteVerificationState: String, Sendable {
   case unavailable, pending, login, ready
@@ -341,7 +339,6 @@ final class AppleSourceBrowser: SourceBrowser, @unchecked Sendable {
   }
 
   private func observeLifecycle() {
-    #if canImport(UIKit)
     let center = NotificationCenter.default
     observers = [
       center.addObserver(forName: UIApplication.didEnterBackgroundNotification,
@@ -359,7 +356,6 @@ final class AppleSourceBrowser: SourceBrowser, @unchecked Sendable {
         }
       }
     ]
-    #endif
   }
 
   deinit {
@@ -660,9 +656,7 @@ final class AppleSourceBrowser: SourceBrowser, @unchecked Sendable {
     if imageStore == nil && verifiedStore == nil {
       SiteWindowCookies.configure(configuration.websiteDataStore, proxy: proxy)
     }
-    #if os(iOS)
     if origin.host == "91porn.com", !media { configuration.allowsInlineMediaPlayback = true }
-    #endif
     view = WKWebView(frame: .zero, configuration: configuration)
     self.origin = origin
     self.domains = domains

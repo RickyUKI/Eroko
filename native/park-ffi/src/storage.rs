@@ -127,7 +127,7 @@ impl ProgressStore {
     pub fn reader_mode(&self, key: ChapterKey) -> Result<Option<i32>> {
         use rusqlite::OptionalExtension;
         Ok(self
-            .lock()?
+            .reader()?
             .query_row(
                 "SELECT reader_mode FROM works WHERE source=? AND id=?",
                 [&key.source, &key.work_id],

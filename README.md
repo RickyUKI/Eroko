@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/images/eroko/cover.svg" width="100%" alt="Eroko · iPhone, iPad, Mac">
+  <img src="docs/images/eroko/cover.svg" width="100%" alt="Eroko · iPhone, iPad">
 </p>
 
 <p align="center" dir="ltr">
@@ -9,7 +9,7 @@
 
 <h1 align="center">成人内容聚合 · 18+</h1>
 
-Eroko 是一款适用于 iPhone、iPad 和 Mac 的开源成人内容聚合应用。你可以跨站搜索视频、图集、漫画、小说和音声，将收藏、订阅和阅读进度集中在一个书库。
+Eroko 是一款适用于 iPhone 和 iPad 的开源成人内容聚合应用。你可以跨站搜索视频、图集、漫画、小说和音声，将收藏、订阅和阅读进度集中在一个书库。
 
 <p align="center">
   <a href="https://github.com/RickyUKI/Eroko/releases/latest"><strong>下载&nbsp;IPA</strong></a> ·
@@ -29,13 +29,13 @@ Eroko 是一款适用于 iPhone、iPad 和 Mac 的开源成人内容聚合应用
 
 ## 快速开始
 
-**iPhone / iPad** · iOS 17+ / iPadOS 17+<br>
+**iPhone / iPad** · iOS 18+ / iPadOS 18+<br>
 在[最新发布页](https://github.com/RickyUKI/Eroko/releases/latest)的 **Assets** 中下载未签名的 IPA，自行签名后安装。
 
 也可将 [Eroko 官方软件源](https://raw.githubusercontent.com/RickyUKI/Eroko/app-source/source.json) 的链接复制到 Polaris、AltStore Classic 或 SideStore，在应用内查看和安装更新。
 
-**Mac** · macOS 14+<br>
-按[构建指南](docs/BUILD_APPLE.md#首次构建)在 Xcode 中选择 Eroko 方案，以 Mac 为目标从源码构建。
+**iOS 17 · iPadOS 17 · macOS 14+**<br>
+iOS 17 和 iPadOS 17 请下载 [0.12.3 的 IPA](https://github.com/RickyUKI/Eroko/releases/tag/v0.12.3)。Mac 用户请先切换到 [v0.12.3 源码](https://github.com/RickyUKI/Eroko/tree/v0.12.3)，再按[该版构建指南](https://github.com/RickyUKI/Eroko/blob/v0.12.3/docs/BUILD_APPLE.md#首次构建)在 Xcode 中选择 Mac 目标构建。
 
 > 升级前请备份书库，覆盖安装时沿用原签名身份和应用标识。备份不含已下载的媒体文件。
 

@@ -2,9 +2,7 @@ import Network
 import ParkCore
 import SwiftUI
 import UniformTypeIdentifiers
-#if os(iOS)
   import UIKit
-#endif
 
 @MainActor @Observable final class DownloadQueue {
   let exports = ComicExportJobs()
@@ -23,9 +21,7 @@ import UniformTypeIdentifiers
   @ObservationIgnored private var session: ProgressSession?
   @ObservationIgnored private var gameGrants: [[String]: GameLinks] = [:]
   @ObservationIgnored private var grantTimers: [[String]: Task<Void, Never>] = [:]
-  #if os(iOS)
     @ObservationIgnored private var allowance = UIBackgroundTaskIdentifier.invalid
-  #endif
 
   func attach(_ window: UUID) {
     guard windows.insert(window).inserted, monitor == nil else { return }
@@ -64,12 +60,14 @@ import UniformTypeIdentifiers
   func transition(_ phase: ScenePhase) {
     if phase == .active {
       foreground = true
+        endAllowance()
       refresh()
     } else if phase == .background {
       foreground = false
-      #if os(iOS)
+        if worker != nil {
+          beginAllowanceIfNeeded()
+        }
         if allowance == .invalid { worker?.cancel() }
-      #endif
     }
   }
 
@@ -169,12 +167,6 @@ import UniformTypeIdentifiers
       let library = InstalledSources.library else { return }
     requested = false
     failed = false
-    #if os(iOS)
-      allowance = UIApplication.shared.beginBackgroundTask(withName: "Download") { [weak self] in
-        self?.worker?.cancel()
-        self?.endAllowance()
-      }
-    #endif
     worker = Task {
       do {
         try Task.checkCancellation()
@@ -195,9 +187,7 @@ import UniformTypeIdentifiers
       queueChanges = nil
       await finished?.close()
       worker = nil
-      #if os(iOS)
         endAllowance()
-      #endif
       startIfNeeded()
     }
   }
@@ -224,12 +214,20 @@ import UniformTypeIdentifiers
     return gameGrants.removeValue(forKey: key)
   }
 
-  #if os(iOS)
+    private func beginAllowanceIfNeeded() {
+      guard allowance == .invalid else { return }
+      allowance = UIApplication.shared.beginBackgroundTask(withName: "Download") { [weak self] in
+        Task { @MainActor [weak self] in
+          self?.worker?.cancel()
+          self?.endAllowance()
+        }
+      }
+    }
+
     private func endAllowance() {
       if allowance != .invalid { UIApplication.shared.endBackgroundTask(allowance) }
       allowance = .invalid
     }
-  #endif
 }
 
 @MainActor @Observable final class DownloadSelection {
@@ -285,7 +283,7 @@ import UniformTypeIdentifiers
 
   @ViewBuilder func body(content: Content) -> some View {
     if enabled && !selection.selecting {
-      content.contextMenu {
+      content.parkContextMenu {
         Button(tr("批量选择")) {
           selection.selected = [work.libraryID]
           selection.selecting = true
@@ -414,7 +412,7 @@ import UniformTypeIdentifiers
         CollectionCommand(title: tr("导出文件"), icon: "folder")
       }
       Button(action: showRecordings) {
-        CollectionCommand(title: tr("录制分卷"), icon: "record.circle", tint: ParkTone.rose)
+        CollectionCommand(title: tr("录制分卷"), icon: "record.circle", tint: ParkTone.Symbol.rose)
       }
       Menu {
         if !allWorks.isEmpty {
@@ -531,13 +529,13 @@ import UniformTypeIdentifiers
       Menu {
         Button(action: editCategory) { Label(tr("分类"), systemImage: "folder") }
         if work.media == "video", videoInfo.map({ info in info.chapters.contains { !info.completed.contains($0.id) } }) ?? true {
-          Button(tr("选择下载线路")) { choosingLine = true }
+          Button(tr("选择下载线路"), systemImage: "network") { choosingLine = true }
         }
         if work.media == "video", let info = videoInfo, info.chapters.count == 1, let chapter = info.chapters.first, info.completed.contains(chapter.id) {
-          Button(tr("导出视频文件")) { shareEpisode = chapter }
+          Button(tr("导出视频文件"), systemImage: "square.and.arrow.up") { shareEpisode = chapter }
         }
         if !work.chapters.isEmpty && work.media != "bundle" {
-          Button(tr("管理章节")) { editing = true }
+          Button(tr("管理章节"), systemImage: "list.bullet") { editing = true }
         }
         Divider()
         Button(role: .destructive) { confirming = true } label: { Label(tr("删除下载"), systemImage: "trash") }
@@ -698,9 +696,9 @@ import UniformTypeIdentifiers
   @State private var failed = false
 
   var body: some View {
-    ErokoSheet(title: tr("管理章节"), closeTitle: tr("取消"), close: { dismiss() }) {
+    ErokoSheet(title: tr("管理章节"), closeTitle: tr("取消"), close: { dismiss() }, utilityActions: true) {
       Button(role: .destructive) { confirming = true } label: {
-        Label(tr("删除下载"), systemImage: "trash").labelStyle(.iconOnly)
+        Label(tr("删除下载"), systemImage: "trash").labelStyle(.iconOnly).foregroundStyle(.red)
       }.disabled(selected.isEmpty)
     } content: {
       List {
@@ -941,13 +939,9 @@ import UniformTypeIdentifiers
         throw error
       }
     }
-    #if os(iOS)
     let allowance = UIApplication.shared.beginBackgroundTask(withName: "Comic export") { operation.cancel() }
-    #endif
     Task {
-      #if os(iOS)
       defer { if allowance != .invalid { UIApplication.shared.endBackgroundTask(allowance) } }
-      #endif
       let result = await operation.result
       guard let index = jobs.firstIndex(where: { $0.id == job.id }) else { return }
       switch result {
@@ -995,9 +989,9 @@ import UniformTypeIdentifiers
       HStack(spacing: 8) {
         Label(tr("导出"), systemImage: "square.and.arrow.up")
         Spacer(minLength: 0)
-        Image(systemName: "chevron.up.chevron.down").font(.caption.bold()).accessibilityHidden(true)
+        Image(systemName: "chevron.up.chevron.down").font(.caption.bold()).foregroundStyle(.secondary).accessibilityHidden(true)
       }.frame(minHeight: 44).contentShape(Rectangle())
-    }.buttonStyle(.plain).menuIndicator(.hidden).foregroundStyle(Color.accentColor).parkListRow()
+    }.buttonStyle(.plain).menuIndicator(.hidden).foregroundStyle(.primary).parkListRow()
     .sheet(isPresented: $choosing) {
       ErokoSheet(title: tr("导出 PDF"), closeTitle: tr("取消"), close: { choosing = false }) {
         Button(tr("导出")) { choosing = false; jobs.start(work, pdfPages: limit) }
@@ -1008,7 +1002,7 @@ import UniformTypeIdentifiers
               ForEach(choices, id: \.self) { value in
                 Text(value == 0 ? tr("不限") : tr("{value0} 页").replacingOccurrences(of: "{value0}", with: String(value))).tag(value)
               }
-            }.pickerStyle(.menu)
+            }.parkSettingPicker()
           } footer: {
             Text(tr("超过页数或单个文件过大时自动分成多个文件；导出在后台进行。"))
           }
@@ -1125,9 +1119,7 @@ import UniformTypeIdentifiers
   @State private var confirm = false
   @State private var busy = false
   @State private var failed = false
-  #if os(iOS)
   @State private var photos: DownloadPhotoRequest?
-  #endif
 
   var body: some View {
     let picked = works.filter { selection.selected.contains($0.libraryID) }
@@ -1145,14 +1137,12 @@ import UniformTypeIdentifiers
         }
       }
       HStack(spacing: 12) {
-        #if os(iOS)
         let images = picked.filter(DownloadPhotoRequest.eligible)
         Button { photos = DownloadPhotoRequest(works: images) } label: {
           Label(tr("保存到相册"), systemImage: "photo.badge.plus").font(.body.weight(.semibold))
             .foregroundStyle(NextTheme.tint(scheme)).frame(maxWidth: .infinity, minHeight: 44).contentShape(Rectangle())
         }.buttonStyle(.plain).disabled(images.isEmpty).accessibilityIdentifier("download-save-many")
          .sheet(item: $photos) { request in DownloadPhotoSheet(session: session, works: request.works, tr: tr) }
-        #endif
         Menu {
           queueAction(picked, resume: false)
           queueAction(picked, resume: true)
@@ -1192,7 +1182,7 @@ import UniformTypeIdentifiers
       guard work.pendingDeletion == nil, let state = work.downloadStatus else { return false }
       return resume ? state == 2 || state == 4 : state == 0 || state == 1
     }
-    return Button(tr(resume ? "继续下载" : "暂停下载")) {
+    return Button(tr(resume ? "继续下载" : "暂停下载"), systemImage: resume ? "play.fill" : "pause.fill") {
       busy = true; failed = false
       Task {
         defer { busy = false }
@@ -1220,20 +1210,18 @@ import UniformTypeIdentifiers
   @State private var info: DownloadRowInfo?
   @Environment(\.scenePhase) private var phase
   @State private var changing = false
-  #if os(iOS)
   @State private var photos: DownloadPhotoRequest?
-  #endif
   @State private var removalFailed = false
   private var selected: Bool { selection.selected.contains(work.libraryID) }
   private var status: Int32 { info?.status ?? work.downloadStatus ?? 0 }
   private var complete: Bool { status == 3 }
   private var tint: Color {
     switch status {
-    case 1: return ParkTone.ocean
-    case 2: return ParkTone.tangerine
-    case 3: return ParkTone.mint
-    case 4: return ParkTone.rose
-    default: return ParkTone.slate
+    case 1: return ParkTone.Symbol.ocean
+    case 2: return ParkTone.Symbol.tangerine
+    case 3: return ParkTone.Symbol.mint
+    case 4: return ParkTone.Symbol.rose
+    default: return ParkTone.Symbol.slate
     }
   }
   private var symbol: String {
@@ -1367,9 +1355,7 @@ import UniformTypeIdentifiers
     }
     .sheet(isPresented: $chapters) { chapterSheet }
     .sheet(isPresented: $category) { DownloadCategorySheet(work: work, session: session, tr: tr) }
-    #if os(iOS)
     .sheet(item: $photos) { request in DownloadPhotoSheet(session: session, works: request.works, tr: tr) }
-    #endif
   }
 
   private struct ProgressKey: Equatable {
@@ -1430,14 +1416,12 @@ import UniformTypeIdentifiers
             .accessibilityLabel(tr(status == 4 ? "重试" : resume ? "继续" : "暂停"))
             .accessibilityIdentifier("download-toggle:" + work.source + ":" + work.workId)
         }
-        #if os(iOS)
         if complete && DownloadPhotoRequest.eligible(work) {
           Button { photos = DownloadPhotoRequest(works: [work]) } label: {
             ParkControlIcon(symbol: "photo.badge.plus")
-          }.buttonStyle(.plain).foregroundStyle(ParkTone.mint).accessibilityLabel(tr("保存到相册"))
+          }.buttonStyle(.plain).foregroundStyle(ParkTone.Symbol.mint).accessibilityLabel(tr("保存到相册"))
            .accessibilityIdentifier("download-save-one")
         }
-        #endif
       }
       DownloadRemovalMenu(work: work, session: session, tr: tr, failed: $removalFailed, videoInfo: info, editCategory: { category = true })
     }
@@ -1472,7 +1456,7 @@ import UniformTypeIdentifiers
             read(chapter.id)
           } label: {
             HStack(spacing: 10) {
-              Image(systemName: work.historyChapter == chapter.id ? "bookmark.fill" : "doc.text").foregroundStyle(ParkTone.mint)
+              Image(systemName: work.historyChapter == chapter.id ? "bookmark.fill" : "doc.text").foregroundStyle(ParkTone.Symbol.mint)
               Text(chapter.title).multilineTextAlignment(.leading)
               Spacer()
               Image(systemName: "chevron.forward").font(.caption.bold()).foregroundStyle(.secondary)

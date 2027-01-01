@@ -1,9 +1,7 @@
 import ParkCore
 import SwiftUI
-#if os(iOS)
 import UIKit
 import Photos
-#endif
 
 @MainActor @Observable final class BroadcastRecorder {
   private struct Job {
@@ -23,11 +21,9 @@ import Photos
     guard jobs[id] == nil else { return }
     failures.remove(id)
     let task = Task {
-      #if os(iOS)
       let allowance = UIApplication.shared.beginBackgroundTask(withName: "ParkRecording") {
         Task { @MainActor in self.stop(id) }
       }
-      #endif
       var session: ProgressSession?
       do {
         try Task.checkCancellation()
@@ -39,9 +35,7 @@ import Photos
         if !Task.isCancelled { failures.insert(id) }
       }
       await session?.close()
-      #if os(iOS)
       if allowance != .invalid { UIApplication.shared.endBackgroundTask(allowance) }
-      #endif
       jobs.removeValue(forKey: id)
       revision += 1
     }
@@ -88,7 +82,7 @@ import Photos
             if stopping { ProgressView().controlSize(.small) }
             else { Image(systemName: active ? "stop.fill" : "record.circle") }
           }.frame(maxWidth: .infinity)
-        }.parkSecondary().controlSize(.large).foregroundStyle(active ? Color.red : Color.primary)
+        }.parkSecondary(tint: active ? .red : Color(uiColor: .label)).controlSize(.large)
           .disabled(stopping)
           .accessibilityValue(active && !stopping ? tr("正在录制") : command)
           .accessibilityIdentifier("live-record-toggle")
@@ -154,7 +148,6 @@ private struct RecordingCatalog {
   @State private var catalog: RecordingCatalog?
   @State private var query = ""
   @Environment(\.scenePhase) private var phase
-  @Environment(\.colorScheme) private var scheme
   @State private var selection: RecordingVolume?
   @State private var failed = false
   @State private var retry = 0
@@ -233,18 +226,10 @@ private struct RecordingCatalog {
       }
       .sheet(isPresented: $picking, onDismiss: clearFile) {
         if let staged {
-          #if os(iOS)
           RecordingPicker(url: staged.file) { saved in
             if saved { notice = "已保存" }
             picking = false
           }
-          #else
-          VStack(spacing: 16) {
-            SavedFileExportButton(url: staged.file, filename: staged.file.lastPathComponent,
-                                  label: tr("保存到本地"), tr: tr)
-            Button(tr("完成")) { picking = false }
-          }.padding()
-          #endif
         }
       }
     } destination: {
@@ -264,7 +249,7 @@ private struct RecordingCatalog {
     let row = item.row
     return VStack(alignment: .leading, spacing: 12) {
       HStack(spacing: 12) {
-        ParkGlyph(name: row.active ? "waveform" : "video.fill", tint: row.active ? .red : NextTheme.tint(scheme), size: 38)
+        ParkGlyph(name: row.active ? "waveform" : "video.fill", tint: row.active ? .red : NextTheme.accent, size: 38)
         VStack(alignment: .leading, spacing: 4) {
           Text(row.title).font(.headline).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
           Text(tr(status(row))).font(.subheadline).foregroundStyle(row.active ? Color.red : Color.secondary)
@@ -287,7 +272,7 @@ private struct RecordingCatalog {
         Button { recorder.stop(row.libraryID) } label: {
           Label(tr(recorder.isStopping(row.libraryID) ? "正在结束录制" : "停止录制"), systemImage: "stop.fill")
             .frame(maxWidth: .infinity, minHeight: 30)
-        }.parkSecondary().tint(.red).disabled(recorder.isStopping(row.libraryID))
+        }.parkSecondary(tint: .red).disabled(recorder.isStopping(row.libraryID))
       } else if !row.active && row.unavailable != true {
         if row.volumes.isEmpty { Text(tr("暂无内容")).font(.subheadline).foregroundStyle(.secondary) }
         ForEach(row.volumes, id: \.self) { number in
@@ -312,7 +297,7 @@ private struct RecordingCatalog {
     let id = part.recording.id + "-" + String(part.number)
     Button { selection = part } label: {
       HStack(spacing: 8) {
-        Image(systemName: "play.circle.fill").font(.system(size: 26)).foregroundStyle(NextTheme.tint(scheme))
+        Image(systemName: "play.circle.fill").font(.system(size: 26)).foregroundStyle(ParkTone.Symbol.accent)
         Text(title).font(.body.weight(.medium)).multilineTextAlignment(.leading)
           .fixedSize(horizontal: false, vertical: true)
       }.frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle())
@@ -322,7 +307,6 @@ private struct RecordingCatalog {
         ProgressView().accessibilityLabel(tr("正在导出…"))
         if !committing { Button(tr("取消")) { saving = nil }.parkSecondary() }
       } else {
-        #if os(iOS)
         Menu {
           Button { beginSave(part, photos: true) } label: {
             Label(tr("保存到相册") + " · MP4", systemImage: "photo.on.rectangle")
@@ -336,9 +320,6 @@ private struct RecordingCatalog {
             .frame(minHeight: 44).contentShape(Capsule())
         }.buttonStyle(.plain).parkFilterPill(active: false).disabled(busy).accessibilityHint(tr("导出视频文件"))
           .accessibilityIdentifier("record-save-" + id)
-        #else
-        Button(tr("保存")) { beginSave(part, photos: false) }.parkSecondary().disabled(busy)
-        #endif
       }
       Button(role: .destructive) { removal = Removal(row: part.recording, part: part) } label: {
         ParkControlIcon(symbol: "trash").foregroundStyle(Color.red)
@@ -358,7 +339,6 @@ private struct RecordingCatalog {
     defer { if !Task.isCancelled { saving = nil } }
     let photos = toPhotos
     do {
-      #if os(iOS)
       if photos {
         let status = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
         try Task.checkCancellation()
@@ -367,10 +347,8 @@ private struct RecordingCatalog {
           return
         }
       }
-      #endif
       let file = try await session.exportRecording(part)
       guard !Task.isCancelled else { file.discard(); return }
-      #if os(iOS)
       if photos {
         committing = true
         defer { committing = false; file.discard() }
@@ -380,7 +358,6 @@ private struct RecordingCatalog {
         notice = "已保存到相册"
         return
       }
-      #endif
       staged = file
       picking = true
     } catch { if !Task.isCancelled { notice = "导出失败，请重试" } }
@@ -434,7 +411,6 @@ private struct RecordingCatalog {
   }
 }
 
-#if os(iOS)
 private struct RecordingPicker: UIViewControllerRepresentable {
   let url: URL
   let finished: (Bool) -> Void
@@ -456,4 +432,3 @@ private struct RecordingPicker: UIViewControllerRepresentable {
   }
   func updateUIViewController(_ controller: UIDocumentPickerViewController, context: Context) {}
 }
-#endif

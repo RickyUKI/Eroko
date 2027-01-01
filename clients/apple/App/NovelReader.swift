@@ -2,11 +2,7 @@ import AVFoundation
 import CoreText
 import ParkCore
 import SwiftUI
-#if os(iOS)
 import UIKit
-#elseif os(macOS)
-import AppKit
-#endif
 
 private struct ChapterMatch: Identifiable, Sendable {
   let id: Int
@@ -40,17 +36,14 @@ private struct NovelPage {
   let content: String
   let lineHeight: CGFloat
   let ascent: CGFloat
+  let baseRTL: Bool
 
-  init(text: NSString, cursor: Int, box: CGSize, fontSize: CGFloat, style: NovelPreferences?, backwards: Bool = false) {
-    let base: CTFont
-    switch style?.novelFont {
-    case "system": base = CTFontCreateUIFontForLanguage(.system, fontSize, nil)
-      ?? CTFontCreateWithName("Helvetica" as CFString, fontSize, nil)
-    case "monospace": base = CTFontCreateWithName("Menlo-Regular" as CFString, fontSize, nil)
-    default: base = CTFontCreateWithName("TimesNewRomanPSMT" as CFString, fontSize, nil)
-    }
-    let font = style?.novelBold == true
-      ? CTFontCreateCopyWithSymbolicTraits(base, fontSize, nil, .traitBold, .traitBold) ?? base : base
+  @MainActor init(text: NSString, cursor: Int, box: CGSize, fontSize: CGFloat, style: NovelPreferences?,
+                  cjk: Bool = false, traditional: Bool = false,
+                  writingDirection: NovelTypography.ScriptDirection = .leftToRight, backwards: Bool = false) {
+    let font = NovelTypography.ctFont(family: style?.novelFont ?? "serif", size: fontSize,
+                                      bold: style?.novelBold == true, cjk: cjk, traditional: traditional)
+    baseRTL = writingDirection == .rightToLeft
     ascent = CTFontGetAscent(font)
     lineHeight = max(fontSize * CGFloat(min(2.8,max(1.2,style?.novelLineHeight ?? 1.5))), ascent + CTFontGetDescent(font) + CTFontGetLeading(font))
     let width = max(1, box.width)
@@ -64,10 +57,20 @@ private struct NovelPage {
     if isLow(start) { start = max(0, start - 1) }
     if isLow(end) { end -= 1 }
     let section = text.substring(with: NSRange(location: start, length: end - start))
+    var dir: CTWritingDirection = baseRTL ? .rightToLeft : .leftToRight
+    let paragraphStyle = withUnsafeBytes(of: &dir) { ptr in
+      var setting = CTParagraphStyleSetting(
+        spec: .baseWritingDirection,
+        valueSize: MemoryLayout<CTWritingDirection>.size,
+        value: ptr.baseAddress!
+      )
+      return CTParagraphStyleCreate(&setting, 1)
+    }
     let attributes: [NSAttributedString.Key: Any] = [
       NSAttributedString.Key(kCTFontAttributeName as String): font,
       NSAttributedString.Key(kCTForegroundColorFromContextAttributeName as String): true,
       NSAttributedString.Key(kCTKernAttributeName as String): min(4,max(0,style?.novelLetterSpacing ?? 0)),
+      NSAttributedString.Key(kCTParagraphStyleAttributeName as String): paragraphStyle,
     ]
     let setter = CTTypesetterCreateWithAttributedString(
       NSAttributedString(string: section, attributes: attributes) as CFAttributedString)
@@ -110,20 +113,20 @@ private struct NovelPage {
   }
 }
 
-@MainActor
-private final class NovelSpeech: NSObject, ObservableObject, PlaybackOwner,
+@MainActor @Observable
+private final class NovelSpeech: NSObject, PlaybackOwner,
   AVSpeechSynthesizerDelegate
 {
-  private let synthesizer = AVSpeechSynthesizer()
-  private var current: AVSpeechUtterance?
-  private var source: NSString?
-  private var base = 0
-  private var end = 0
-  private var rate: Float = 0.5
-  private var follow: ((Int32) -> Void)?
-  private var lastFollow = Date.distantPast
-  @Published private(set) var active = false
-  @Published private(set) var paused = false
+  @ObservationIgnored private let synthesizer = AVSpeechSynthesizer()
+  @ObservationIgnored private var current: AVSpeechUtterance?
+  @ObservationIgnored private var source: NSString?
+  @ObservationIgnored private var base = 0
+  @ObservationIgnored private var end = 0
+  @ObservationIgnored private var rate: Float = 0.5
+  @ObservationIgnored private var follow: ((Int32) -> Void)?
+  @ObservationIgnored private var lastFollow = Date.distantPast
+  private(set) var active = false
+  private(set) var paused = false
 
   func togglePause() {
     guard active else { return }
@@ -137,9 +140,7 @@ private final class NovelSpeech: NSObject, ObservableObject, PlaybackOwner,
   override init() {
     super.init()
     synthesizer.delegate = self
-    #if os(iOS)
       synthesizer.usesApplicationAudioSession = true
-    #endif
   }
   func speak(_ text: NSString, from: Int, speed: Double, follow: @escaping (Int32) -> Void) throws {
     stop()
@@ -237,7 +238,6 @@ private enum NovelNotePanel: String, Identifiable {
   let tr: (String) -> String
   let close: () -> Void
   let select: (Int) -> Void
-  @Environment(\.colorScheme) private var colors
   @State private var query = ""
   @State private var results: [ChapterMatch] = []
   @FocusState private var searchFocused: Bool
@@ -264,7 +264,7 @@ private enum NovelNotePanel: String, Identifiable {
         } label: {
           HStack(spacing: 12) {
             Text(hit.excerpt).lineSpacing(4).multilineTextAlignment(.leading).frame(maxWidth: .infinity, alignment: .leading)
-            Image(systemName: "arrow.turn.down.right").foregroundStyle(NextTheme.tint(colors))
+            Image(systemName: "arrow.turn.down.right").foregroundStyle(.secondary)
           }.frame(minHeight: 48).contentShape(Rectangle())
         }.buttonStyle(.plain).parkListRow(.regular)
       }.parkInsetList()
@@ -284,9 +284,6 @@ private enum NovelNotePanel: String, Identifiable {
       results = hits
       completed = request
     }
-    #if os(macOS)
-      .frame(minWidth: 480, minHeight: 320)
-    #endif
   }
 }
 
@@ -307,6 +304,9 @@ private struct NovelSpread {
     let face: String?
     let bold, indent, justify: Bool?
     let spacing, lineHeight, paragraphGap: Double?
+    let cjk, traditional: Bool
+    let fontRevision: Int
+    let writingDirection: NovelTypography.ScriptDirection
   }
   private var last: (text: NSString, layout: Layout, cursor: Int, spread: NovelSpread)?
   // Paragraph gaps and line breaks are not symmetric when measured backwards.
@@ -314,22 +314,28 @@ private struct NovelSpread {
   private var starts = [(start: Int, end: Int)]()
 
   func current(_ text: NSString, cursor: Int, box: CGSize, font: CGFloat,
-               style: NovelPreferences?, columns: Int = 1) -> NovelSpread {
+               style: NovelPreferences?, columns: Int = 1,
+               cjk: Bool = false, traditional: Bool = false, fontRevision: Int = 0,
+               writingDirection: NovelTypography.ScriptDirection = .leftToRight) -> NovelSpread {
     let layout = Layout(columns: columns, box: box, fontSize: font, face: style?.novelFont,
                         bold: style?.novelBold, indent: style?.novelIndent, justify: style?.novelJustify,
                         spacing: style?.novelLetterSpacing, lineHeight: style?.novelLineHeight,
-                        paragraphGap: style?.novelParagraphGap)
+                        paragraphGap: style?.novelParagraphGap, cjk: cjk, traditional: traditional,
+                        fontRevision: fontRevision, writingDirection: writingDirection)
     if let last, last.text === text, last.layout == layout {
       if last.cursor == cursor { return last.spread }
     } else {
       starts.removeAll(keepingCapacity: true)
     }
     let start = cursor == text.length
-      ? previous(text, cursor: cursor, box: box, font: font, style: style, columns: columns)
+      ? previous(text, cursor: cursor, box: box, font: font, style: style, columns: columns,
+                 cjk: cjk, traditional: traditional, writingDirection: writingDirection)
       : cursor
-    var pages = [NovelPage(text: text, cursor: start, box: box, fontSize: font, style: style)]
+    var pages = [NovelPage(text: text, cursor: start, box: box, fontSize: font, style: style,
+                           cjk: cjk, traditional: traditional, writingDirection: writingDirection)]
     if columns == 2, pages[0].next < text.length {
-      pages.append(NovelPage(text: text, cursor: pages[0].next, box: box, fontSize: font, style: style))
+      pages.append(NovelPage(text: text, cursor: pages[0].next, box: box, fontSize: font, style: style,
+                             cjk: cjk, traditional: traditional, writingDirection: writingDirection))
     }
     let spread = NovelSpread(start: start, pages: pages)
     if spread.next > start {
@@ -341,12 +347,15 @@ private struct NovelSpread {
   }
 
   func previous(_ text: NSString, cursor: Int, box: CGSize, font: CGFloat,
-                style: NovelPreferences?, columns: Int) -> Int {
+                style: NovelPreferences?, columns: Int,
+                cjk: Bool = false, traditional: Bool = false,
+                writingDirection: NovelTypography.ScriptDirection = .leftToRight) -> Int {
     if let hit = starts.last(where: { $0.end == cursor }) { return hit.start }
     var position = cursor
     for _ in 0..<columns where position > 0 {
       position = NovelPage(text: text, cursor: position, box: box, fontSize: font,
-                           style: style, backwards: true).next
+                           style: style, cjk: cjk, traditional: traditional,
+                           writingDirection: writingDirection, backwards: true).next
     }
     return position
   }
@@ -389,9 +398,6 @@ private struct NovelSpread {
         }.parkInsetList().onAppear { proxy.scrollTo(currentID, anchor: .center) }
       }
     }.nextCanvas()
-    #if os(macOS)
-      .frame(minWidth: 480, minHeight: 320)
-    #endif
   }
 }
 
@@ -456,9 +462,9 @@ private struct NovelLightSlider: View {
   @State private var autoScroll = false
   @State private var pendingScroll:Int32?
   @State private var orientationDenied=false
-  #if os(iOS)
-  @State private var canSetBrightness=false
-  #endif
+  @State private var brightnessScreen: UIScreen?
+  @State private var textHasCJK = false
+  @State private var textDirection: NovelTypography.ScriptDirection = .leftToRight
   @Environment(\.layoutDirection) private var direction
   @State private var seeking = false
   @State private var percent = 0.0
@@ -467,7 +473,7 @@ private struct NovelLightSlider: View {
   @State private var error: NovelFailure?
   @State private var retry = 0
   @State private var pending: Task<Void, Never>?
-  @StateObject private var speech = NovelSpeech()
+  @State private var speech = NovelSpeech()
   @State private var display = ReaderDisplayActivity()
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @Environment(\.colorScheme) private var colors
@@ -560,11 +566,9 @@ private struct NovelLightSlider: View {
         }
         VStack(spacing: 6) {
           readerHeader
-          #if os(iOS)
           if controls && orientationDenied {
             Text(tr("当前窗口的方向由系统管理")).font(.caption).padding(8).parkGlass()
           }
-          #endif
           readerFailure
         }
         .padding(.horizontal, 10).padding(.top, 6)
@@ -634,11 +638,11 @@ private struct NovelLightSlider: View {
     }
     .environment(\.colorScheme, view == nil || style?.novelTheme == "system" ? colors :
       (style?.novelTheme == "dark" || (style?.novelDim ?? 0) > 0.45 ? .dark : .light))
-    #if os(iOS)
     .statusBar(hidden: view != nil && !controls)
     .background(ReaderSceneOrientation(preference:obscured ? "auto":style?.novelOrientation ?? "auto"){orientationDenied=$0})
-    .background(NovelScreenBrightness(request:!obscured && phase == .active && view != nil ? style?.novelBrightness : nil){canSetBrightness=$0})
-    #endif
+    .background(NovelScreenBrightness(request:!obscured && phase == .active && view != nil ? style?.novelBrightness : nil){ screen in
+      brightnessScreen = screen
+    })
   }
   @ViewBuilder private var readerActivity: some View {
     readerLayout
@@ -670,7 +674,6 @@ private struct NovelLightSlider: View {
         speech.stop()
       }
     }
-    #if os(iOS)
       .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification))
       { event in
         if (event.userInfo?[AVAudioSessionInterruptionTypeKey] as? NSNumber)?.uintValue
@@ -679,7 +682,6 @@ private struct NovelLightSlider: View {
           speech.stop()
         }
       }
-    #endif
   }
   @ViewBuilder private var readerHeader: some View {
     if controls || view == nil {
@@ -702,10 +704,10 @@ private struct NovelLightSlider: View {
               Divider()
               Menu { notesMenu(document) } label: { Label(tr("书签与标注"), systemImage: "bookmark") }
               speechMenu
-              Button(tr("标记本章已读")) { jump(Int32(clamping: (document.text as NSString).length)) }
+              Button(tr("标记本章已读"), systemImage: "checkmark.circle") { jump(Int32(clamping: (document.text as NSString).length)) }
               Button { controls = false } label: { Label(tr("全屏查看"), systemImage: "eye.slash") }
             } label: { TransportIcon(symbol: "ellipsis") }
-              .buttonStyle(.plain).accessibilityLabel(Text(tr("更多"))).disabled(pending != nil)
+              .buttonStyle(.plain).menuIndicator(.hidden).accessibilityLabel(Text(tr("更多"))).disabled(pending != nil)
           }
         }.padding(.leading, 12).padding(.trailing, 4).frame(minHeight: 46).parkGlass()
       }
@@ -723,8 +725,8 @@ private struct NovelLightSlider: View {
 
   @ViewBuilder private func navigationMenu(_ document:NovelDocument) -> some View {
     if changeChapter != nil, let current = chapterIndex {
-      Button(tr("上一章")) { goToChapter(work.chapters[current - 1].id) }.disabled(current == 0)
-      Button(tr("下一章")) { goToChapter(work.chapters[current + 1].id) }.disabled(current + 1 >= work.chapters.count)
+      Button(tr("上一章"), systemImage: "chevron.backward") { goToChapter(work.chapters[current - 1].id) }.disabled(current == 0)
+      Button(tr("下一章"), systemImage: "chevron.forward") { goToChapter(work.chapters[current + 1].id) }.disabled(current + 1 >= work.chapters.count)
     }
     Button { searchingChapter = true } label: {
       Label(tr("本章搜索"), systemImage: "magnifyingglass")
@@ -751,7 +753,7 @@ private struct NovelLightSlider: View {
             Text(tr("系统字体")).tag("system")
             Text(tr("衬线字体")).tag("serif")
             Text(tr("等宽字体")).tag("monospace")
-          }
+          }.parkSettingPicker()
           Toggle(tr("粗体"), isOn: setting(style?.novelBold ?? false, NovelStyleChange.bold))
           themes
         }
@@ -765,7 +767,7 @@ private struct NovelLightSlider: View {
                          choices: [10,20,30,40,50,60,70,80,90,100], change: NovelStyleChange.autoSpeed)
           }
         }
-      }.formStyle(.grouped).pickerStyle(.menu).disabled(pending != nil)
+      }.formStyle(.grouped).parkListSpacing().disabled(pending != nil)
     }.parkCompactSheet()
   }
 
@@ -779,7 +781,7 @@ private struct NovelLightSlider: View {
       ForEach(choices.contains(value) ? choices : (choices + [value]).sorted(), id: \.self) { item in
         Text(item, format: .number).tag(item)
       }
-    }
+    }.parkSettingPicker()
   }
 
   private var themes: some View {
@@ -825,26 +827,24 @@ private struct NovelLightSlider: View {
       Picker(tr("阅读模式"), selection: setting(style?.novelMode ?? "scroll", NovelStyleChange.readingMode)) {
         Text(tr("上下滚动")).tag("scroll")
         Text(tr("左右翻页")).tag("paged")
-      }
+      }.parkSettingPicker()
       Toggle(tr("显示阅读状态"), isOn: setting(style?.novelShowStatus ?? true, NovelStyleChange.showStatus))
       Toggle(tr("点击翻页"), isOn: setting(style?.novelTapToPage ?? true, NovelStyleChange.tapToPage))
       Toggle(tr("翻页动画"), isOn: setting(style?.novelAnimate ?? true, NovelStyleChange.animate))
       Toggle(tr("保持屏幕常亮"), isOn: setting(style?.novelKeepScreenOn ?? true, NovelStyleChange.keepOn))
       NovelLightSlider(title: tr("亮度遮罩"), value: style?.novelDim ?? 0, limit: 0.7) { updateStyle(.dim($0)) }
-      #if os(iOS)
       Picker(tr("屏幕方向"), selection: setting(style?.novelOrientation ?? "auto", NovelStyleChange.readingOrientation)) {
         Text(tr("自动")).tag("auto")
         Text(tr("竖屏")).tag("portrait")
         Text(tr("横屏")).tag("landscape")
-      }
-      if canSetBrightness {
+      }.parkSettingPicker()
+      if let brightnessScreen {
         Toggle(tr("亮度跟随系统"), isOn: Binding(get: { (style?.novelBrightness ?? -1) < 0 },
-          set: { updateStyle(.brightness($0 ? -1 : Double(UIScreen.main.brightness))) }))
+          set: { updateStyle(.brightness($0 ? -1 : Double(brightnessScreen.brightness))) }))
         if let brightness = style?.novelBrightness, brightness >= 0 {
           NovelLightSlider(title: tr("亮度"), value: brightness, limit: 1) { updateStyle(.brightness($0)) }
         }
       }
-      #endif
     }
   }
   @ViewBuilder private func notesMenu(_ document:NovelDocument) -> some View {
@@ -858,10 +858,10 @@ private struct NovelLightSlider: View {
     }
   }
   @ViewBuilder private var speechMenu: some View {
-    if speech.active { Button(tr("停止朗读")) { speech.stop() } }
-    else { Button(tr("朗读"), action: speak) }
+    if speech.active { Button(tr("停止朗读"), systemImage: "stop") { speech.stop() } }
+    else { Button(tr("朗读"), systemImage: "speaker.wave.2", action: speak) }
     if scrolling {
-      Button(tr(autoScroll ? "停止自动滚动" : "自动滚动")) {
+      Button(tr(autoScroll ? "停止自动滚动" : "自动滚动"), systemImage: autoScroll ? "pause" : "arrow.down") {
         speech.stop()
         autoScroll.toggle()
       }
@@ -875,11 +875,14 @@ private struct NovelLightSlider: View {
       }.padding(10).parkGlass()
     }
   }
+  private var prefersTraditional: Bool { NovelTypography.prefersTraditional(locale: locale) }
+
   @ViewBuilder private func scrolledPages(_ view:NovelPresentation,font:CGFloat,width:CGFloat) -> some View {
     let appearance=NovelScrollStyle(size:font,family:style?.novelFont ?? "serif",bold:style?.novelBold ?? false,
       justified:style?.novelJustify ?? false,spacing:CGFloat(style?.novelLetterSpacing ?? 0),leading:CGFloat(style?.novelLineHeight ?? 1.5),
       gap:CGFloat(style?.novelParagraphGap ?? 12),indent:style?.novelIndent ?? true,theme:style?.novelTheme ?? "paper",dark:colors == .dark,
-      indentLimit: min(width / 3, font * 2))
+      indentLimit: min(width / 3, font * 2), cjk: textHasCJK, traditional: prefersTraditional,
+      fontRevision: NovelFontLoader.shared.revision, writingDirection: textDirection)
     NovelScrollingText(commands: scrollCommands, noteTitle: tr("添加标注"), annotate: { range in
           speech.stop()
           autoScroll = false
@@ -898,7 +901,9 @@ private struct NovelLightSlider: View {
   }
 
   @ViewBuilder private func pagedPages(font: CGFloat, box: CGSize, columns: Int, totalWidth: CGFloat) -> some View {
-    let spread = pageCache.current(text, cursor: Int(cursor), box: box, font: font, style: style, columns: columns)
+    let spread = pageCache.current(text, cursor: Int(cursor), box: box, font: font, style: style, columns: columns,
+                                   cjk: textHasCJK, traditional: prefersTraditional,
+                                   fontRevision: NovelFontLoader.shared.revision, writingDirection: textDirection)
     HStack(spacing: 0) {
       ForEach(0..<columns, id: \.self) { index in
         if index > 0 { Spacer(minLength: 0) }
@@ -934,12 +939,10 @@ private struct NovelLightSlider: View {
     cg.scaleBy(x: 1, y: -1)
     cg.textMatrix = .identity
     cg.setFillColor(readingPalette.1)
+    // Use the same base direction as UITextView, even for a line that
+    // begins with a number or a quoted word in another script.
+    let rtl = page.baseRTL
     for (i, line) in page.lines.enumerated() {
-      let runs = CTLineGetGlyphRuns(line) as? [CTRun]
-      let first = runs?.min {
-        CTRunGetStringRange($0).location < CTRunGetStringRange($1).location
-      }
-      let rtl = first.map { CTRunGetStatus($0).contains(.rightToLeft) } ?? false
       let indent=page.indents[i]
       let offset = CTLineGetPenOffsetForFlush(line, rtl ? 1 : 0, Double(max(1,bounds.width-indent)))
       cg.textPosition = CGPoint(
@@ -952,16 +955,15 @@ private struct NovelLightSlider: View {
     DragGesture(minimumDistance: 30).onEnded { drag in
       let distance = drag.translation
       guard abs(distance.width) > 1.4 * abs(distance.height) else { return }
-      #if os(iOS)
       if showBack && direction == .leftToRight && drag.startLocation.x < 24 && distance.width > 0 { return }
-      #endif
       turnPage(direction == .rightToLeft ? distance.width > 0 : distance.width < 0)
     }
   }
 
   private var visibleSpread: NovelSpread {
     pageCache.current(text, cursor: Int(cursor), box: viewport, font: CGFloat(fontSize) * fontScale,
-                      style: style, columns: pageColumns)
+                      style: style, columns: pageColumns, cjk: textHasCJK, traditional: prefersTraditional,
+                      fontRevision: NovelFontLoader.shared.revision, writingDirection: textDirection)
   }
 
   private func turnPage(_ forward: Bool) {
@@ -979,7 +981,8 @@ private struct NovelLightSlider: View {
     } else {
       guard spread.start > 0 else { return }
       target = pageCache.previous(text, cursor: spread.start, box: viewport, font: CGFloat(fontSize) * fontScale,
-                                  style: style, columns: pageColumns)
+                                  style: style, columns: pageColumns, cjk: textHasCJK, traditional: prefersTraditional,
+                                  writingDirection: textDirection)
     }
     let offset = Int32(clamping: target)
     jump(view.source(offset: offset), display: offset)
@@ -1027,7 +1030,7 @@ private struct NovelLightSlider: View {
           HStack(spacing: 8) {
             progressStep(-1)
             Text(percent / 100, format: .percent.precision(.fractionLength(0)))
-              .font(.largeTitle.bold()).monospacedDigit().foregroundStyle(NextTheme.tint(colors))
+              .font(.largeTitle.bold()).monospacedDigit().foregroundStyle(.primary)
               .lineLimit(1).minimumScaleFactor(0.6).frame(maxWidth: .infinity)
             progressStep(1)
           }
@@ -1044,9 +1047,6 @@ private struct NovelLightSlider: View {
         }.padding(20).nextTransportPanel().padding(ParkGap.page).frame(maxWidth: 540).frame(maxWidth: .infinity)
       }
     }.tint(NextTheme.tint(colors)).nextCanvas()
-    #if os(macOS)
-    .frame(minWidth: 420, minHeight: 350)
-    #endif
   }
   private var searchSheet: some View {
     ChapterSearch(text: document?.text ?? "", tr: tr, close: { searchingChapter = false }) {
@@ -1135,7 +1135,10 @@ private struct NovelLightSlider: View {
   private func render(_ body: NovelDocument, _ mode: NovelTextMode) throws {
     let next = try NovelPresentation(original: body.text, translation: body.translation, mode: mode)
     let at = next.displayed(offset: sourcePosition)
-    text = next.text() as NSString
+    let displayed = next.text() as NSString
+    text = displayed
+    textHasCJK = NovelTypography.containsCJK(displayed)
+    textDirection = NovelTypography.baseWritingDirection(for: displayed)
     view = next
     self.mode = mode
     cursor = at
@@ -1216,7 +1219,6 @@ private struct NovelLightSlider: View {
   let session: ProgressSession
   let key: ChapterKey
   let work: LibraryWork
-  @Environment(\.colorScheme) private var colors
   let panel: NovelNotePanel
   let page: String
   let directSelection: Bool
@@ -1257,7 +1259,7 @@ private struct NovelLightSlider: View {
         if panel == .list && editing == nil {
           ParkBack(tr("返回"), action: close).keyboardShortcut(.cancelAction)
         } else {
-          ParkGlyph(name: panel == .bookmark ? "bookmark.fill" : "highlighter", tint: NextTheme.tint(colors))
+          ParkGlyph(name: panel == .bookmark ? "bookmark.fill" : "highlighter", tint: NextTheme.accent)
         }
         Text(tr(editing != nil ? "编辑标注" : panel == .list ? "书签与标注" : panel == .selection ? "添加标注" : "添加书签"))
           .font(.headline).accessibilityAddTraits(.isHeader)
@@ -1280,21 +1282,21 @@ private struct NovelLightSlider: View {
             } label: {
               VStack(alignment: .leading) {
                 Text(work.chapters.first(where: { $0.id == row.chapterId })?.title ?? row.chapterId)
-                  .font(.caption.bold()).foregroundStyle(NextTheme.tint(colors))
+                  .font(.caption.bold()).foregroundStyle(.secondary)
                 Text(row.quote).font(.body).lineLimit(3).multilineTextAlignment(.leading)
                 if !row.note.isEmpty { Text(row.note).font(.subheadline).foregroundStyle(.secondary) }
               }.frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle())
-            }
+            }.parkNeutralRow()
             .accessibilityLabel(row.note.isEmpty ? (row.quote.isEmpty ? row.chapterId : row.quote) : row.note)
             .accessibilityValue(work.chapters.first(where: { $0.id == row.chapterId })?.title ?? row.chapterId)
             HStack {
               Button { editing = row; draft = row.note; message = nil } label: {
-                SiteActionLabel(title: tr("编辑标注"), symbol: "square.and.pencil", tint: NextTheme.tint(colors))
+                SiteActionLabel(title: tr("编辑标注"), symbol: "square.and.pencil", tint: .primary)
               }.buttonStyle(.plain)
               Spacer()
               Button(role: .destructive) { removing = row } label: {
                 ParkControlIcon(symbol: "trash")
-              }.accessibilityLabel(Text(tr("删除")))
+              }.parkDestructiveRow().accessibilityLabel(Text(tr("删除")))
             }
           }.buttonStyle(.borderless).padding(.vertical, 6)
           }
@@ -1333,9 +1335,6 @@ private struct NovelLightSlider: View {
       Button(tr("删除"), role: .destructive) { Task { await remove(note) } }
       Button(tr("取消"), role: .cancel) {}
     } message: { note in Text(note.note.isEmpty ? note.quote : note.note) }
-    #if os(macOS)
-      .frame(minWidth: 380, minHeight: 280)
-    #endif
   }
 
   private func refresh() async {
@@ -1379,7 +1378,6 @@ private struct NovelLightSlider: View {
   }
 }
 
-#if os(iOS)
 private struct NoteTextSelection: UIViewRepresentable {
   let text: String
   @Binding var range: NSRange
@@ -1398,26 +1396,3 @@ private struct NoteTextSelection: UIViewRepresentable {
   }
   func updateUIView(_ view: UITextView, context: Context) {}
 }
-#elseif os(macOS)
-private struct NoteTextSelection: NSViewRepresentable {
-  let text: String
-  @Binding var range: NSRange
-  final class Coordinator: NSObject, NSTextViewDelegate {
-    let parent: NoteTextSelection
-    init(_ parent: NoteTextSelection) { self.parent = parent }
-    func textViewDidChangeSelection(_ notification: Notification) {
-      if let view = notification.object as? NSTextView { parent.range = view.selectedRange() }
-    }
-  }
-  func makeCoordinator() -> Coordinator { Coordinator(self) }
-  func makeNSView(context: Context) -> NSScrollView {
-    let scroll = NSTextView.scrollableTextView()
-    if let view = scroll.documentView as? NSTextView {
-      view.string = text; view.isEditable = false; view.isSelectable = true
-      view.font = .systemFont(ofSize: NSFont.systemFontSize); view.delegate = context.coordinator
-    }
-    return scroll
-  }
-  func updateNSView(_ view: NSScrollView, context: Context) {}
-}
-#endif

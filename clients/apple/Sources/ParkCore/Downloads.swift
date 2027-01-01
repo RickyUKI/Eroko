@@ -4,20 +4,7 @@ private actor ExportDirectories {
   static let shared = ExportDirectories()
 
   func roots(current: URL, library: URL, remember: Bool) throws -> Set<URL> {
-    #if os(iOS)
       return [current]
-    #else
-      let registry = library.appendingPathComponent("export_directories.json")
-      let saved = FileManager.default.fileExists(atPath: registry.path)
-        ? try JSONDecoder().decode([String].self, from: Data(contentsOf: registry)) : []
-      guard saved.allSatisfy({ $0.hasPrefix("/") }) else { throw SiteReadError.malformed }
-      var roots = Set(saved.map { URL(fileURLWithPath: $0, isDirectory: true).standardizedFileURL })
-      let inserted = roots.insert(current.standardizedFileURL).inserted
-      if remember && inserted {
-        try JSONEncoder().encode(roots.map(\.path).sorted()).write(to: registry, options: .atomic)
-      }
-      return roots
-    #endif
   }
 }
 
@@ -157,18 +144,12 @@ extension ProgressSession {
 
   func downloadDirectory(configured: String?) throws -> URL {
     let owned = directory.appendingPathComponent("downloads", isDirectory: true)
-    #if os(iOS)
       var root = owned
       try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
       var values = URLResourceValues()
       values.isExcludedFromBackup = true
       try root.setResourceValues(values)
       return root
-    #else
-      guard let configured, !configured.isEmpty else { return owned }
-      guard configured.hasPrefix("/") else { throw SiteReadError.malformed }
-      return URL(fileURLWithPath: configured, isDirectory: true)
-    #endif
   }
 
   public func enqueueDownload(

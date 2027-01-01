@@ -1,4 +1,3 @@
-#if os(iOS)
 import AVKit
 import Combine
 import MediaPlayer
@@ -87,7 +86,13 @@ import UIKit
 @MainActor final class MovieStart91 {
   private weak var requested: AVPlayer?
   private weak var layer: AVPlayerLayer?
-  private var job: Task<Void, Never>?
+  private var deadlineTask: Task<Void, Never>?
+  private var displayObservation: NSKeyValueObservation?
+  private var rangesObservation: NSKeyValueObservation?
+  private var keepUpObservation: NSKeyValueObservation?
+  private var bufferFullObservation: NSKeyValueObservation?
+  private var startInstant: ContinuousClock.Instant?
+  private var priming = false
   private var update: (() -> Void)?
   private var finished = false
   var pending: Bool { requested != nil && !finished }
@@ -108,8 +113,12 @@ import UIKit
   func cancel() {
     guard !finished else { return }
     finished = true
-    job?.cancel()
-    job = nil
+    deadlineTask?.cancel()
+    deadlineTask = nil
+    displayObservation = nil
+    rangesObservation = nil
+    keepUpObservation = nil
+    bufferFullObservation = nil
     requested?.cancelPendingPrerolls()
     requested = nil
     update?()
@@ -117,42 +126,66 @@ import UIKit
   }
 
   private func prepare() {
-    guard job == nil, let player = requested, let layer, layer.player === player,
+    guard deadlineTask == nil, let player = requested, let layer, layer.player === player,
           let item = player.currentItem else { return }
+    startInstant = .now
     update?()
-    job = Task { @MainActor [weak self, weak layer, weak player, weak item] in
-      guard let self, let player, let item, let layer else { return }
-      defer { self.cancel() }
-      let start = ContinuousClock.now
-      var priming = false
-      while !Task.isCancelled && !finished && player.currentItem === item && layer.player === player &&
-              item.status == .readyToPlay && player.timeControlStatus == .paused {
-        let elapsed = ContinuousClock.now - start
-        let position = player.currentTime().seconds
-        let ahead = item.loadedTimeRanges.reduce(0.0) { seconds, value in
-          let range = value.timeRangeValue
-          guard range.start.seconds <= position + 0.02 else { return seconds }
-          return max(seconds, range.end.seconds - position)
-        }
-        let displayed = layer.isReadyForDisplay
-        let buffered = ahead >= 1 || item.isPlaybackBufferFull || item.isPlaybackLikelyToKeepUp
-        if (displayed && (buffered || elapsed >= .milliseconds(400))) || elapsed >= .milliseconds(1500) {
-          // Avoid a second automatic wait only when we have actual media
-          // at the requested position. Slow connections retain system pacing.
-          if priming { player.cancelPendingPrerolls() }
-          if displayed && ahead >= 1 && !item.isPlaybackBufferEmpty {
-            player.playImmediately(atRate: player.defaultRate)
-          } else {
-            player.play()
-          }
-          return
-        }
-        if !priming && player.status == .readyToPlay && player.rate == 0 {
-          priming = true
-          player.preroll(atRate: player.defaultRate) { _ in }
-        }
-        do { try await Task.sleep(for: .milliseconds(20)) } catch { return }
+    let evaluate: @MainActor () -> Void = { [weak self] in self?.checkReadiness() }
+    displayObservation = layer.observe(\.isReadyForDisplay, options: [.new]) { _, _ in
+      Task { @MainActor in evaluate() }
+    }
+    rangesObservation = item.observe(\.loadedTimeRanges, options: [.new]) { _, _ in
+      Task { @MainActor in evaluate() }
+    }
+    keepUpObservation = item.observe(\.isPlaybackLikelyToKeepUp, options: [.new]) { _, _ in
+      Task { @MainActor in evaluate() }
+    }
+    bufferFullObservation = item.observe(\.isPlaybackBufferFull, options: [.new]) { _, _ in
+      Task { @MainActor in evaluate() }
+    }
+    checkReadiness()
+    guard !finished else { return }
+    deadlineTask = Task { @MainActor [weak self] in
+      do { try await Task.sleep(for: .milliseconds(400)) } catch { return }
+      self?.checkReadiness()
+      guard let self, !self.finished else { return }
+      do { try await Task.sleep(for: .milliseconds(1100)) } catch { return }
+      self.checkReadiness(force: true)
+    }
+  }
+
+  private func checkReadiness(force: Bool = false) {
+    guard !finished, let player = requested, let layer, layer.player === player,
+          let item = player.currentItem else {
+      cancel()
+      return
+    }
+    guard item.status == .readyToPlay && player.timeControlStatus == .paused else {
+      cancel()
+      return
+    }
+    let elapsed = startInstant.map { ContinuousClock.now - $0 } ?? .zero
+    let position = player.currentTime().seconds
+    let ahead = item.loadedTimeRanges.reduce(0.0) { seconds, value in
+      let range = value.timeRangeValue
+      guard range.start.seconds <= position + 0.02 else { return seconds }
+      return max(seconds, range.end.seconds - position)
+    }
+    let displayed = layer.isReadyForDisplay
+    let buffered = ahead >= 1 || item.isPlaybackBufferFull || item.isPlaybackLikelyToKeepUp
+    if force || (displayed && (buffered || elapsed >= .milliseconds(400))) || elapsed >= .milliseconds(1500) {
+      if priming { player.cancelPendingPrerolls() }
+      if displayed && ahead >= 1 && !item.isPlaybackBufferEmpty {
+        player.playImmediately(atRate: player.defaultRate)
+      } else {
+        player.play()
       }
+      cancel()
+      return
+    }
+    if !priming && player.status == .readyToPlay && player.rate == 0 {
+      priming = true
+      player.preroll(atRate: player.defaultRate) { _ in }
     }
   }
 }
@@ -1221,4 +1254,3 @@ import UIKit
     }
   }
 }
-#endif

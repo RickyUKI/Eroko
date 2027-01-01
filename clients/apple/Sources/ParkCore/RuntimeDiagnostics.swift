@@ -5,13 +5,7 @@ public struct AppleRuntimeReport: Sendable {
     public let active, scheduled, persistent, redacted: Bool
     public let text: String
     public var presentedText:String{
-        #if os(macOS)
-        let platform="macOS"
-        #elseif os(iOS)
         let platform="iOS"
-        #else
-        let platform="Swift host"
-        #endif
         // 非脱敏模式也不输出账号、设备名、路径、请求参数或任意错误原文。
         let header=redacted ? platform : platform+" "+String(ProcessInfo.processInfo.operatingSystemVersion.majorVersion)
         return text.isEmpty ? header : header+"\n"+text

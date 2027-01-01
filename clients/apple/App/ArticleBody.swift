@@ -49,7 +49,6 @@ import ParkCore
       ParkTitleBar(backTitle: tr("返回"), title: work.title, back: { select(nil) })
         .keyboardShortcut(.cancelAction)
       if let position = media.firstIndex(of: selection) {
-        #if os(iOS)
         TabView(selection: Binding(get: { selection }, set: { select($0) })) {
           ForEach(media.indices, id: \.self) { page in
             let index = media[page]
@@ -71,9 +70,6 @@ import ParkCore
             }.tag(index)
           }
         }.tabViewStyle(.page(indexDisplayMode: .never))
-        #else
-        content(selection, paged: media.count > 1)
-        #endif
         if media.count > 1 {
           ErokoPager(position: position, count: media.count, tr: tr) { select(media[$0]) }
             .background {

@@ -16,7 +16,7 @@ import SwiftUI
     @State private var busy = false
     @ViewBuilder func body(content: Content) -> some View {
         if enabled, let session {
-            content.contextMenu {
+            content.parkContextMenu {
                 Button(tr("详情"), action: detail)
                 if offersInteractions { Button(tr("原站互动")) { interactions = true } }
                 Button(tr(work.favorite ? "取消应用内收藏" : "应用内收藏")) {
@@ -135,11 +135,11 @@ import SwiftUI
                             Stepper(value:$rating,in:0.5...5,step:0.5) { Text(tr("原站评分") + " · " + String(rating)) }
                             Button { update(.rating(stars: rating)) } label: {
                                 Label(tr("原站评分"), systemImage: "star.fill")
-                            }
+                            }.parkNeutralRow()
                         } else if item.type == "favorite", let target {
                             Button { choosing = true } label: {
                                 Label(tr("原站收藏"), systemImage: item.value == .flag(true) ? "heart.fill" : "heart")
-                            }
+                            }.parkNeutralRow()
                                 .confirmationDialog(tr("选择原站收藏夹"), isPresented: $choosing, titleVisibility: .visible) {
                                     ForEach(folders) { folder in
                                         Button(folder.name) { update(.favoriteIn(folder: folder.id)) }
@@ -238,7 +238,7 @@ import SwiftUI
                 List(sites) { site in
                     Button { selected = site } label: {
                         HStack(spacing: 12) {
-                            Image(systemName: "star").foregroundStyle(.tint)
+                            Image(systemName: "star").foregroundStyle(.secondary)
                             Text(site.name ?? site.key).foregroundStyle(.primary)
                             Spacer()
                             Image(systemName: "chevron.forward").font(.footnote.weight(.semibold))
@@ -248,9 +248,6 @@ import SwiftUI
                     .buttonStyle(.plain).parkListRow()
                 }
                 .parkInsetList()
-                #if os(macOS)
-                .scrollContentBackground(.hidden)
-                #endif
             }
         }.frame(maxWidth: .infinity, maxHeight: .infinity)
         .onReceive(NotificationCenter.default.publisher(for: .parkHomeSiteVisibilityChanged)) { event in
@@ -312,7 +309,7 @@ import SwiftUI
                 Picker(tr("站点收藏"), selection: $folder) {
                     Text(tr("全部收藏")).tag(String?.none)
                     ForEach(folders) { Text($0.name).tag(Optional($0.id)) }
-                }.pickerStyle(.menu).disabled(folders.isEmpty)
+                }.parkSettingPicker().disabled(folders.isEmpty)
                 ForEach(items) { item in
                     ParkWorkRow(session: session, library: library, site: site, work: item,
                                 locale: locale, tr: tr, translationPage: translationPage,
@@ -602,9 +599,6 @@ private struct HistoryDay: Identifiable {
                                   locale: locale, incognito: incognito, tr: tr, back: { target = nil })
             }
         }
-        #if os(macOS)
-        .frame(minWidth: 420, idealWidth: 560, minHeight: 320, idealHeight: 440)
-        #endif
         .disabled(busy)
         .interactiveDismissDisabled(selecting || busy || target != nil)
         .onReceive(NotificationCenter.default.publisher(for: .parkHistoryChanged)) { _ in revision += 1 }
@@ -875,7 +869,7 @@ private struct HistoryDay: Identifiable {
                     .allowsHitTesting(false)
             }
         }
-        .contextMenu {
+        .parkContextMenu {
             Button(action: toggle) { Label(tr("批量选择"), systemImage: "checkmark.circle") }
             if !selecting && work.source != "tavern-session" && work.source != "local" {
                 Button(action: details) { Label(tr("详情"), systemImage: "info.circle") }

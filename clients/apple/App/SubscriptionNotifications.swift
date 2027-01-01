@@ -1,16 +1,16 @@
-#if os(iOS)
-  import ParkCore
-  import SwiftUI
-  import UIKit
-  import UserNotifications
+import Observation
+import ParkCore
+import SwiftUI
+import UIKit
+import UserNotifications
 
-  @MainActor final class SubscriptionNotifications: NSObject, ObservableObject, UNUserNotificationCenterDelegate {
-    static let shared = SubscriptionNotifications()
-    struct Open: Equatable {
-      let id = UUID()
-      let scene: String?
-    }
-    @Published private(set) var pending: Open?
+@MainActor @Observable final class SubscriptionNotifications: NSObject, UNUserNotificationCenterDelegate {
+  static let shared = SubscriptionNotifications()
+  struct Open: Equatable {
+    let id = UUID()
+    let scene: String?
+  }
+  private(set) var pending: Open?
 
     func take(scene: String?) -> Bool {
       guard let open = pending, open.scene == nil || open.scene == scene else { return false }
@@ -73,4 +73,3 @@
       return [.banner, .list, .sound]
     }
   }
-#endif

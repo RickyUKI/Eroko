@@ -1,4 +1,3 @@
-#if os(iOS) || os(macOS)
 import CryptoKit
 import Foundation
 import WebKit
@@ -130,4 +129,3 @@ final class SiteCookieRecovery: RecoveryBrowser, @unchecked Sendable {
         }
     }
 }
-#endif

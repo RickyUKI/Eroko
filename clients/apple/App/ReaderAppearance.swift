@@ -4,11 +4,7 @@ import Observation
 import ImageIO
 import Photos
 import UniformTypeIdentifiers
-#if os(iOS)
 import UIKit
-#else
-import AppKit
-#endif
 
 /// Page turns are immediate, including two rapid turns in the same region.
 /// Only a non-navigation tap needs to wait for a possible zoom gesture.
@@ -53,33 +49,7 @@ struct ReaderTaps: ViewModifier {
     }
 }
 
-#if os(macOS)
-@MainActor struct ReaderKeyboard: NSViewRepresentable {
-    let handle: (UInt16) -> Bool
-    func makeNSView(context: Context) -> Monitor { Monitor() }
-    func updateNSView(_ view: Monitor, context: Context) { view.handle = handle }
-    static func dismantleNSView(_ view: Monitor, coordinator: ()) { view.stop() }
-    final class Monitor: NSView {
-        var handle: ((UInt16) -> Bool)?
-        private var token: Any?
-        override func hitTest(_ point: NSPoint) -> NSView? { nil }
-        override func viewDidMoveToWindow() {
-            super.viewDidMoveToWindow()
-            stop()
-            guard window != nil else { return }
-            token = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-                guard let self, let window = self.window, window === event.window, window.isKeyWindow,
-                      window.attachedSheet == nil, !(window.firstResponder is NSTextView),
-                      event.modifierFlags.intersection([.command,.control,.option,.shift]).isEmpty else { return event }
-                return self.handle?(event.keyCode) == true ? nil : event
-            }
-        }
-        func stop() { if let token { NSEvent.removeMonitor(token); self.token = nil } }
-    }
-}
-#endif
 
-#if os(iOS)
 @MainActor struct ReaderSceneOrientation: UIViewRepresentable {
     let preference: String
     let report: (Bool) -> Void
@@ -195,19 +165,13 @@ struct ReaderTaps: ViewModifier {
         view.report = nil;view.release()
     }
 }
-#endif
 
 @MainActor final class ReaderDisplayActivity {
-    #if os(iOS)
     private static var readers = Set<UUID>()
     private static var previous = false
     private let id = UUID()
-    #else
-    private var activity: NSObjectProtocol?
-    #endif
 
     func set(_ enabled: Bool) {
-        #if os(iOS)
         if enabled {
             guard !Self.readers.contains(id) else { return }
             if Self.readers.isEmpty { Self.previous = UIApplication.shared.isIdleTimerDisabled }
@@ -216,14 +180,6 @@ struct ReaderTaps: ViewModifier {
         } else if Self.readers.remove(id) != nil && Self.readers.isEmpty {
             UIApplication.shared.isIdleTimerDisabled = Self.previous
         }
-        #else
-        if enabled && activity == nil {
-            activity = ProcessInfo.processInfo.beginActivity(options: .idleDisplaySleepDisabled, reason: "Reading")
-        } else if !enabled, let activity {
-            ProcessInfo.processInfo.endActivity(activity)
-            self.activity = nil
-        }
-        #endif
     }
 }
 
@@ -338,12 +294,11 @@ private struct ReadingSample: View {
             .formStyle(.grouped).parkListSpacing().scrollContentBackground(.hidden)
             .nextCanvas().navigationTitle(tr("外观"))
             .parkEdgeBack { dismiss() }
-            #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
-            #endif
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button(tr("取消"), role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
+                    Button(tr("取消"), role: .cancel) { dismiss() }
+                        .tint(Color(uiColor: .label)).keyboardShortcut(.cancelAction)
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button {
@@ -366,9 +321,6 @@ private struct ReadingSample: View {
                 }
             }
         }.disabled(editor.saving).interactiveDismissDisabled(editor.saving)
-        #if os(macOS)
-        .frame(minWidth: 480, minHeight: 420)
-        #endif
     }
 
     private var layout: some View {
@@ -384,7 +336,7 @@ private struct ReadingSample: View {
                         Text(tr("关闭")).tag("off")
                         Text(tr("横屏时")).tag("landscape")
                         Text(tr("总是")).tag("always")
-                    }
+                    }.parkSettingPicker()
                 }
                 Toggle(tr("首页单独显示"), isOn: $editor.value.coverSingle)
                     .disabled(innerDual == nil ? editor.value.dual == "off" : !draftDual)
@@ -392,16 +344,14 @@ private struct ReadingSample: View {
                 Toggle(tr("翻页动画"), isOn: $editor.value.animated)
             }
             Toggle(tr("裁剪白边"), isOn: $editor.value.crop)
-            #if os(iOS)
             Picker(tr("屏幕方向"), selection: $editor.value.orientation) {
                 Text(tr("跟随系统")).tag("auto")
                 Text(tr("竖屏")).tag("portrait")
                 Text(tr("横屏")).tag("landscape")
-            }
-            #endif
+            }.parkSettingPicker()
             Toggle(tr("显示页码"), isOn: $editor.value.showPageNumber)
             Toggle(tr("保持屏幕常亮"), isOn: $editor.value.keepAwake)
-        } header: { ErokoHeading(title: tr("阅读模式"), icon: "book") }
+        } header: { Text(tr("阅读模式")) }
     }
 
     private var tapTargets: some View {
@@ -411,12 +361,12 @@ private struct ReadingSample: View {
             Toggle(tr("点击翻页"), isOn: $editor.value.tapEnabled).accessibilityIdentifier("reader-tap-enabled")
             Picker(tr("点击区域"), selection: $editor.value.tapLayout) {
                 ForEach(modes.indices, id: \.self) { index in Text(tr(modes[index])).tag(index) }
-            }.accessibilityIdentifier("reader-tap-layout").disabled(!editor.value.tapEnabled)
+            }.parkSettingPicker().accessibilityIdentifier("reader-tap-layout").disabled(!editor.value.tapEnabled)
             Toggle(tr("左右反转点击区域"), isOn: $editor.value.invertH)
                 .disabled(!editor.value.tapEnabled)
             Toggle(tr("上下反转点击区域"), isOn: $editor.value.invertV)
                 .disabled(!editor.value.tapEnabled)
-        } header: { ErokoHeading(title: tr("点击翻页"), icon: "hand.tap") }
+        } header: { Text(tr("点击翻页")) }
     }
 
     private var colors: some View {
@@ -427,15 +377,15 @@ private struct ReadingSample: View {
                 Text(tr("黑")).tag("black")
                 Text(tr("灰")).tag("gray")
                 Text(tr("白")).tag("white")
-            }.accessibilityIdentifier("reader-background")
+            }.parkSettingPicker().accessibilityIdentifier("reader-background")
             slider("调暗", value: $editor.value.dim, max: 0.8, step: 0.05, identifier: "reader-dim")
             slider("护眼（暖色）", value: $editor.value.warmth, max: 0.5, step: 0.05, identifier: "reader-warmth")
             Toggle(tr("灰度"), isOn: $editor.value.gray)
             Toggle(tr("反色"), isOn: $editor.value.inverted)
             Button { editor.value.resetFilters() } label: {
                 Label(tr("重置滤镜"), systemImage: "arrow.counterclockwise")
-            }
-        } header: { ErokoHeading(title: tr("外观"), icon: "paintpalette") }
+            }.parkNeutralRow()
+        } header: { Text(tr("外观")) }
     }
 
     private func slider(_ label: String, value: Binding<Double>, max: Double, step: Double,
@@ -446,7 +396,7 @@ private struct ReadingSample: View {
             HStack {
                 Text(tr(label)).fixedSize(horizontal: false, vertical: true)
                 Spacer()
-                Text(formatted).font(.body.monospacedDigit()).foregroundStyle(NextTheme.tint(scheme))
+                Text(formatted).font(.body.monospacedDigit()).foregroundStyle(.secondary)
             }.accessibilityHidden(true)
             Slider(value: value, in: 0...max, step: step) { Text(tr(label)) }
                 .labelsHidden().frame(minHeight: 44).tint(NextTheme.tint(scheme))
@@ -562,7 +512,6 @@ private final class OriginalPageFile: @unchecked Sendable {
     }
 }
 
-#if os(iOS)
 struct DownloadPhotoRequest: Identifiable {
     let id = UUID()
     let works: [LibraryWork]
@@ -688,7 +637,7 @@ private struct LocalPhoto: @unchecked Sendable {
             Button(tr(selected == remaining ? "取消全选" : "全选")) {
                 let clear = selected == remaining
                 for i in groups.indices { groups[i].selection = clear ? [] : groups[i].available }
-            }.disabled(saving || remaining == 0).frame(minHeight: 44)
+            }.parkNeutralRow().disabled(saving || remaining == 0).frame(minHeight: 44)
         }
     }
 
@@ -699,8 +648,11 @@ private struct LocalPhoto: @unchecked Sendable {
                     selectionHeader.id("photos-summary")
                     if !saving {
                         if saved > 0 {
-                            Label(tr("已保存到相册") + " · \(saved)", systemImage: "checkmark.circle.fill")
-                                .foregroundStyle(ParkTone.mint).accessibilityIdentifier("photos-saved")
+                            Label {
+                                Text(tr("已保存到相册") + " · \(saved)")
+                            } icon: {
+                                Image(systemName: "checkmark.circle.fill").foregroundStyle(ParkTone.Symbol.mint)
+                            }.accessibilityIdentifier("photos-saved")
                         }
                         if let message { Text(tr(message)).foregroundStyle(.secondary) }
                         if failed > 0 { Text(tr("保存失败") + " · \(failed)").foregroundStyle(.orange) }
@@ -887,7 +839,7 @@ private func offlinePages(_ session: ProgressSession, _ key: ChapterKey) async t
                                     .overlay(alignment: .topTrailing) {
                                         Image(systemName: saved ? "checkmark.seal.fill" : selected ? "checkmark.circle.fill" : "circle")
                                             .font(.title3).foregroundStyle(.white).padding(5)
-                                            .background(selected || saved ? Color.accentColor : .black.opacity(0.45), in: Circle()).padding(5)
+                                            .background(selected || saved ? NextTheme.accent : .black.opacity(0.45), in: Circle()).padding(5)
                                     }.overlay(alignment: .bottomLeading) {
                                         Text(String(index+1)).font(.caption.bold()).foregroundStyle(.white).padding(5)
                                             .background(.black.opacity(0.6), in: Capsule()).padding(5)
@@ -933,4 +885,3 @@ private func offlinePages(_ session: ProgressSession, _ key: ChapterKey) async t
         }.onDisappear { pixels = nil }
     }
 }
-#endif

@@ -124,6 +124,70 @@ pub trait SourceBrowser: Send + Sync {
 }
 
 struct BrowserTransportBridge(Arc<dyn SourceBrowser>);
+
+/// Reusable bounded worker pool for synchronous WebKit bridge callbacks so
+/// every browser request does not spawn a brand-new OS thread.
+struct BrowserWorkerPool {
+    queue: std::sync::Mutex<std::collections::VecDeque<Box<dyn FnOnce() + Send>>>,
+    available: std::sync::Condvar,
+    spawned: std::sync::atomic::AtomicUsize,
+}
+
+impl BrowserWorkerPool {
+    const MAX_WORKERS: usize = 6;
+
+    fn shared() -> &'static Self {
+        static POOL: std::sync::OnceLock<BrowserWorkerPool> = std::sync::OnceLock::new();
+        POOL.get_or_init(|| BrowserWorkerPool {
+            queue: std::sync::Mutex::new(std::collections::VecDeque::new()),
+            available: std::sync::Condvar::new(),
+            spawned: std::sync::atomic::AtomicUsize::new(0),
+        })
+    }
+
+    fn execute(&self, task: impl FnOnce() + Send + 'static) {
+        {
+            let mut queue = self.queue.lock().unwrap_or_else(|e| e.into_inner());
+            queue.push_back(Box::new(task));
+            self.available.notify_one();
+        }
+        let current = self.spawned.load(std::sync::atomic::Ordering::Relaxed);
+        if current < Self::MAX_WORKERS
+            && self
+                .spawned
+                .compare_exchange(
+                    current,
+                    current + 1,
+                    std::sync::atomic::Ordering::AcqRel,
+                    std::sync::atomic::Ordering::Relaxed,
+                )
+                .is_ok()
+        {
+            let _ = std::thread::Builder::new()
+                .name("park.browser.bridge".into())
+                .spawn(|| Self::shared().worker_loop());
+        }
+    }
+
+    fn worker_loop(&self) {
+        loop {
+            let task = {
+                let mut queue = self.queue.lock().unwrap_or_else(|e| e.into_inner());
+                loop {
+                    if let Some(job) = queue.pop_front() {
+                        break job;
+                    }
+                    queue = self
+                        .available
+                        .wait(queue)
+                        .unwrap_or_else(|e| e.into_inner());
+                }
+            };
+            task();
+        }
+    }
+}
+
 impl park_runtime::BrowserTransport for BrowserTransportBridge {
     fn close_session(&self, source: &str, session: &str) {
         self.0.request(
@@ -147,7 +211,7 @@ impl park_runtime::BrowserTransport for BrowserTransportBridge {
         let source_owned = source.to_owned();
         let payload = request.to_string();
         let (sender, receiver) = std::sync::mpsc::sync_channel(1);
-        std::thread::spawn(move || {
+        BrowserWorkerPool::shared().execute(move || {
             let _ = sender.send(browser.request(source_owned, payload));
         });
         let raw = loop {
@@ -158,7 +222,7 @@ impl park_runtime::BrowserTransport for BrowserTransportBridge {
                 );
                 return Err(error);
             }
-            match receiver.recv_timeout(Duration::from_millis(50)) {
+            match receiver.recv_timeout(Duration::from_millis(20)) {
                 Ok(value) => break value,
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
                 Err(_) => return Err(park_runtime::Error::Network),

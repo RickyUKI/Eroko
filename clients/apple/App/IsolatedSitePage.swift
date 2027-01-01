@@ -2,7 +2,6 @@ import ParkCore
 import SwiftUI
 import WebKit
 
-#if os(iOS)
   typealias PlatformWebView = UIViewRepresentable
 
   /// Keep the real Play control interactive. The rest of the document is
@@ -53,7 +52,7 @@ import WebKit
           // of the button until the reader has taken ownership of the view.
           let cover = UIView(frame: host.bounds)
           cover.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-          cover.backgroundColor = UIColor(red: 83/255, green: 72/255, blue: 203/255, alpha: 1)
+          cover.backgroundColor = UIColor(NextTheme.accent).withAlphaComponent(1)
           let spinner = UIActivityIndicatorView(style: .medium)
           spinner.color = .white
           spinner.center = CGPoint(x: cover.bounds.midX, y: cover.bounds.midY)
@@ -104,9 +103,6 @@ import WebKit
       coordinator.detach()
     }
   }
-#else
-  typealias PlatformWebView = NSViewRepresentable
-#endif
 
 @MainActor @Observable final class OriginalNavigation {
   @ObservationIgnored weak var page: WKWebView?
@@ -150,7 +146,6 @@ import WebKit
     if case .original91 = policy, verification != nil { delegate.inline91Playback = inline91Playback }
     return delegate
   }
-  #if os(iOS)
     func makeUIView(context: Context) -> WKWebView { context.coordinator.open() }
     func updateUIView(_ view: WKWebView, context: Context) {
       context.coordinator.setSuspended(suspended, view)
@@ -158,15 +153,6 @@ import WebKit
     static func dismantleUIView(_ view: WKWebView, coordinator: Delegate) {
       coordinator.close(view)
     }
-  #else
-    func makeNSView(context: Context) -> WKWebView { context.coordinator.open() }
-    func updateNSView(_ view: WKWebView, context: Context) {
-      context.coordinator.setSuspended(suspended, view)
-    }
-    static func dismantleNSView(_ view: WKWebView, coordinator: Delegate) {
-      coordinator.close(view)
-    }
-  #endif
 
   @MainActor final class Delegate: NSObject, WKNavigationDelegate {
     weak var originalNavigation: OriginalNavigation?
@@ -179,9 +165,7 @@ import WebKit
     private var active = true
     private var suspended = false
     private var mainNavigation: WKNavigation?
-    #if os(iOS)
       private var videoDocument: URL?
-    #endif
     func setSuspended(_ value: Bool, _ view: WKWebView) {
       guard active, value != suspended else { return }
       suspended = value
@@ -201,7 +185,6 @@ import WebKit
       self.state = state
     }
     func open() -> WKWebView {
-      #if os(iOS)
       if let ticket = verification?.launched91 {
         guard inline91Playback, case .original91(let url) = policy, ticket.valid,
               let view = ticket.view, view.url == url else {
@@ -217,7 +200,6 @@ import WebKit
         view.navigationDelegate = self
         return view
       }
-      #endif
       let config = WKWebViewConfiguration()
       if case .game(let game) = policy, #available(iOS 17, macOS 14, *),
         let id = game.websiteDataIdentifier
@@ -229,9 +211,7 @@ import WebKit
       } else {
         config.websiteDataStore = .nonPersistent()
       }
-      #if os(iOS)
         config.allowsInlineMediaPlayback = true
-      #endif
       config.preferences.javaScriptCanOpenWindowsAutomatically = false
       // Only the reader's explicit Play request may start the inline movie.
       // Verification, login and the original-page inspector retain tap-to-play.
@@ -242,11 +222,9 @@ import WebKit
       let view = WKWebView(frame: .zero, configuration: config)
       if inline91Playback {
         setSuspended(true, view)
-        #if os(iOS)
           view.isOpaque = false
           view.backgroundColor = .black
           view.scrollView.bounces = false
-        #endif
       }
       view.navigationDelegate = self
       Task { await prepare(view) }
@@ -337,12 +315,10 @@ import WebKit
         && ((200..<400).contains(status) || interstitial) && response.canShowMIMEType
       if response.isForMainFrame && permit {
         verification?.response(view, status: status, challenge: challenge, mimeType: response.response.mimeType)
-        #if os(iOS)
           if case .video = policy, verification == nil, !challenge,
              response.response.mimeType?.lowercased() == "text/html" {
             videoDocument = response.response.url
           }
-        #endif
         if case .login = policy {
           originalNavigation?.loginDocumentReady = (200..<300).contains(status) && !challenge
         }
@@ -353,9 +329,7 @@ import WebKit
     func webView(_ view: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
       guard active else { return }
       mainNavigation = navigation
-      #if os(iOS)
         videoDocument = nil
-      #endif
       verification?.navigating(view)
       controls?.detach(view)
       if case .login = policy {
@@ -372,11 +346,9 @@ import WebKit
       if policy.permits(view.url) {
         controls?.attach(view)
         originalNavigation?.update(view)
-        #if os(iOS)
           if case .video = policy, let videoDocument, view.url == videoDocument {
             WebVideoGestures.attach(to: view)
           }
-        #endif
       }
       state(policy.permits(view.url), !policy.permits(view.url))
     }
@@ -400,7 +372,6 @@ import WebKit
   }
 }
 
-#if os(iOS)
 /// Handle direct touches on an inline HTML video. No page-world scripts,
 /// subframes, message handlers, media addresses or site controls are involved.
 @MainActor private enum WebVideoGestures {
@@ -489,4 +460,3 @@ import WebKit
     })();
     """#
 }
-#endif

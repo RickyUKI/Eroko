@@ -1,5 +1,5 @@
 import XCTest
-import ParkCore
+@testable import ParkCore
 
 final class DisplayFoldTests: XCTestCase {
   private let wide = CGRect(x: 0, y: 0, width: 951, height: 669)
@@ -127,6 +127,22 @@ extension DisplayFoldTests {
     let lower = try XCTUnwrap(DisplayFold(frame: table, isActive: true, in: rect)).preferredPane(in: rect)
     XCTAssertGreaterThan(lower.minY, table.maxY)
     XCTAssertEqual(lower.maxY, rect.maxY)
+  }
+
+  func testAccentContrastOnGlassAndSolidButtons() {
+    let seeds: [UInt32] = [0x5144CE, 0xFFC96442, 0xFFB8862F, 0xFF5F8A62, 0xFF4F6FB8,
+                           0xFF8A5C9E, 0xFFC25878, 0, 0xFFFFFFFF, 0x00FF00]
+    let choices = ParkAccent.choices.map(\.seed)
+    XCTAssertEqual(Set(choices).count, choices.count)
+    for seed in seeds + choices {
+      let light = ParkContrast.readableAccent(seed, dark: false)
+      let dark = ParkContrast.readableAccent(seed, dark: true)
+      XCTAssertGreaterThanOrEqual(ParkContrast.ratio(light, 0xF4F4FB), 4.5)
+      XCTAssertGreaterThanOrEqual(ParkContrast.ratio(light, 0xFFFFFF), 4.5)
+      XCTAssertGreaterThanOrEqual(ParkContrast.ratio(dark, 0x4A4955), 4.5)
+    }
+    XCTAssertEqual(ParkContrast.readableAccent(0x5144CE, dark: false), 0x5144CE)
+    XCTAssertEqual(ParkContrast.readableAccent(0xFFC3BAFF, dark: true), 0xC3BAFF)
   }
 
   func testBadgeContrast() {

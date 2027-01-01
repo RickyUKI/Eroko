@@ -23,7 +23,7 @@ struct TavernPickerLabel: View {
 
     var body: some View {
         HStack {
-            Label(title, systemImage: icon).font(.body).multilineTextAlignment(.leading)
+            Label(title, systemImage: icon).font(.body).foregroundStyle(.primary).multilineTextAlignment(.leading)
             Spacer(minLength: 4)
             Image(systemName: "chevron.up.chevron.down").font(.caption.bold())
                 .foregroundStyle(.secondary).accessibilityHidden(true)
@@ -35,12 +35,11 @@ struct TavernRow: View {
     let entry: TavernEntry
     let icon: String
     let open: () -> Void
-    @Environment(\.colorScheme) private var scheme
 
     var body: some View {
         Button(action: open) {
             HStack(spacing: 12) {
-                Image(systemName: icon).foregroundStyle(NextTheme.tint(scheme))
+                Image(systemName: icon).foregroundStyle(.secondary)
                     .font(.system(size: 20, weight: .medium)).frame(width: 34, height: 40)
                 VStack(alignment: .leading, spacing: 5) {
                     Text(verbatim: entry.title).font(.headline)
@@ -51,7 +50,7 @@ struct TavernRow: View {
                     }
                 }
                 Spacer(minLength: 4)
-                if entry.pinned { Image(systemName: "pin.fill").foregroundStyle(NextTheme.tint(scheme)) }
+                if entry.pinned { Image(systemName: "pin.fill").foregroundStyle(ParkTone.Symbol.accent) }
                 Image(systemName: "chevron.forward").font(.caption.bold()).foregroundStyle(.secondary)
             }.frame(minHeight: 48).contentShape(Rectangle())
         }.buttonStyle(.plain)
@@ -77,16 +76,16 @@ struct TavernRow: View {
     private func create(_ kind: String) -> some View {
         let card = kind == "character"
         let name = tr(card ? "角色卡" : "世界书")
-        let tint = card ? NextTheme.tint(scheme) : ParkTone.ocean
+        let symbol = card ? ParkTone.Symbol.accent : ParkTone.Symbol.ocean
         return Button { target = TavernTarget(uid: nil, kind: kind) } label: {
             HStack(spacing: 8) {
-                ParkGlyph(name: card ? "person.text.rectangle.fill" : "books.vertical.fill", tint: tint, size: 38)
+                ParkGlyph(name: card ? "person.text.rectangle.fill" : "books.vertical.fill", tint: card ? NextTheme.accent : ParkTone.ocean, size: 38)
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(tr("新建")).font(.footnote.weight(.medium)).foregroundStyle(tint)
+                    Text(tr("新建")).font(.footnote.weight(.medium)).foregroundStyle(NextTheme.tint(scheme))
                     Text(name).font(.headline).multilineTextAlignment(.leading)
                         .fixedSize(horizontal: false, vertical: true)
                 }.frame(maxWidth: .infinity, alignment: .leading)
-                Image(systemName: "plus").font(.system(size: 15, weight: .bold)).foregroundStyle(tint)
+                Image(systemName: "plus").font(.system(size: 15, weight: .bold)).foregroundStyle(symbol)
             }.padding(12).frame(maxWidth: .infinity, minHeight: 84)
                 .contentShape(Rectangle()).parkGlass(radius: 20, interactive: true)
         }.buttonStyle(.plain).accessibilityLabel(tr("新建") + " " + name)
@@ -291,9 +290,6 @@ struct TavernRow: View {
                 }
             }
         }
-        #if os(macOS)
-        .frame(minWidth: 420, minHeight: 380)
-        #endif
         .task(id: revision) {
             failed = false
             do {
@@ -359,14 +355,14 @@ struct TavernRow: View {
     var body: some View {
         NavigationStack {
             Form {
-                if let error = draft.failure { Text(tr(error)).foregroundColor(.red) }
+                if let error = draft.failure { Text(tr(error)).foregroundStyle(.red) }
                 Button { proposal = FieldTarget(path: [], value: "", baseline: draft.content) } label: {
                     Label(tr("AI 创作酒馆资源"), systemImage: "sparkles")
-                }
+                }.parkSettingsDisclosure()
                 if draft.recovered && draft.previewBase == nil {
                     Section {
                         Text(tr("已恢复编辑草稿"))
-                        Button(tr("删除"), role: .destructive) { discard = true }
+                        Button(tr("删除"), role: .destructive) { discard = true }.parkDestructiveRow()
                     }
                 }
                 Section(tr("名称")) {
@@ -393,7 +389,7 @@ struct TavernRow: View {
                                 TextField(label, text: bound(greetings[index], ["alternate_greetings", String(index)]), axis: .vertical).lineLimit(1...8)
                                 Button(role: .destructive) {
                                     draft.remove(path: prefix + ["alternate_greetings", String(index)])
-                                } label: { ParkControlIcon(symbol: "trash") }
+                                } label: { ParkControlIcon(symbol: "trash").foregroundStyle(.red) }
                                     .buttonStyle(.borderless).accessibilityLabel(tr("移除") + " " + label)
                             }.parkListRow()
                         }
@@ -439,7 +435,7 @@ struct TavernRow: View {
                         if !draft.incognito {
                             Button(tr("文本版本历史")) {
                                 action { try await draft.flush(); selectedRevision = nil; versions = try await draft.session.localTavernVersions(uid: uid) }
-                            }
+                            }.parkSettingsDisclosure()
                         }
                     }
                 }
@@ -447,14 +443,12 @@ struct TavernRow: View {
             .formStyle(.grouped).parkListSpacing().disabled(busy)
             .navigationTitle(tr(card ? "编辑角色卡" : "编辑世界书"))
             .parkEdgeBack(enabled: !busy, leaveEditor)
-            #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
-            #endif
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button(action: leaveEditor) {
                         Label(tr("返回"), systemImage: "chevron.backward").labelStyle(.iconOnly)
-                    }.disabled(busy)
+                    }.tint(Color(uiColor: .label)).disabled(busy)
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button(tr("保存")) { action { try await draft.save(copy: false); close() } }.disabled(busy)
@@ -488,10 +482,18 @@ struct TavernRow: View {
                 EmptyView()
             } content: {
                 List(Array((versions ?? []).enumerated()), id: \.offset) { index, revision in
-                    Button(Date(timeIntervalSince1970: Double(revision.savedAt) / 1000).formatted()) {
+                    Button {
                         selectedRevision = selectedRevision == index ? nil : index
-                    }
-                    .parkListRow().accessibilityIdentifier("tavern-revision-" + String(index))
+                    } label: {
+                        HStack {
+                            Text(Date(timeIntervalSince1970: Double(revision.savedAt) / 1000).formatted())
+                            Spacer(minLength: 4)
+                            Image(systemName: selectedRevision == index ? "chevron.up" : "chevron.down")
+                                .font(.footnote.bold()).foregroundStyle(.secondary).accessibilityHidden(true)
+                        }
+                    }.parkNeutralRow().parkListRow()
+                        .accessibilityAddTraits(selectedRevision == index ? .isSelected : [])
+                        .accessibilityIdentifier("tavern-revision-" + String(index))
                     if selectedRevision == index {
                         Text((try? tavernTextChanges(current: draft.content, prior: revision.content)) ?? tr("加载失败"))
                             .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)

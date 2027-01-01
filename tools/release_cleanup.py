@@ -169,8 +169,22 @@ def check_project(project, platforms):
 
 def dependencies(root):
     check_files(root, ["Cargo.lock", "tools/package_apple.sh", "tools/build_apple_core.py",
-                       "clients/apple/Eroko.xcodeproj/project.pbxproj"])
-    check_project(root / "clients/apple", ["ios-arm64", "ios-arm64-simulator", "macos-arm64"])
+                       "clients/apple/Eroko.xcodeproj/project.pbxproj", "clients/apple/Eroko.xcconfig"])
+    apple = root / "clients/apple"
+    # Release and Debug share this literal setting. Never infer the targets from
+    # the slices on disk, since a missing slice is exactly what we must detect.
+    config = (apple / "Eroko.xcconfig").read_text()
+    declarations = [line.split("//", 1)[0].strip() for line in config.splitlines()
+                    if re.match(r"\s*SUPPORTED_PLATFORMS\b", line)]
+    require(len(declarations) == 1 and re.fullmatch(r"SUPPORTED_PLATFORMS\s*=\s*[a-z ]+", declarations[0]),
+            "无法确认 Eroko.xcconfig 的 SUPPORTED_PLATFORMS")
+    targets = set(declarations[0].split("=")[1].split())
+    ios = {"iphoneos", "iphonesimulator"}
+    require(targets in (ios, ios | {"macosx"}), "打包平台必须包含 iOS 真机和模拟器，且仅支持附加 macOS")
+    platforms = ["ios-arm64", "ios-arm64-simulator"]
+    if "macosx" in targets:
+        platforms.append("macos-arm64")
+    check_project(apple, platforms)
     run(root, "cargo", "metadata", "--locked", "--offline", "--format-version", "1")
     run(root, "xcrun", "--sdk", "iphoneos", "--show-sdk-path")
 

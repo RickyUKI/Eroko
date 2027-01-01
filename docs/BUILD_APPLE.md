@@ -9,11 +9,11 @@
 | 项目 | 要求或已验证的配置 |
 | --- | --- |
 | Xcode | 使用 Xcode 27.3 验证，Swift 6 语言模式 |
-| 部署目标 | iOS 与 iPadOS 17 起，macOS 14 起 |
+| 部署目标 | iOS 与 iPadOS 18 起 |
 | 界面 | 支持 Liquid Glass 的系统使用原生控件，较早系统使用兼容材质 |
 | 工具链 | Python 3.11 或更高、Rust stable、rustup |
 | 站点运行时 | [Node.js 24.22.3](../tools/apple-polyfills/.nvmrc) 和 npm，按[依赖锁文件](../tools/apple-polyfills/package-lock.json)生成 URL 和 DOM 解析脚本 |
-| 目标架构 | arm64 真机、arm64 模拟器、Apple Silicon Mac |
+| 目标架构 | arm64 真机、arm64 模拟器 |
 | 应用标识 | `app.eroko.reader` |
 
 应用版本、构建号及插件宿主兼容版本分别由 [pubspec.yaml](../pubspec.yaml) 中的 `version` 和 `plugin_host_version` 管理。插件宿主版本与产品版本独立，避免将两者混用。
@@ -24,7 +24,7 @@
 git clone https://github.com/RickyUKI/Eroko.git
 cd Eroko
 export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
-rustup target add aarch64-apple-ios aarch64-apple-ios-sim aarch64-apple-darwin
+rustup target add aarch64-apple-ios aarch64-apple-ios-sim
 npm ci --prefix tools/apple-polyfills --ignore-scripts
 python3 tools/build_apple_core.py --arm64
 open clients/apple/Eroko.xcodeproj
@@ -67,18 +67,19 @@ python3 tools/merge_core.py /path/to/new-upstream --base /path/to/old-upstream
 
 ```sh
 python3 tools/merge_core.py /path/to/new-upstream --base /path/to/old-upstream --apply
-rustup target add aarch64-apple-ios aarch64-apple-ios-sim aarch64-apple-darwin
+rustup target add aarch64-apple-ios aarch64-apple-ios-sim
 python3 tools/build_apple_core.py --arm64 --reuse-polyfills
 cargo test --locked --lib -p park-engine -p park-domain -p park-ffi -p park-runtime -p park-net -p park-storage -p park-media
 cargo test --locked --lib -p park-runtime discovery_bundled_parity -- --ignored
 ```
 
-上面的复用选项仅适合已生成资源且运行时依赖未变更的情况。若更改 polyfill，请安装对应 Node 依赖并省略复用选项。脚本会先在临时目录生成 UniFFI 绑定、三个静态库与资源，编译检查所有目标后再替换工程内产物。需要 Intel 架构时应补装 x86_64-apple-ios 和 x86_64-apple-darwin，并取消 arm64 限制。通用架构未做本次实测。
+上面的复用选项仅适合已生成资源且运行时依赖未变更的情况。若更改 polyfill，请安装对应 Node 依赖并省略复用选项。脚本会先在临时目录生成 UniFFI 绑定、真机和模拟器静态库与资源，编译检查所有目标后再替换工程内产物。需要 Intel 模拟器架构时还需安装 x86_64-apple-ios，并取消 arm64 限制。
 
 ## 本地检查
 
+在 Xcode 中打开 `clients/apple/Package.swift`，选择 ParkCore 方案和 iOS 模拟器，执行 Product → Test。
+
 ```sh
-DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcrun swift test --package-path clients/apple
 python3 -B tests/check_eroko_models.py
 python3 -B -m unittest discover -s tests -p 'test_*.py'
 npm ci --prefix tools/source-runner

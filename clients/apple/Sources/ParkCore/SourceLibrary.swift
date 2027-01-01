@@ -20,10 +20,6 @@ public final class SourceLibrary: BundledScripts, @unchecked Sendable {
     do {
       var root = try manager.url(for: .applicationSupportDirectory, in: .userDomainMask,
                                  appropriateFor: nil, create: true)
-      #if os(macOS)
-      guard let id = Bundle.main.bundleIdentifier, !id.isEmpty else { return nil }
-      root.appendPathComponent(id, isDirectory: true)
-      #endif
       root.appendPathComponent("SiteCache", isDirectory: true)
       try manager.createDirectory(at: root, withIntermediateDirectories: true)
       var values = URLResourceValues()
@@ -981,7 +977,6 @@ extension ProgressSession {
     }
   }
 
-  #if os(macOS) || os(iOS)
   public struct SiteUpdate: Identifiable, @unchecked Sendable {
     public let id, name, version, host: String
     public let thirdParty: Bool
@@ -1191,7 +1186,6 @@ extension ProgressSession {
     recordAccountState(signingOut ? .signedOut : .unchecked, source: source)
     await MainActor.run { NotificationCenter.default.post(name: .parkSiteAccountChanged, object: source) }
   }
-  #endif
 
   public func restoreSiteOrder(_ library: SourceLibrary) async throws {
     let root = directory
@@ -1680,11 +1674,7 @@ private struct ErokoDirectory {
     guard !sites.isEmpty, read() != sites else { return }
     let entry = Envelope(digest: identity, timestamp: Date(), sites: sites)
     guard let data = try? PropertyListEncoder().encode(entry), data.count <= 4 << 20 else { return }
-    #if os(iOS)
     try? data.write(to: file, options: [.atomic, .completeFileProtection])
-    #else
-    try? data.write(to: file, options: .atomic)
-    #endif
   }
 }
 

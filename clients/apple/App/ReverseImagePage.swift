@@ -3,12 +3,8 @@ import SwiftUI
 import ParkCore
 import ImageIO
 import UniformTypeIdentifiers
-#if os(iOS)
 import PhotosUI
 import UIKit
-#else
-import AppKit
-#endif
 
 /// Measure the actual translations at the current text size. Keep actions in
 /// pairs when they fit, otherwise give each action a full row.
@@ -47,10 +43,9 @@ private struct ReverseTool: View {
   let icon: String
   var destructive = false
   let action: () -> Void
-  @Environment(\.colorScheme) private var scheme
 
   var body: some View {
-    let tint = destructive ? Color.red : NextTheme.tint(scheme)
+    let tint = destructive ? Color.red : Color.primary
     Button(role: destructive ? .destructive : nil, action: action) {
       HStack(spacing: 7) {
         Image(systemName: icon).accessibilityHidden(true)
@@ -78,12 +73,8 @@ struct ReversePrimaryAction: View {
         Text(title).lineLimit(nil).fixedSize(horizontal: false, vertical: true)
       }
       .multilineTextAlignment(.center)
-      #if os(iOS)
       // Large native buttons add their own vertical insets.
       .frame(maxWidth: .infinity, minHeight: 28)
-      #else
-      .frame(maxWidth: .infinity, minHeight: 44)
-      #endif
       .contentShape(Rectangle())
     }.parkPrimary().frame(minHeight: 44).frame(maxWidth: 560).frame(maxWidth: .infinity)
   }
@@ -98,7 +89,7 @@ private struct ReverseRowAction: View {
     Button(action: action) {
       Label(title, systemImage: icon).font(.body).multilineTextAlignment(.leading)
         .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle())
-    }.parkListRow()
+    }.parkNeutralRow().parkListRow()
   }
 }
 
@@ -166,7 +157,6 @@ private struct SearchInputPicture: Sendable {
     return Self(image:image,png:bytes as Data)
   }
 }
-#if os(iOS)
 private struct ReversePhotoPicker: UIViewControllerRepresentable {
   let finish:(Result<SearchInputPicture,Error>?) -> Void
   func makeCoordinator()->Coordinator { Coordinator(finish) }
@@ -187,7 +177,6 @@ private struct ReversePhotoPicker: UIViewControllerRepresentable {
     }
   }
 }
-#endif
 private struct ReverseCropView:View {
   let input: SearchInputPicture
   let tr:(String)->String
@@ -303,17 +292,10 @@ private actor PictureDecoder {
       do {let es=try await session.reverseEngines(library);try Task.checkCancellation();engines=es;selected.formIntersection(Set(es.map(\.key)));initializationFailed=false}
       catch{if !Task.isCancelled {initializationFailed=true}}
     }
-    #if os(iOS)
     .sheet(isPresented:$choosing) { ReversePhotoPicker { result in
       choosing=false;guard let result else{return}
       switch result {case .success(let p): replace(p);case .failure:note="图片无法处理"}
     }}
-    #else
-    .fileImporter(isPresented:$choosing,allowedContentTypes:[.image]) {r in
-      guard case .success(let url)=r else{return}
-      prepare { try SearchInputPicture.from(url) }
-    }
-    #endif
     .sheet(isPresented:$cropping) {if let input {ReverseCropView(input:input,tr:tr,cancel:{cropping=false}){img in
       cropping = false; prepare { try SearchInputPicture.encode(img) }
     }}}
@@ -386,7 +368,7 @@ private actor PictureDecoder {
               Label { Text(engine.name ?? engine.key).lineLimit(nil).fixedSize(horizontal: false, vertical: true) } icon: {
                 ParkSiteAvatar(key: engine.key, name: engine.name ?? engine.key, brandColor: engine.brandColor, size: 28)
               }
-            }.toggleStyle(.switch).parkListRow(.regular).disabled(querying)
+            }.toggleStyle(ParkSwitchStyle()).parkListRow(.regular).disabled(querying)
           }
         } header: { Text(tr("选择服务（可多选）")) } footer: {
           Text(tr("点击搜索后，图片会上传至所选服务；请勿上传私人或敏感图片"))
@@ -470,13 +452,8 @@ private actor PictureDecoder {
   }
 
   private func paste(){
-    #if os(iOS)
     let board=UIPasteboard.general
     let bytes=[UTType.png.identifier,UTType.jpeg.identifier,UTType.gif.identifier,UTType.tiff.identifier].lazy.compactMap{board.data(forPasteboardType:$0)}.first
-    #else
-    let board=NSPasteboard.general
-    let bytes=board.data(forType:.png) ?? board.data(forType:.tiff)
-    #endif
     guard let bytes else { note = "图片无法处理"; return }
     prepare { try SearchInputPicture.from(bytes) }
   }
@@ -498,7 +475,7 @@ private actor PictureDecoder {
       if !rows.isEmpty {
         Picker(tr("识别结果"),selection:Binding(get:{model.active ?? ""},set:{model.active=$0})){
           ForEach(engines.filter{rows[$0.key] != nil}) {e in Text(e.name ?? e.key).tag(e.key)}
-        }
+        }.parkSettingPicker()
         if let key=model.active,let matches=rows[key]{
           if matches.isEmpty {Text(tr("服务未返回候选结果"))}
           ForEach(Array(matches.enumerated()), id: \.offset) { _, row in
@@ -552,9 +529,9 @@ private actor PictureDecoder {
     }.sheet(item:$picture){item in ReversePreview(address:item.url,tr:tr,close:{picture=nil})}
   }
   private var historyView:some View {
-    ErokoSheet(title: tr("反搜历史"), closeTitle: tr("关闭"), close: { showHistory = false }) {
+    ErokoSheet(title: tr("反搜历史"), closeTitle: tr("关闭"), close: { showHistory = false }, utilityActions: true) {
       Button(role: .destructive) { erase = history.map(\.id) } label: {
-        Label(tr("清空反搜历史"), systemImage: "trash")
+        Label(tr("清空反搜历史"), systemImage: "trash").foregroundStyle(.red)
       }.labelStyle(.iconOnly).accessibilityLabel(tr("清空反搜历史")).disabled(history.isEmpty)
     } content: {
       List{

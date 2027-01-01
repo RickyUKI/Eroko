@@ -95,7 +95,8 @@ private struct AlbumGroup: Identifiable {
                     Toggle(tr("收起同一作品的媒体"), isOn: Binding(get: { collapsed }, set: { value in
                         save { try await session.saveAlbumCollapsed(value); collapsed = value; expanded.removeAll() }
                     }))
-                } label: { ParkControlIcon(symbol: "ellipsis") }.parkRoundButton().accessibilityLabel(Text(tr("更多"))).disabled(saving)
+                } label: { ParkControlIcon(symbol: "ellipsis") }
+                    .menuIndicator(.hidden).parkRoundButton().accessibilityLabel(Text(tr("更多"))).disabled(saving)
             }
             if let dates {
                 HStack {
@@ -126,9 +127,6 @@ private struct AlbumGroup: Identifiable {
                 }
             }.parkScroll().refreshable { fetch(reset: true) }
         }.erokoColumn(1020).nextCanvas()
-        #if os(macOS)
-        .frame(minWidth: 460, idealWidth: 720, minHeight: 400, idealHeight: 540)
-        #endif
         .task {
             let version = layoutVersion
             do {
@@ -279,9 +277,6 @@ private struct AlbumGroup: Identifiable {
             do { let value = try await session.albumPost(entry, source: site.key); try Task.checkCancellation(); post = value }
             catch { if !Task.isCancelled { failed = true } }
         }
-        #if os(macOS)
-        .frame(minWidth: 400, minHeight: 320)
-        #endif
     }
 }
 

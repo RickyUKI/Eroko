@@ -100,7 +100,7 @@ private actor VisibleTranslations {
                 Label(tr((page.override ?? automatic) ? "显示原文（仅当前页面）" : "翻译当前页面"),
                       systemImage: (page.override ?? automatic) ? "text.alignleft" : "character.bubble")
             }
-            if page.failed { Button(tr("翻译失败，请重试")) { page.retry() } }
+            if page.failed { Button(tr("翻译失败，请重试"), systemImage: "arrow.clockwise") { page.retry() } }
         } label: {
             if compact { ParkControlIcon(symbol: "character.bubble").accessibilityLabel(tr("内容翻译")) }
             else { Label(tr("内容翻译"), systemImage: "character.bubble") }

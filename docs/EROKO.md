@@ -1,6 +1,6 @@
 # Eroko 工程与验证说明
 
-2026 年 12 月 31 日。Eroko 基于 [twobirdsfly/Hentai-Park](https://github.com/twobirdsfly/Hentai-Park) 重构，沿用 [AGPL-3.0-only](../LICENSE)。功能按模块重构，保留原项目协议与数据兼容层。详见[修改和署名](../NOTICE.md)。
+2027 年 1 月 1 日。Eroko 基于 [twobirdsfly/Hentai-Park](https://github.com/twobirdsfly/Hentai-Park) 重构，沿用 [AGPL-3.0-only](../LICENSE)。功能按模块重构，保留原项目协议与数据兼容层。详见[修改和署名](../NOTICE.md)。
 
 ## 站点账号
 
@@ -73,6 +73,14 @@
 - [公共契约](../assets/public-contract.json) 中的 `officialRepositories.sourcesBase` 指定站点仓库。常规站点、反搜和资料分别读取 `sources`、`reverse-search`、`metadata` 分支的 `index.json`。官方站点只接受该仓库中以完整提交号固定的脚本，并校验插件标识、版本、兼容性和 SHA-256。用户添加的来源和标签翻译仍沿用各自的地址。
 - 维护者可[选择性合并并发布站点](UPSTREAM.md)。只推送 `main` 不会替换已发布的插件。发布兼容插件时无需提高客户端版本或制作 IPA。
 - yande.re 在站内和发现预览默认按编号降序展示最新上传，保留官网排序和最高评分。MyFans 默认打开日榜，仍可选择周榜或精选。
+
+## 0.12.4 · 构建 124
+
+[下载 0.12.4](https://github.com/RickyUKI/Eroko/releases/tag/v0.12.4)。本版最低支持 iOS 和 iPadOS 18，移除独立 macOS 构建目标。内置插件及宿主版本与 0.12.3 一致。
+
+- 调整浅色和深色模式下的设置列表、图标与弹出菜单，统一普通操作和删除操作的颜色。
+- 优化站点验证窗口，网页加载较慢时显示提示，保留刷新、关闭和验证后自动返回。
+- 修复部分站点设置页的空白行，调整外观选项与强调色选择。
 
 ## 0.12.3 · 构建 123
 

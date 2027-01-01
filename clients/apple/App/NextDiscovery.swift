@@ -545,19 +545,27 @@ struct DiscoveryRefresh {
 
     private func categoryHeader(_ group: DiscoveryIndex.Group) -> some View {
         let category = group.category
+        let heading = HStack(spacing: 9) {
+            Image(systemName: category.symbol)
+                .font(.system(size: 20, weight: .semibold))
+                .foregroundStyle(.primary).frame(width: 26)
+                .accessibilityHidden(true)
+            Text(tr(category.label)).font(.title2.bold()).multilineTextAlignment(.leading)
+                .fixedSize(horizontal: false, vertical: true)
+        }
         let expanded = selection.expanded.contains(group.id)
         return VStack(spacing: 12) {
             Divider()
             HStack(spacing: 6) {
                 if group.sources.count == 1 {
-                    Label(tr(category.label), systemImage: category.symbol).font(.title2.bold())
+                    heading
                         .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
                         .accessibilityAddTraits(.isHeader)
                         .accessibilityIdentifier("home-domain-" + group.id)
                 } else if group.sources.isEmpty {
                     Button { references(group.id, group.catalogs) } label: {
                         HStack {
-                            Label(tr(category.label), systemImage: category.symbol).font(.title2.bold())
+                            heading
                             Spacer(minLength: 6)
                             Image(systemName: "chevron.forward").font(.footnote.bold()).foregroundStyle(.secondary)
                         }.frame(minHeight: 48).contentShape(Rectangle())
@@ -567,11 +575,7 @@ struct DiscoveryRefresh {
                 } else {
                     Button { selection.toggle(group.id, session: session) } label: {
                         HStack(spacing: 9) {
-                            Image(systemName: category.symbol)
-                                .font(.system(size: 20, weight: .semibold))
-                                .foregroundStyle(NextTheme.tint(scheme)).frame(width: 26)
-                            Text(tr(category.label)).font(.title2.bold()).multilineTextAlignment(.leading)
-                                .fixedSize(horizontal: false, vertical: true)
+                            heading
                             if group.sources.count > 1 {
                                 Text(String(group.sources.count)).font(.caption.weight(.bold).monospacedDigit())
                                     .foregroundStyle(.secondary).fixedSize()
@@ -598,15 +602,12 @@ struct DiscoveryRefresh {
                 }.accessibilityIdentifier("domain-references:" + group.id)
             }
             if let first = group.sources.first, group.sources.count > 1 {
-                Menu(tr("选择展示站点")) {
-                    ForEach(group.sources) { site in
-                        Button {
-                            directory.feature(site.key, before: first.key, session: session,
-                                              library: library, displayOrder: displayOrder)
-                        } label: {
-                            if site.key == first.key { Label(site.name ?? site.key, systemImage: "checkmark") }
-                            else { Text(site.name ?? site.key) }
-                        }.accessibilityIdentifier("featured-site:" + site.key)
+                Menu(tr("选择展示站点"), systemImage: "rectangle.stack") {
+                    ParkMenuChoices(items: group.sources, id: \.key, selected: first.key, choose: { site in
+                        directory.feature(site.key, before: first.key, session: session,
+                                          library: library, displayOrder: displayOrder)
+                    }) { site in
+                        Text(verbatim: site.name ?? site.key).accessibilityIdentifier("featured-site:" + site.key)
                     }
                 }.accessibilityIdentifier("choose-featured-site:" + group.id)
             }
@@ -628,11 +629,11 @@ struct DiscoveryRefresh {
                 Image(systemName: "chevron.forward").font(.caption.bold()).foregroundStyle(.secondary)
             }.frame(minHeight: 44).contentShape(Rectangle())
         }.buttonStyle(.plain).accessibilityIdentifier("home-site-" + site.key)
-            .contextMenu {
+            .parkContextMenu {
                 Button { optionsSite = site } label: { Label(tr("站点设置"), systemImage: "gearshape") }
-                Toggle(tr("显示该站点的作品并自动加载"), isOn: Binding(get: { !directory.hidden.contains(site.key) }, set: { value in
+                Toggle(isOn: Binding(get: { !directory.hidden.contains(site.key) }, set: { value in
                     directory.setVisible(site.key, visible: value, session: session)
-                }))
+                })) { Label(tr("显示该站点的作品并自动加载"), systemImage: "photo.on.rectangle") }
             }.padding(.horizontal, ParkGap.page)
     }
 

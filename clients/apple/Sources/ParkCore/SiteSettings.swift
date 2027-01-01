@@ -288,11 +288,7 @@ extension ProgressSession {
     do {
       let data = try JSONEncoder().encode(AccountHint91(name: name, time: Date()))
       var url = accountHint91
-      #if os(iOS)
       try data.write(to: url, options: [.atomic, .completeFileProtection])
-      #else
-      try data.write(to: url, options: .atomic)
-      #endif
       var values = URLResourceValues()
       values.isExcludedFromBackup = true
       try url.setResourceValues(values)

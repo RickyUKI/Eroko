@@ -45,6 +45,16 @@ pub fn set_preferences(
     store_json(root, "settings.json", &current.into())
 }
 
+/// 调用方持有恢复独占锁。缺少该键即为默认强调色，保留所有合法的自定义色值。
+pub fn reset_seed_color(root: &Path) -> Result<()> {
+    ready(root)?;
+    let mut current = object(read_json(&root.join("settings.json"))?)?;
+    if current.remove("seedColor").is_some() {
+        store_json(root, "settings.json", &current.into())?;
+    }
+    Ok(())
+}
+
 pub enum HistoryEdit<'a> {
     Read,
     Remember(&'a str),

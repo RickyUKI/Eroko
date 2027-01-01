@@ -70,7 +70,7 @@ pub fn safe_filename(label: &str) -> String {
     if clean.is_empty() {
         return "game.bin".into();
     }
-    let prefix = clean.split('.').next().unwrap().to_ascii_uppercase();
+    let prefix = clean.split('.').next().unwrap_or("").to_ascii_uppercase();
     let reserved = matches!(prefix.as_str(), "CON" | "PRN" | "AUX" | "NUL")
         || prefix
             .strip_prefix("COM")
@@ -218,7 +218,9 @@ pub fn list(root: &Path) -> Result<Vec<Value>> {
         let Some(state) = status(&row, &file) else {
             continue;
         };
-        let key = identity(&row).unwrap().map(str::to_owned);
+        let Some(key) = identity(&row).map(|parts| parts.map(str::to_owned)) else {
+            continue;
+        };
         if !seen.insert(key.clone()) {
             continue;
         }
@@ -259,8 +261,10 @@ pub fn change(root: &Path, key: [&str; 4], action: &str) -> Result<()> {
                 row["queueSession"] = json!(*SESSION);
                 row["bytes"] = json!(0);
                 row["total"] = json!(0);
-                row.as_object_mut().unwrap().remove("publishingBytes");
-                row.as_object_mut().unwrap().remove("publishingSha256");
+                if let Some(obj) = row.as_object_mut() {
+                    obj.remove("publishingBytes");
+                    obj.remove("publishingSha256");
+                }
             }
             _ => return Err(Error::Invalid),
         }
@@ -297,8 +301,10 @@ pub fn enqueue(
             row["status"] = json!("queued");
             row["bytes"] = json!(0);
             row["total"] = json!(0);
-            row.as_object_mut().unwrap().remove("publishingBytes");
-            row.as_object_mut().unwrap().remove("publishingSha256");
+            if let Some(obj) = row.as_object_mut() {
+                obj.remove("publishingBytes");
+                obj.remove("publishingSha256");
+            }
         } else {
             rows.insert(0,json!({"item":item,"resourceId":edition,"channelId":channel,"filename":name,
                 "directory":downloads.join(suffix(&key)),"createdAt":created,"status":"queued","queueSession":*SESSION,"bytes":0,"total":0}));
@@ -427,8 +433,10 @@ pub fn publish(
     rows[i]["status"] = json!("done");
     rows[i]["bytes"] = json!(len);
     rows[i]["total"] = json!(len);
-    rows[i].as_object_mut().unwrap().remove("publishingBytes");
-    rows[i].as_object_mut().unwrap().remove("publishingSha256");
+    if let Some(obj) = rows[i].as_object_mut() {
+        obj.remove("publishingBytes");
+        obj.remove("publishingSha256");
+    }
     save(&rows)?;
     ACTIVE.lock().map_err(|_| Error::Invalid)?.remove(&attempt);
     Ok(())

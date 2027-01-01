@@ -32,12 +32,11 @@ struct ErokoHeading: View {
     let title: String
     let icon: String
     var count: Int? = nil
-    @Environment(\.colorScheme) private var scheme
 
     var body: some View {
         HStack(spacing: 10) {
             Image(systemName: icon).font(.headline)
-                .foregroundStyle(NextTheme.tint(scheme)).accessibilityHidden(true)
+                .foregroundStyle(.secondary).accessibilityHidden(true)
             Text(title).font(.title3.bold()).foregroundStyle(.primary)
                 .fixedSize(horizontal: false, vertical: true)
             if let count {
@@ -52,16 +51,15 @@ struct ErokoCommand: View {
     let title: String
     let icon: String
     var destructive = false
-    @Environment(\.colorScheme) private var scheme
 
     var body: some View {
         HStack(spacing: 9) {
             Image(systemName: icon).font(.body.weight(.medium))
-                .frame(minWidth: 25).foregroundStyle(destructive ? Color.red : NextTheme.tint(scheme))
+                .frame(minWidth: 25).accessibilityHidden(true)
             Text(title).font(.subheadline.weight(.semibold)).multilineTextAlignment(.leading)
-                .foregroundStyle(destructive ? Color.red : Color.primary)
                 .fixedSize(horizontal: false, vertical: true)
-        }.frame(minHeight: 44).contentShape(Rectangle())
+        }.foregroundStyle(destructive ? Color.red : Color.primary)
+            .frame(minHeight: 44).contentShape(Rectangle())
     }
 }
 

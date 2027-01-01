@@ -3,7 +3,7 @@ import PackageDescription
 
 let package = Package(
     name: "ParkCore",
-    platforms: [.iOS(.v17), .macOS(.v14)],
+    platforms: [.iOS(.v18)],
     products: [.library(name: "ParkCore", targets: ["ParkCore"])],
     targets: [
         .binaryTarget(name: "park_ffiFFI", path: "Generated/park_ffiFFI.xcframework"),

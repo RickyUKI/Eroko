@@ -208,22 +208,16 @@ enum ErokoWorkers {
 
 extension View {
     @ViewBuilder func parkCompactSheet() -> some View {
-        #if os(iOS)
         modifier(CompactSheetHeight())
-        #else
-        self
-        #endif
     }
 }
 
-#if os(iOS)
 private struct CompactSheetHeight: ViewModifier {
     @Environment(\.dynamicTypeSize) private var size
     func body(content: Content) -> some View {
         content.presentationDetents(size >= .xxLarge ? [.large] : [.medium, .large])
     }
 }
-#endif
 
 /// A sheet owns its own navigation context. Native toolbars keep drag-to-dismiss,
 /// keyboard avoidance, glass controls and macOS keyboard shortcuts intact.
@@ -233,6 +227,7 @@ private struct CompactSheetHeight: ViewModifier {
     let close: () -> Void
     var closeID: String = "sheet-close"
     var edgeBack: (() -> Void)? = nil
+    var utilityActions = false
     @ViewBuilder let actions: () -> Actions
     @ViewBuilder let content: () -> Content
 
@@ -242,20 +237,22 @@ private struct CompactSheetHeight: ViewModifier {
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 .nextCanvas().navigationTitle(title)
                 .parkEdgeBack(edgeBack ?? close)
-                #if os(iOS)
                 .navigationBarTitleDisplayMode(.inline)
-                #endif
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {
                         Button(action: close) { Label(closeTitle, systemImage: "xmark") }
-                            .labelStyle(.iconOnly).keyboardShortcut(.cancelAction).accessibilityIdentifier(closeID)
+                            .labelStyle(.iconOnly).tint(Color(uiColor: .label))
+                            .keyboardShortcut(.cancelAction).accessibilityIdentifier(closeID)
                     }
-                    ToolbarItemGroup(placement: .confirmationAction) { actions() }
+                    if utilityActions {
+                        ToolbarItemGroup(placement: .topBarTrailing) {
+                            actions().tint(Color(uiColor: .label))
+                        }
+                    } else {
+                        ToolbarItemGroup(placement: .confirmationAction) { actions() }
+                    }
                 }
         }
         .presentationDragIndicator(.visible)
-        #if os(macOS)
-        .frame(minWidth: 420, idealWidth: 560, minHeight: 350, idealHeight: 560)
-        #endif
     }
 }

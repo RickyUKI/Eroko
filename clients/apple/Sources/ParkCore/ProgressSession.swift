@@ -1,5 +1,4 @@
 import Foundation
-#if os(macOS) || os(iOS)
 import Security
 
 // 系统备份不可迁移本机密钥。首次解锁后允许后台订阅和下载读取站点状态。
@@ -32,7 +31,10 @@ private func openPrivateStorage() throws {
     }
     try setPrivateStorageKey(key: key)
 }
-#endif
+
+public extension LibraryWork {
+    var isTavernSession: Bool { source == "tavern-session" }
+}
 
 public extension Notification.Name {
     static let parkReaderModeChanged = Notification.Name("ParkReaderModeChanged")
@@ -369,6 +371,60 @@ public enum NovelStyleChange: Sendable {
     }
 }
 
+private let parkFFIQueue = DispatchQueue(
+    label: "app.eroko.park.ffi",
+    qos: .userInitiated,
+    attributes: .concurrent
+)
+
+private let cachedSettingsData = VersionedFileCache<Data> { $0 }
+
+/// Shares one opened `ProgressStore` (SQLite writer, WAL reader pool, and `ImagePool`)
+/// across all scoped `ProgressSession` instances pointing at the app library directory.
+private actor ApplicationLibraryHub {
+    static let shared = ApplicationLibraryHub()
+    private var opened: (directory: URL, store: ProgressStore)?
+    private var opening: (directory: URL, task: Task<ProgressStore, Error>)?
+
+    func store(for directory: URL) async throws -> ProgressStore {
+        let canonical = directory.standardizedFileURL
+        if let opened, opened.directory == canonical {
+            return opened.store
+        }
+        let task: Task<ProgressStore, Error>
+        if let inFlight = opening, inFlight.directory == canonical {
+            task = inFlight.task
+        } else {
+            let created = Task<ProgressStore, Error> {
+                let store: ProgressStore = try await withCheckedThrowingContinuation { continuation in
+                    parkFFIQueue.async {
+                        do {
+                            try openPrivateStorage()
+                            continuation.resume(returning: try ProgressStore.openLibraryWithBrowser(
+                                supportDirectory: canonical.path, browser: SiteCookieRecovery()))
+                        } catch {
+                            continuation.resume(throwing: error)
+                        }
+                    }
+                }
+                try? await AppleRuntimeDiagnostics.shared.start(canonical)
+                return store
+            }
+            opening = (canonical, created)
+            task = created
+        }
+        do {
+            let store = try await task.value
+            opened = (canonical, store)
+            if opening?.directory == canonical { opening = nil }
+            return store
+        } catch {
+            if opening?.directory == canonical { opening = nil }
+            throw error
+        }
+    }
+}
+
 /// 页面或窗口拥有一个会话。核心调用不占主线程，关闭会话会等待已接受的调用退出。
 public actor ProgressSession {
     public nonisolated let artworkID = UUID()
@@ -477,33 +533,30 @@ public actor ProgressSession {
     }
 
     public static func open(directory: URL) async throws -> ProgressSession {
-        let store = try await Task.detached {
-            #if os(macOS) || os(iOS)
-            try openPrivateStorage()
-            return try ProgressStore.openLibraryWithBrowser(supportDirectory: directory.path, browser: SiteCookieRecovery())
-            #else
-            return try ProgressStore.openLibrary(supportDirectory: directory.path)
-            #endif
-        }.value
+        let store: ProgressStore = try await withCheckedThrowingContinuation { continuation in
+            parkFFIQueue.async {
+                do {
+                    try openPrivateStorage()
+                    continuation.resume(returning: try ProgressStore.openLibraryWithBrowser(
+                        supportDirectory: directory.path, browser: SiteCookieRecovery()))
+                } catch {
+                    continuation.resume(throwing: error)
+                }
+            }
+        }
         try Task.checkCancellation()
         try? await AppleRuntimeDiagnostics.shared.start(directory)
         return ProgressSession(store: store, directory: directory)
     }
 
-    #if os(macOS) || os(iOS)
     public static func openApplicationLibrary() async throws -> ProgressSession {
         var directory = try FileManager.default.url(for: .applicationSupportDirectory,
                                                     in: .userDomainMask, appropriateFor: nil, create: true)
-        #if os(macOS)
-        // 与原宿主的 path_provider_foundation 一致，macOS 的支持目录包含 Bundle ID。
-        guard let id = Bundle.main.bundleIdentifier, !id.isEmpty else {
-            throw CocoaError(.fileNoSuchFile)
-        }
-        directory.appendPathComponent(id, isDirectory: true)
-        #endif
-        return try await open(directory: directory)
+        try Task.checkCancellation()
+        let store = try await ApplicationLibraryHub.shared.store(for: directory)
+        try Task.checkCancellation()
+        return ProgressSession(store: store, directory: directory)
     }
-    #endif
 
     public func read(_ key: ChapterKey) async throws -> ChapterProgress? {
         try await run { store, _ in try store.read(key: key) }
@@ -592,11 +645,7 @@ public actor ProgressSession {
     func preferences<T: Decodable & Sendable>(_ type: T.Type) async throws -> T {
         let file = directory.appendingPathComponent("park/settings.json")
         return try await run { _, _ in
-            let data: Data
-            do { data = try Data(contentsOf: file) }
-            catch let error as CocoaError where error.code == .fileReadNoSuchFile {
-                data = Data("{}".utf8)
-            }
+            let data = try cachedSettingsData.read(file)
             return try JSONDecoder().decode(type, from: data)
         }
     }
@@ -705,7 +754,7 @@ public actor ProgressSession {
 
     public nonisolated static func historyResumeChapter(_ work: LibraryWork, _ p: HistoryPosition?) -> String? {
         guard let p, p.source == work.source, p.work == work.workId, p.timeMs == work.historyMs else { return nil }
-        if work.source == "tavern-session" { return work.workId }
+        if work.isTavernSession { return work.workId }
         guard ["comic","novel","bundle","video","voice"].contains(work.media), work.contentDomain != "live",
               p.pageCount > 0 || p.position != nil || ["video","voice"].contains(work.media) else { return nil }
         if let id = work.historyChapter, !id.isEmpty { return id }
@@ -929,12 +978,23 @@ public actor ProgressSession {
         guard let store else { throw CancellationError() }
         try Task.checkCancellation()
         let id = UUID()
-        let task = Task.detached { try operation(store, request) }
-        pending[id] = Pending(request: request, join: { _ = await task.result })
+        let (doneStream, doneContinuation) = AsyncStream<Void>.makeStream()
+        pending[id] = Pending(request: request, join: {
+            for await _ in doneStream {}
+        })
         defer { pending.removeValue(forKey: id) }
         do {
-            let result = try await withTaskCancellationHandler {
-                try await task.value
+            let result: T = try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { continuation in
+                    parkFFIQueue.async {
+                        defer { doneContinuation.finish() }
+                        do {
+                            continuation.resume(returning: try operation(store, request))
+                        } catch {
+                            continuation.resume(throwing: error)
+                        }
+                    }
+                }
             } onCancel: {
                 request.cancel()
             }

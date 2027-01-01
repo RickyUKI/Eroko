@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="../../images/eroko/cover.svg" width="100%" alt="Eroko · iPhone, iPad, Mac">
+  <img src="../../images/eroko/cover.svg" width="100%" alt="Eroko · iPhone, iPad">
 </p>
 
 <p align="center" dir="ltr">
@@ -9,7 +9,7 @@
 
 <h1 align="center">Агрегатор контента для взрослых · 18+</h1>
 
-Eroko — приложение с открытым исходным кодом для iPhone, iPad и Mac. Ищите видео, галереи, комиксы, романы и аудиозаписи для взрослых сразу на нескольких сайтах. Избранное, подписки и прогресс чтения собраны в одной библиотеке.
+Eroko — приложение с открытым исходным кодом для iPhone и iPad. Ищите видео, галереи, комиксы, романы и аудиозаписи для взрослых сразу на нескольких сайтах. Избранное, подписки и прогресс чтения собраны в одной библиотеке.
 
 <p align="center">
   <a href="https://github.com/RickyUKI/Eroko/releases/latest"><strong>Скачать&nbsp;IPA</strong></a> ·
@@ -29,13 +29,13 @@ Eroko — приложение с открытым исходным кодом �
 
 ## С чего начать
 
-**iPhone / iPad** · iOS 17+ / iPadOS 17+<br>
+**iPhone / iPad** · iOS 18+ / iPadOS 18+<br>
 Скачайте неподписанный файл IPA из раздела **Assets** на [странице последнего выпуска](https://github.com/RickyUKI/Eroko/releases/latest). Подпишите файл перед установкой.
 
 Чтобы проверять и устанавливать обновления, скопируйте ссылку на [официальный источник Eroko](https://raw.githubusercontent.com/RickyUKI/Eroko/app-source/source.json) и добавьте её в Polaris, AltStore Classic или SideStore.
 
-**Mac** · macOS 14+<br>
-Следуйте [инструкции по сборке из исходного кода](../../BUILD_APPLE.md#首次构建). В Xcode выберите схему Eroko и Mac в качестве целевого устройства.
+**iOS 17 · iPadOS 17 · macOS 14+**<br>
+Для iOS 17 и iPadOS 17 скачайте [IPA версии 0.12.3](https://github.com/RickyUKI/Eroko/releases/tag/v0.12.3). Для Mac переключитесь на тег [v0.12.3](https://github.com/RickyUKI/Eroko/tree/v0.12.3) и следуйте [инструкции по сборке этой версии](https://github.com/RickyUKI/Eroko/blob/v0.12.3/docs/BUILD_APPLE.md#首次构建). В Xcode выберите Mac в качестве целевого устройства.
 
 > Перед обновлением создайте резервную копию библиотеки. При установке поверх предыдущей версии используйте прежние сертификат подписи и идентификатор приложения. Скачанные файлы в копию библиотеки не входят.
 

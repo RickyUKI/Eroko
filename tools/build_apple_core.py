@@ -15,7 +15,6 @@ APPLE = ROOT / 'clients/apple'
 SLICES = {
     'iphoneos': ('aarch64-apple-ios',),
     'iphonesimulator': ('aarch64-apple-ios-sim', 'x86_64-apple-ios'),
-    'macosx': ('aarch64-apple-darwin', 'x86_64-apple-darwin'),
 }
 
 
@@ -77,8 +76,7 @@ def build(stage, *, arm64=False, existing_polyfills=False):
     else:
         from release_caches import apple_cache
     cargo = apple_cache("cargo", arm64=arm64)
-    common = dict(os.environ, CARGO_TARGET_DIR=str(cargo), IPHONEOS_DEPLOYMENT_TARGET='17.0',
-                  MACOSX_DEPLOYMENT_TARGET='14.0')
+    common = dict(os.environ, CARGO_TARGET_DIR=str(cargo), IPHONEOS_DEPLOYMENT_TARGET='18.0')
     bindings = stage / 'bindings'
     headers = stage / 'headers'
     headers.mkdir()
@@ -134,7 +132,7 @@ def build(stage, *, arm64=False, existing_polyfills=False):
     run('xcodebuild', '-create-xcframework', *framework_inputs, '-output', output)
     # 最终应用目标实际链接相同的 Swift 包；任一平台失败时保留原产物。
     identity = dict(line.split(' = ', 1) for line in apple_identity().splitlines())
-    for platform, sdk, product_directory in (('macOS', 'macosx', 'Debug'), ('iOS', 'iphoneos', 'Debug-iphoneos'),
+    for platform, sdk, product_directory in (('iOS', 'iphoneos', 'Debug-iphoneos'),
                                              ('iOS Simulator', 'iphonesimulator', 'Debug-iphonesimulator')):
         derived = stage / ('derived-' + platform.replace(' ', '-'))
         run('xcodebuild', '-project', package / 'Eroko.xcodeproj', '-scheme', 'Eroko',

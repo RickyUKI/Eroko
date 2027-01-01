@@ -144,7 +144,7 @@ import WebKit
       'position:absolute!important;inset:0!important;width:100%!important;height:100%!important;',
       'box-sizing:border-box!important;display:flex!important;align-items:center!important;justify-content:center!important;',
       'transform:none!important;margin:0!important;padding:0!important;gap:9px!important;opacity:1!important;',
-      'color:white!important;background:#5348cb!important;border:1px solid #ffffff32!important;border-radius:999px!important;',
+      'color:white!important;background:#0064d6!important;border:1px solid #ffffff32!important;border-radius:999px!important;',
       'font:600 17px -apple-system,sans-serif!important;touch-action:manipulation!important}',
       'button[data-eroko-play91] * {display:none!important}',
       'button[data-eroko-play91]::before {content:""!important;position:static!important;width:0!important;height:0!important;',

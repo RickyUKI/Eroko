@@ -1,4 +1,3 @@
-#if os(iOS) || os(macOS)
 import AVFoundation
 import Foundation
 import UniformTypeIdentifiers
@@ -306,4 +305,3 @@ import WebKit
     }
     """#
 }
-#endif

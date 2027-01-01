@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="../../images/eroko/cover.svg" width="100%" alt="Eroko · iPhone, iPad, Mac">
+  <img src="../../images/eroko/cover.svg" width="100%" alt="Eroko · iPhone, iPad">
 </p>
 
 <p align="center" dir="ltr">
@@ -11,7 +11,7 @@
 
 <h1 align="center">تجميع محتوى البالغين · ‎18+‎</h1>
 
-Eroko تطبيق مفتوح المصدر لأجهزة iPhone وiPad وMac. ابحث في عدة مواقع دفعة واحدة عن مقاطع الفيديو ومعارض الصور والقصص المصوّرة والروايات والأعمال الصوتية المخصّصة للبالغين. اجمع أعمالك المفضّلة وتابع اشتراكاتك وتقدّمك في القراءة في مكتبة واحدة.
+Eroko تطبيق مفتوح المصدر لأجهزة iPhone وiPad. ابحث في عدة مواقع دفعة واحدة عن مقاطع الفيديو ومعارض الصور والقصص المصوّرة والروايات والأعمال الصوتية المخصّصة للبالغين. اجمع أعمالك المفضّلة وتابع اشتراكاتك وتقدّمك في القراءة في مكتبة واحدة.
 
 <p align="center">
   <a href="https://github.com/RickyUKI/Eroko/releases/latest"><strong>تنزيل&nbsp;IPA</strong></a> ·
@@ -31,13 +31,13 @@ Eroko تطبيق مفتوح المصدر لأجهزة iPhone وiPad وMac. اب�
 
 ## البدء السريع
 
-<span dir="ltr">**iPhone / iPad** · iOS 17+ / iPadOS 17+</span><br>
+<span dir="ltr">**iPhone / iPad** · iOS 18+ / iPadOS 18+</span><br>
 نزّل ملف IPA غير الموقّع من قسم **Assets** في [صفحة أحدث إصدار](https://github.com/RickyUKI/Eroko/releases/latest)، ثم وقّعه قبل التثبيت.
 
 لمتابعة التحديثات وتثبيتها، انسخ [رابط مصدر Eroko الرسمي](https://raw.githubusercontent.com/RickyUKI/Eroko/app-source/source.json) وأضفه إلى Polaris أو AltStore Classic أو SideStore.
 
-<span dir="ltr">**Mac** · macOS 14+</span><br>
-اتّبع [دليل البناء](../../BUILD_APPLE.md#首次构建) لبناء التطبيق من المصدر في Xcode. اختر مخطط Eroko وحدّد جهاز Mac هدفًا للبناء.
+<span dir="ltr">**iOS 17 · iPadOS 17 · macOS 14+**</span><br>
+لنظامَي iOS 17 وiPadOS 17، نزّل [ملف IPA للإصدار 0.12.3](https://github.com/RickyUKI/Eroko/releases/tag/v0.12.3). على Mac، انتقل إلى [شفرة الإصدار v0.12.3](https://github.com/RickyUKI/Eroko/tree/v0.12.3)، ثم اتّبع [دليل البناء الخاص به](https://github.com/RickyUKI/Eroko/blob/v0.12.3/docs/BUILD_APPLE.md#首次构建) واختر Mac هدفًا للبناء في Xcode.
 
 > أنشئ نسخة احتياطية من المكتبة قبل التحديث. عند تثبيت الإصدار الجديد فوق الإصدار السابق، استخدم هوية التوقيع ومعرّف التطبيق نفسيهما. لا تشمل نسخة المكتبة ملفات الوسائط التي نزّلتها.
 

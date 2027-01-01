@@ -6,7 +6,7 @@
 
 ## iPhone
 
-Eroko 支持 iOS 17 及以上版本。下载发布页的 IPA 后自行签名安装。升级前请先备份书库，覆盖安装时保持应用标识和签名身份一致，避免失去原有数据或钥匙串访问权限。更换应用标识时请按[迁移说明](BUILD_APPLE.md#数据迁移)处理。
+Eroko 支持 iOS 18 及以上版本。iOS 17 和 iPadOS 17 用户请使用 [0.12.3](https://github.com/RickyUKI/Eroko/releases/tag/v0.12.3)。下载发布页的 IPA 后自行签名安装。升级前请先备份书库，覆盖安装时保持应用标识和签名身份一致，避免失去原有数据或钥匙串访问权限。更换应用标识时请按[迁移说明](BUILD_APPLE.md#数据迁移)处理。
 
 - iPhone Duo 内屏支持侧栏导航和独立的漫画双页设置。半折叠播放时，如果横向折痕上下空间足够，上半屏显示视频，下半屏放置控件。折痕竖向时保留全屏画面，控制栏避开折痕。
 - 系统可能暂停后台下载、录制和翻译。长任务建议保持前台，后台订阅的检查时间由系统安排。
@@ -15,11 +15,11 @@ Eroko 支持 iOS 17 及以上版本。下载发布页的 IPA 后自行签名安�
 
 ## iPad
 
-iPadOS 17 及以上版本与 iPhone 共用 IPA。安装签名、后台任务和媒体格式的限制见 [iPhone 一节](#ios)。
+iPadOS 18 及以上版本与 iPhone 共用 IPA。安装签名、后台任务和媒体格式的限制见 [iPhone 一节](#ios)。
 
 ## macOS
 
-macOS 14 及以上版本可按 [Apple 开发指南](BUILD_APPLE.md#首次构建)从源码构建，在 Xcode 中选择 Eroko 方案和 Mac 目标。
+从 0.12.4 起不再提供独立的 Mac 构建目标。macOS 14 及以上版本可按 [0.12.3 构建指南](https://github.com/RickyUKI/Eroko/blob/v0.12.3/docs/BUILD_APPLE.md#首次构建)使用该标签下的源码。
 
 ## 应用更新
 

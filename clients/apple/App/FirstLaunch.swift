@@ -25,14 +25,6 @@ import SwiftUI
         }
     }
 
-    private func privacyIcon(_ name: String) -> some View {
-        Image(systemName: name).font(.headline)
-            .foregroundStyle(NextTheme.tint(scheme))
-            .frame(width: 38, height: 38)
-            .background(NextTheme.tint(scheme).opacity(0.12), in: Circle())
-            .accessibilityHidden(true)
-    }
-
     private var privacyOptions: some View {
         VStack(alignment: .leading, spacing: 5) {
             Toggle(isOn: Binding(
@@ -40,13 +32,13 @@ import SwiftUI
                 set: { value in Task { await access.updatePrivacy("blurCovers", enabled: value) } }
             )) {
                 HStack(spacing: 14) {
-                    privacyIcon("eye.slash")
+                    ParkSettingsGlyph(symbol: "eye.slash.fill", tint: .gray)
                     Text(access.tr("模糊封面")).fixedSize(horizontal: false, vertical: true)
                 }
-            }.toggleStyle(.switch).tint(NextTheme.accent).frame(minHeight: 58)
+            }.toggleStyle(ParkSwitchStyle()).frame(minHeight: 58)
             Divider()
             HStack(spacing: 14) {
-                privacyIcon("rectangle.on.rectangle.slash")
+                ParkSettingsGlyph(symbol: "rectangle.on.rectangle.slash", tint: .blue)
                 let label = Text(access.tr("屏幕隐私保护")).accessibilityHidden(true)
                 let picker = ScreenPrivacyPicker(access: access).labelsHidden().frame(minHeight: 44)
                 ViewThatFits(in: .horizontal) {
@@ -84,7 +76,7 @@ import SwiftUI
                     } label: {
                         HStack(spacing: 8) {
                             Image(systemName: option.symbol).font(.system(size: 18, weight: .medium))
-                                .foregroundStyle(option.tint).frame(width: 23, alignment: .center)
+                                .foregroundStyle(option.symbolTint).frame(width: 23, alignment: .center)
                                 .accessibilityHidden(true)
                             Text(access.tr(option.label)).font(.subheadline.weight(.medium))
                                 .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
@@ -135,39 +127,17 @@ import SwiftUI
     }
 
     private var hero: some View {
-        ZStack(alignment: .bottomLeading) {
-            LinearGradient(colors: [NextTheme.ink, Color(parkRGB: 0x5245C5)],
-                           startPoint: .bottomLeading, endPoint: .topTrailing)
-            GeometryReader { size in
-                let width = size.size.width
-                let height = size.size.height
-                ForEach(0..<4) { index in
-                    let offset = CGFloat(index)
-                    Path { path in
-                        path.move(to: CGPoint(x: 0, y: height * (0.28 + offset * 0.13)))
-                        path.addCurve(to: CGPoint(x: width, y: height * (0.04 + offset * 0.19)),
-                            control1: CGPoint(x: width * 0.52, y: height * (1.0 + offset * 0.10)),
-                            control2: CGPoint(x: width * 0.56, y: height * (-0.18 + offset * 0.24)))
-                        path.addLine(to: CGPoint(x: width, y: height))
-                        path.addLine(to: CGPoint(x: 0, y: height))
-                        path.closeSubpath()
-                    }.fill(Color(parkRGB: 0xB7B3FF).opacity(0.11))
-                }
-                Circle().fill(Color(parkRGB: 0xFFB38A)).frame(width: 41, height: 41)
-                    .position(x: width * 0.82, y: height * 0.29)
-            }.accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 28) {
-                if confirmingAge { LibraryMark(size: 62) }
-                else {
-                    Image(systemName: "hand.raised.fill").font(.system(size: 28, weight: .medium))
-                        .frame(width: 58, height: 58).background(.white.opacity(0.15), in: Circle())
-                        .accessibilityHidden(true)
-                }
-                Text(confirmingAge ? "Eroko" : access.tr("隐私偏好"))
-                    .font(.system(.largeTitle, design: .rounded).bold()).fixedSize(horizontal: false, vertical: true)
-                    .accessibilityAddTraits(.isHeader)
-            }.foregroundColor(.white).padding(24)
-        }.frame(minHeight: 190).clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
+        VStack(alignment: .leading, spacing: 16) {
+            if confirmingAge {
+                LibraryMark(size: 62)
+            } else {
+                Image(systemName: "hand.raised.fill").font(.system(size: 44, weight: .medium))
+                    .foregroundStyle(.tint).accessibilityHidden(true)
+            }
+            Text(confirmingAge ? "Eroko" : access.tr("隐私偏好"))
+                .font(.largeTitle.bold()).fixedSize(horizontal: false, vertical: true)
+                .accessibilityAddTraits(.isHeader)
+        }.frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func content(width: CGFloat, choosingInterests: Bool) -> some View {
@@ -207,20 +177,12 @@ import SwiftUI
         .parkPrimary()
         .accessibilityIdentifier("onboarding-next")
         .disabled(choosingInterests && categories.isEmpty)
-        #if os(macOS)
-        if choosingInterests {
-            button.keyboardShortcut(.defaultAction)
-        } else {
-            button
-        }
-        #else
         button
-        #endif
     }
 
     private func footer(_ choosingInterests: Bool) -> some View {
         VStack(spacing: 8) {
-            if access.failed { Text(access.tr("保存失败，请重试")).foregroundColor(.red) }
+            if access.failed { Text(access.tr("保存失败，请重试")).foregroundStyle(.red) }
             primary(choosingInterests)
         }
         .frame(maxWidth: 620).padding(.horizontal, 20).padding(.vertical, 12)
@@ -248,9 +210,7 @@ import SwiftUI
                 }
                 .scrollBounceBehavior(.basedOnSize)
                 .id(choosingInterests).accessibilityIdentifier("onboarding-content")
-                .background(LinearGradient(colors: [NextTheme.tint(scheme).opacity(0.10),
-                    NextTheme.surface(scheme), ParkTone.rose.opacity(0.055)], startPoint: .topLeading,
-                    endPoint: .bottomTrailing).ignoresSafeArea()).nextCanvas()
+                .nextCanvas()
             } else {
                 VStack(spacing: 0) {
                     if !compact { stepHeader(choosingInterests) }

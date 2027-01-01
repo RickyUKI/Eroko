@@ -82,11 +82,7 @@ import Observation
       flags.isExcludedFromBackup = true
       try folder.setResourceValues(flags)
       let data = try JSONEncoder().encode(items)
-      #if os(iOS)
       try data.write(to: file, options: [.atomic, .completeFileProtection])
-      #else
-      try data.write(to: file, options: .atomic)
-      #endif
     }
     targets = items
   }

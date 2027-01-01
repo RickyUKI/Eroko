@@ -146,9 +146,7 @@ enum TelegramBatch {
           config.websiteDataStore = try TelegramWeb.store(proxy: await session.privacySettings().proxy)
           config.preferences.javaScriptCanOpenWindowsAutomatically = false
           config.mediaTypesRequiringUserActionForPlayback = .all
-          #if os(iOS)
           config.allowsInlineMediaPlayback = true
-          #endif
           try Task.checkCancellation()
           loading = true
           failed = false

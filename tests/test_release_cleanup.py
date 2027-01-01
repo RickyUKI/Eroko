@@ -94,7 +94,9 @@ class ReleaseFlow(unittest.TestCase):
             z.writestr("Payload/Eroko.app/Info.plist", props(self.cur))
             z.writestr("Payload/Eroko.app/Eroko", b"test program")
         pair(self.test_ipa)
-        project(self.root / "clients/apple", ["ios-arm64", "ios-arm64-simulator", "macos-arm64"])
+        project(self.root / "clients/apple", ["ios-arm64", "ios-arm64-simulator"])
+        self.config = put(self.root / "clients/apple/Eroko.xcconfig",
+                          b"SUPPORTED_PLATFORMS = iphoneos iphonesimulator\n")
         for name in ["Cargo.lock", "tools/package_apple.sh", "tools/build_apple_core.py",
                      "clients/apple/Eroko.xcodeproj/project.pbxproj"]:
             put(self.root / name)
@@ -349,6 +351,32 @@ class ReleaseFlow(unittest.TestCase):
         put(self.cur.inputs(self.root)[0] / "Eroko", b"changed")
         with self.assertRaises(RuntimeError):
             self.execute()
+        self.assert_untouched()
+
+    def test_declared_mac_target_requires_its_own_library_before_publish(self):
+        put(self.config, b"SUPPORTED_PLATFORMS = iphoneos iphonesimulator macosx // desktop\n")
+        self.remote.versions.return_value = self.order[1:]
+        with self.assertRaises(FileNotFoundError):
+            self.execute("publish")
+        self.remote.publish.assert_not_called()
+        self.assert_untouched()
+        project(self.config.parent, ["macos-arm64"])
+        c.dependencies(self.root)
+
+    def test_missing_simulator_headers_block_cleanup(self):
+        framework = self.config.parent / "Generated/park_ffiFFI.xcframework"
+        (framework / "ios-arm64-simulator/Headers/park_ffiFFI.h").unlink()
+        with self.assertRaises(FileNotFoundError):
+            self.execute()
+        self.assert_untouched()
+
+    def test_unresolved_or_partial_targets_cannot_reduce_checks(self):
+        for settings in (b"// no declaration", b"SUPPORTED_PLATFORMS = iphoneos",
+                         b"SUPPORTED_PLATFORMS = $(inherited) iphoneos iphonesimulator",
+                         self.config.read_bytes() + b"SUPPORTED_PLATFORMS[sdk=*] = macosx"):
+            with self.subTest(settings=settings), self.assertRaises(RuntimeError):
+                put(self.config, settings)
+                self.execute()
         self.assert_untouched()
 
     def test_changed_history_and_unavailable_release_are_retained(self):

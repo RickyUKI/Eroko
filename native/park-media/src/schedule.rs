@@ -40,7 +40,7 @@ struct Completion {
 }
 impl Completion {
     fn publish(&self, value: Output) {
-        *self.result.lock().unwrap() = Some(value);
+        *self.result.lock().unwrap_or_else(|e| e.into_inner()) = Some(value);
         self.ready.notify_all();
     }
 }
@@ -141,10 +141,13 @@ impl Recent {
         self.recency.push_back(key.clone());
         self.files.insert(key, asset);
         while self.files.len() > CACHE_ITEMS || self.bytes > CACHE_BYTES {
-            let oldest = self.recency.pop_front().expect("cache index");
-            let removed = self.files.remove(&oldest).expect("cache value");
-            self.bytes -= removed.temporary_bytes();
-            retired.push(removed);
+            let Some(oldest) = self.recency.pop_front() else {
+                break;
+            };
+            if let Some(removed) = self.files.remove(&oldest) {
+                self.bytes = self.bytes.saturating_sub(removed.temporary_bytes());
+                retired.push(removed);
+            }
         }
         retired
     }
@@ -267,12 +270,15 @@ impl ImagePool {
             state: Mutex::new(state),
         })
     }
+    fn lock_state(&self) -> std::sync::MutexGuard<'_, Dispatcher> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
     pub fn set_per_host(self: &Arc<Self>, limit: usize) {
-        self.state.lock().unwrap().limits.per_host = limit.max(1);
+        self.lock_state().limits.per_host = limit.max(1);
         self.dispatch();
     }
     pub fn invalidate(&self, key: &ImageKey, asset: &Arc<ImageAsset>) {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.lock_state();
         if state
             .cache
             .files
@@ -292,7 +298,7 @@ impl ImagePool {
         let lane = priority as usize;
         let mut action: Option<Action> = Some(Box::new(action));
         let signal = loop {
-            let mut state = self.state.lock().unwrap();
+            let mut state = self.lock_state();
             let Some(asset) = state.cache.touch(&key) else {
                 break state.subscribe(&key, lane, route, &mut action);
             };
@@ -320,7 +326,7 @@ impl ImagePool {
 
     fn dispatch(self: &Arc<Self>) {
         loop {
-            let job = self.state.lock().unwrap().reserve(self.max);
+            let job = self.lock_state().reserve(self.max);
             let Some((reservation, action)) = job else {
                 return;
             };
@@ -343,8 +349,7 @@ impl ImagePool {
                             .map(Arc::new)
                         };
                         pool.finish(&ticket, result);
-                        let Some((reservation, action)) =
-                            pool.state.lock().unwrap().reserve(pool.max)
+                        let Some((reservation, action)) = pool.lock_state().reserve(pool.max)
                         else {
                             return;
                         };
@@ -360,7 +365,7 @@ impl ImagePool {
     }
 
     fn finish(&self, ticket: &Reservation, result: Output) {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.lock_state();
         state.limits.release(&ticket.route);
         let current = state
             .requests
@@ -393,7 +398,7 @@ impl ImageTicket {
             if cancelled() {
                 return Err(Error::Cancelled);
             }
-            let guard = self.signal.result.lock().unwrap();
+            let guard = self.signal.result.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(result) = guard.as_ref() {
                 return result.clone();
             }
@@ -401,14 +406,14 @@ impl ImageTicket {
                 self.signal
                     .ready
                     .wait_timeout(guard, Duration::from_millis(12))
-                    .unwrap(),
+                    .unwrap_or_else(|e| e.into_inner()),
             );
         }
     }
 }
 impl Drop for ImageTicket {
     fn drop(&mut self) {
-        let retired = self.pool.state.lock().unwrap().unsubscribe(self);
+        let retired = self.pool.lock_state().unsubscribe(self);
         if let Some(demand) = retired {
             demand.token.cancel();
         }

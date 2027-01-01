@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 340" width="1200" height="340" role="img" aria-labelledby="title desc">
-  <title id="title">Eroko · iPhone, iPad and Mac</title>
+  <title id="title">Eroko · iPhone, iPad</title>
   <desc id="desc">The Eroko mark above a mountain lake at sunset, inspired by the sample artwork in the library.</desc>
   <defs>
     <clipPath id="card"><rect width="1200" height="340" rx="32"/></clipPath>
@@ -60,7 +60,7 @@
     </g>
     <g font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">
       <text x="225" y="174" font-size="102" font-weight="700" letter-spacing="-2" fill="#fff">Eroko</text>
-      <text x="232" y="211" font-size="22" letter-spacing="2.1" font-weight="500" fill="#d7d4ff">iPhone · iPad · Mac</text>
+      <text x="232" y="211" font-size="22" letter-spacing="2.1" font-weight="500" fill="#d7d4ff">iPhone · iPad</text>
     </g>
   </g>
 </svg>

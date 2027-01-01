@@ -199,7 +199,13 @@ impl ProgressStore {
     }
 
     pub fn save_preference(&self, name: String, json: String) -> Result<(), StorageError> {
-        let value = serde_json::from_str(&json).map_err(|_| StorageError::InvalidBackup)?;
+        let value: serde_json::Value =
+            serde_json::from_str(&json).map_err(|_| StorageError::InvalidBackup)?;
+        // Null is a reset request only for the optional accent, never a stored value.
+        if name == "seedColor" && value.is_null() {
+            let _gate = recovery::gate(&self.root, true)?;
+            return Ok(backup::reset_seed_color(&self.root)?);
+        }
         if !park_domain::settings::valid(&name, &value) {
             return Err(StorageError::InvalidBackup);
         }
@@ -506,5 +512,37 @@ impl ProgressStore {
     ) -> Result<(), StorageError> {
         let _gate = park_storage::recovery::gate(&self.root, true)?;
         Ok(backup::update_work_block(&self.root, uid, expected, value)?)
+    }
+}
+
+#[test]
+fn accent_reset_removes_only_seed_color() {
+    park_storage::privacy::install(vec![7; 32]).unwrap();
+    let support = tempfile::tempdir().unwrap();
+    let store = ProgressStore::open_library(support.path().to_string_lossy().into_owned()).unwrap();
+    let save = |key: &str, json: &str| store.save_preference(key.into(), json.into());
+    let settings = || {
+        let bytes = park_storage::privacy::read(&store.root.join("settings.json")).unwrap();
+        serde_json::from_slice::<serde_json::Value>(&bytes).unwrap()
+    };
+    save("themeMode", "2").unwrap();
+    let original = settings();
+    for seed in [0, u32::MAX, 0xFF8A5C9E] {
+        save("seedColor", &seed.to_string()).unwrap();
+        assert_eq!(settings()["seedColor"], seed);
+    }
+    let custom = settings();
+    for (key, json) in [
+        ("themeMode", "null"),
+        ("seedColor", "-1"),
+        ("seedColor", "4294967296"),
+        ("seedColor", "\"null\""),
+    ] {
+        assert!(matches!(save(key, json), Err(StorageError::InvalidBackup)));
+        assert_eq!(settings(), custom);
+    }
+    for _ in 0..2 {
+        save("seedColor", "null").unwrap();
+        assert_eq!(settings(), original);
     }
 }

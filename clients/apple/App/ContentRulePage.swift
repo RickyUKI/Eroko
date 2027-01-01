@@ -61,9 +61,11 @@ private struct AppleRuleConfirmation:Identifiable {
                         flag(g,.strong,"扩大匹配范围",g.strong)
                         DisclosureGroup(tr("普通规则")) {rows(g.ordinary,scope:.preset(g.id,expanded:false))}
                         DisclosureGroup(tr("扩大范围规则")) {rows(g.expanded,scope:.preset(g.id,expanded:true))}
-                        Button(tr("恢复默认标签")) {
+                        Button {
                             confirm=AppleRuleConfirmation(title:"恢复默认标签",detail:tr(g.name)+" · "+tr("将替换此组手动修改的标签，是否继续？"),change:.reset(g.id))
-                        }
+                        } label: {
+                            Label(tr("恢复默认标签"), systemImage: "arrow.counterclockwise")
+                        }.parkNeutralRow()
                     }
                 }
             }
@@ -74,7 +76,7 @@ private struct AppleRuleConfirmation:Identifiable {
     @ViewBuilder private func rows(_ entries:[AppleRuleEntry],scope:AppleRuleScope)->some View {
         Button { editor = AppleRuleDraft(scope: scope, original: nil, aliases: []) } label: {
             Label(tr("添加"), systemImage: "plus.circle.fill")
-        }
+        }.parkSettingsDisclosure()
         ForEach(entries){entry in
             ruleRow(entry.id, detail: tr("{count} 个多语言别名").replacingOccurrences(of:"{count}",with:String(entry.aliases.count)), edit: {
                 editor=AppleRuleDraft(scope:scope,original:entry.id,aliases:entry.aliases)
@@ -90,7 +92,7 @@ private struct AppleRuleConfirmation:Identifiable {
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
             : AnyLayout(HStackLayout(spacing: 12))
         let summary = VStack(alignment: .leading, spacing: 4) {
-            Text(verbatim: title)
+            Text(verbatim: title).foregroundStyle(.primary)
             Text(verbatim: detail).font(.footnote).foregroundStyle(.secondary)
         }
         .multilineTextAlignment(.leading)

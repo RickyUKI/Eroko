@@ -110,7 +110,7 @@ private extension SiteAccountState {
                 Spacer()
                 if checking { ProgressView() }
               }
-            }.parkListRow()
+            }.parkNeutralRow().parkListRow()
           } footer: {
             Text(tr("仅显示已启用且支持账号的站点"))
           }
@@ -179,13 +179,13 @@ private extension SiteAccountState {
       HStack(spacing: 12) {
         ParkSiteAvatar(key: site.key, name: site.name ?? site.key, brandColor: site.brandColor, size: 32)
         VStack(alignment: .leading, spacing: 3) {
-          Text(site.name ?? site.key).font(.body.weight(.medium))
+          Text(site.name ?? site.key).font(.body).foregroundStyle(.primary)
           Label(tr(display), systemImage: telegram ? "paperplane" :
                   (!site.canSignIn ? "info.circle" : (uncheckedWeb ? "safari" : status.symbol)))
             .font(.subheadline).foregroundStyle(telegram ? Color.secondary : status.tint)
         }.fixedSize(horizontal: false, vertical: true)
         Spacer(minLength: 4)
-        Image(systemName: "chevron.forward").font(.footnote.bold()).foregroundStyle(.secondary).accessibilityHidden(true)
+        Image(systemName: "chevron.forward").font(.footnote.bold()).foregroundStyle(.tertiary).accessibilityHidden(true)
       }.contentShape(Rectangle())
     }.buttonStyle(.plain).parkListRow(.large).accessibilityIdentifier("site-account-" + site.key)
   }
@@ -268,6 +268,7 @@ private extension SiteAccountState {
   @State private var clearingTelegram = false
   @State private var confirmingSignOut = false
   @State private var values = [String: String]()
+  @State private var bundledUpdate: ProgressSession.SiteReview?
   @State private var editing: PluginOption?
   @State private var draft = ""
   @State private var attempt = 0
@@ -305,8 +306,13 @@ private extension SiteAccountState {
     .opacity(obscured ? 0 : 1).accessibilityHidden(obscured)
     .task(id: attempt) {
       await model.load(session, library: library, key: site.key, locale: locale, management: management)
-      guard !Task.isCancelled, let loaded = model.settings, let form = loaded.login else { return }
-      if openLogin, site.key != "telegram", form.canOpenWebLogin { webLogin = true }
+      guard !Task.isCancelled, let loaded = model.settings else { return }
+      if openLogin, site.key != "telegram", loaded.login?.canOpenWebLogin == true { webLogin = true }
+      if !accountOnly, !openLogin, site.key == "konachan" {
+        let update = try? await session.bundledSiteUpdate(library, key: site.key, allowPersonalKonachan: true)
+        guard !Task.isCancelled else { return }
+        bundledUpdate = update
+      }
     }
     .onDisappear { model.cancel(); values = [:]; draft = "" }
   }
@@ -383,20 +389,20 @@ private extension SiteAccountState {
     Section {
       Button { telegramMode = .phone } label: {
         Label(tr("手机号登录"), systemImage: "phone").frame(maxWidth: .infinity, alignment: .leading)
-      }.accessibilityIdentifier("telegram-phone").parkListRow()
+      }.parkSettingsDisclosure().accessibilityIdentifier("telegram-phone")
       Button { telegramMode = .qr } label: {
         Label(tr("扫码登录"), systemImage: "qrcode").frame(maxWidth: .infinity, alignment: .leading)
-      }.accessibilityIdentifier("telegram-qr").parkListRow()
+      }.parkSettingsDisclosure().accessibilityIdentifier("telegram-qr")
       if hasTelegramData {
         Button { telegramMode = .joined } label: {
           Label(tr("已加入的频道"), systemImage: "list.bullet")
-        }.parkListRow()
+        }.parkSettingsDisclosure()
         Button { telegramMode = .browse } label: {
           Label(tr("打开 Telegram"), systemImage: "paperplane")
-        }.parkListRow()
+        }.parkSettingsDisclosure()
         Button(role: .destructive) { clearingTelegram = true } label: {
           Label(tr("清除此设备的网页登录"), systemImage: "rectangle.portrait.and.arrow.right")
-        }.parkListRow()
+        }.parkDestructiveRow().parkListRow()
       }
     } header: {
       Text(tr("Telegram 网页登录")).textCase(nil)
@@ -466,15 +472,15 @@ private extension SiteAccountState {
               Label(tr(model.state == .expired ? "重新登录" : (form.canOpenWebLogin ? "网页登录" : "登录")),
                     systemImage: form.canOpenWebLogin ? "safari" : "person.crop.circle")
             }
+            .parkSettingsDisclosure()
             .accessibilityIdentifier(form.canOpenWebLogin ? "site-web-login" : "site-special-login")
-            .parkListRow()
           }
         }
         if model.state == .signedIn || model.state == .expired || model.state == .checkFailed ||
             (!settings.checksAccount && form.canOpenWebLogin && model.state != .signedOut) {
           Button(role: .destructive) { confirmingSignOut = true } label: {
             Label(tr("退出登录"), systemImage: "rectangle.portrait.and.arrow.right")
-          }.parkListRow()
+          }.parkDestructiveRow().parkListRow()
         }
       }
     }
@@ -511,7 +517,11 @@ private extension SiteAccountState {
                       Text(model.options?.configured.contains(option.key) == true ? "••••••" : tr("未设置"))
                     } else if let choice = option.values?.first(where: { $0.value == value }) {
                       Text(settings.localized(choice.label))
-                    } else if let text = value?.fieldText, !text.isEmpty { Text(text) }
+                    } else if let text = value?.fieldText, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                      Text(verbatim: text)
+                    } else {
+                      Text(tr("未设置"))
+                    }
                     Image(systemName: option.isPrivate ? "lock.fill" : "chevron.forward")
                       .font(.footnote.bold()).accessibilityHidden(true)
                   }.foregroundStyle(.secondary).multilineTextAlignment(.trailing)
@@ -524,8 +534,9 @@ private extension SiteAccountState {
           }
         }
       }
-      if !accountOnly && site.key == "konachan" {
-        BundledSiteUpdateButton(session: session, library: library, key: site.key, tr: tr, offerSwitch: true) {
+      if let bundledUpdate, bundledUpdate.id == site.key {
+        BundledSiteUpdateAction(session: session, library: library, offer: bundledUpdate, tr: tr, offerSwitch: true) {
+          self.bundledUpdate = nil
           changed?()
           attempt += 1
         }
@@ -563,9 +574,7 @@ private extension SiteAccountState {
           } else { TextField("", text: binding).accessibilityLabel(name) }
         }
         .privacySensitive()
-        #if os(iOS)
         .textInputAutocapitalization(.never)
-        #endif
       }
       Button {
         guard form.accepts(values) else { return }
@@ -587,8 +596,8 @@ private extension SiteAccountState {
     let title = settings.localized(option.label ?? option.key)
     return Form {
       if option.type == "select" {
-        Section {
-          ForEach(option.values ?? [], id: \.value) { choice in
+        if let choices = option.values, !choices.isEmpty {
+          ForEach(choices, id: \.value) { choice in
             Button { save(option, choice.value) } label: {
               HStack {
                 Text(settings.localized(choice.label))
@@ -599,14 +608,12 @@ private extension SiteAccountState {
               }.frame(minHeight: 44).contentShape(Rectangle())
             }.buttonStyle(.plain).parkListRow()
           }
-        } header: {
-          #if os(macOS)
-          Text(title)
-          #endif
+        } else {
+          Text(tr("暂无内容")).foregroundStyle(.secondary)
         }
       } else {
         if option.isPrivate {
-          SecureField(title, text: $draft, prompt: Text("")).privacySensitive()
+          SecureField(title, text: $draft).privacySensitive()
         } else {
           TextField(title, text: $draft, prompt: Text(tr("未设置")))
         }

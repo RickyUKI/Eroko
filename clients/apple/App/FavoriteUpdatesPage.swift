@@ -52,7 +52,6 @@ import SwiftUI
   let tr: (String) -> String
   let back: () -> Void
   @Environment(DownloadQueue.self) private var downloads
-  @Environment(\.colorScheme) private var scheme
   @Environment(\.sizeCategory) private var size
   @State private var model = FavoriteUpdateModel()
   @State private var category: Int64?
@@ -114,8 +113,8 @@ import SwiftUI
               Text(tr("全部")).tag(nil as Int64?)
               ForEach(data.categories) { group in Text(group.name).tag(Optional(group.id)) }
             } label: {
-              Label(tr("分类"), systemImage: "folder")
-            }.pickerStyle(.menu).disabled(model.busy).parkListRow()
+              Label(tr("分类"), systemImage: "folder").foregroundStyle(.primary)
+            }.parkSettingPicker().disabled(model.busy).parkListRow()
             if model.busy {
               HStack(spacing: ParkGap.m) {
                 ProgressView()
@@ -123,12 +122,12 @@ import SwiftUI
                 Spacer(minLength: 0)
                 Button { model.cancel() } label: {
                   Text(tr("取消")).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
-                }.buttonStyle(.borderless)
+                }.buttonStyle(.borderless).parkNeutralRow()
               }.parkListRow()
             } else {
               Button(action: check) {
                 Label(tr(model.failedCheck ? "重试" : "检查更新"), systemImage: "arrow.clockwise")
-              }.parkListRow().accessibilityIdentifier("library-update-check")
+              }.parkNeutralRow().parkListRow().accessibilityIdentifier("library-update-check")
             }
           }
           if !model.busy && model.failedCheck {
@@ -151,9 +150,9 @@ import SwiftUI
         if model.failed && !model.failedCheck {
           Button { revision += 1 } label: {
             Label(tr("重试"), systemImage: "arrow.clockwise")
-          }
+          }.parkNeutralRow().parkListRow()
         }
-      }.parkInsetList().tint(NextTheme.tint(scheme))
+      }.parkInsetList()
     }.nextCanvas()
   }
 
@@ -173,7 +172,7 @@ import SwiftUI
                 ForEach(Array(Set([0, 6, 12, 24, 48, 168, hours])).sorted(), id: \.self) { item in
                   Text(item == 0 ? tr("关闭") : tr("每 {hours} 小时").replacingOccurrences(of: "{hours}", with: String(item))).tag(item)
                 }
-              }.disabled(model.busy)
+              }.parkSettingPicker().disabled(model.busy)
               ForEach(FavoriteFilter.allCases, id: \.self) { filter in
                 Toggle(tr(label(filter)), isOn: Binding(get: { prefs.enabled(filter) }, set: { value in
                   run { try await session.setFavoriteFilter(filter, enabled: value) }

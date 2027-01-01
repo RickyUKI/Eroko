@@ -1,11 +1,7 @@
 import ParkCore
 import SwiftUI
 import ImageIO
-#if os(macOS)
-import AppKit
-#else
 import UIKit
-#endif
 
 extension Notification.Name {
   static let parkSiteOrderChanged = Notification.Name("ParkSiteOrderChanged")
@@ -234,7 +230,7 @@ enum InstalledSources {
           }.multilineTextAlignment(.leading)
           Spacer(minLength: 0)
         }.frame(maxWidth: .infinity, minHeight: 50, alignment: .leading).contentShape(Rectangle())
-      }.buttonStyle(.plain).contextMenu { options(for: site) }
+      }.buttonStyle(.plain).parkContextMenu { options(for: site) }
       Menu { options(for: site) } label: { ParkControlIcon(symbol: "ellipsis") }
         .buttonStyle(.plain).accessibilityLabel(tr("更多") + " · " + (site.name ?? site.key))
     }.padding(.vertical, 12).padding(.leading, 15).padding(.trailing, 7)
@@ -247,7 +243,7 @@ enum InstalledSources {
       Button { searchOnly = true; chosen = site } label: { Label(tr("搜索"), systemImage: "magnifyingglass") }
     }
     if site.key != "telegram" {
-      Toggle(tr("显示该站点的作品并自动加载"), isOn: Binding(get: { !hidden.contains(site.key) }, set: { value in
+      Toggle(isOn: Binding(get: { !hidden.contains(site.key) }, set: { value in
         guard !changingVisibility else { return }
         changingVisibility = true
         Task {
@@ -255,7 +251,8 @@ enum InstalledSources {
           do { hidden = Set(try await session.setHomeSite(site.key, visible: value)) }
           catch { problem = "保存失败，请重试" }
         }
-      })).disabled(changingVisibility)
+      })) { Label(tr("显示该站点的作品并自动加载"), systemImage: "photo.on.rectangle") }
+        .disabled(changingVisibility)
     }
   }
 }
@@ -270,7 +267,7 @@ struct DiscoveryTab: View {
       VStack(spacing: 7) {
         Text(title).font(.body.weight(selected ? .bold : .medium)).lineLimit(1)
           .foregroundStyle(selected ? Color.primary : Color.secondary)
-        Capsule().fill(selected ? NextTheme.accent : Color.clear).frame(height: 3)
+        Capsule().fill(.tint).frame(height: 3).opacity(selected ? 1 : 0)
       }.fixedSize(horizontal: true, vertical: false).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
     }.buttonStyle(.plain).accessibilityAddTraits(selected ? .isSelected : [])
   }
@@ -304,8 +301,10 @@ struct DiscoveryTab: View {
             .accessibilityIdentifier("reference-keyword")
           ParkSearchSubmit(title: tr("搜索"), action: submit)
         }.padding(.horizontal, ParkGap.page)
-        List(sites) { site in Button(site.name ?? site.key) { source = site } }.parkInsetList()
-      }.parkCanvas()
+        List(sites) { site in
+          Button(site.name ?? site.key) { source = site }.parkSettingsDisclosure()
+        }.parkInsetList()
+      }.nextCanvas()
     } destination: {
       if let keyword {
         AggregateSearchPage(session: session, locale: locale, incognito: incognito, tr: tr,
@@ -357,7 +356,7 @@ struct DiscoveryTab: View {
                           message: failure, retry: { attempt += 1 }).padding(.horizontal, ParkGap.page)
         } else { ProgressView(tr("加载中…")).frame(maxWidth: .infinity, minHeight: 200) }
       }.parkScroll()
-    }.parkCanvas(ParkTone.iris).task(id: attempt) {
+    }.nextCanvas().task(id: attempt) {
       failure = nil
       do {
         let result = try await prompt.perform { ticket in
@@ -381,7 +380,7 @@ struct DiscoveryTab: View {
     VStack(alignment: .leading, spacing: 8) {
       if let board {
         HStack(spacing: 8) {
-          Image(systemName: "trophy.fill").foregroundStyle(ParkTone.tangerine).accessibilityHidden(true)
+          Image(systemName: "trophy.fill").foregroundStyle(ParkTone.Symbol.tangerine).accessibilityHidden(true)
           Text(verbatim: board).foregroundStyle(.secondary)
           Spacer(minLength: 0)
           if let rank {
@@ -546,12 +545,7 @@ struct DiscoveryTab: View {
       ParkAdaptiveActions(spacing: 8) {
         if !code.isEmpty {
           Button {
-            #if os(iOS)
             UIPasteboard.general.string = code
-            #elseif os(macOS)
-            NSPasteboard.general.clearContents()
-            NSPasteboard.general.setString(code, forType: .string)
-            #endif
             copied = true
           } label: {
             HStack(spacing: 7) {
@@ -623,11 +617,7 @@ struct DiscoveryTab: View {
                 if !row.tags.isEmpty { Text(row.tags.joined(separator:" · ")).foregroundStyle(.secondary) }
                 ParkAdaptiveActions {
                   Button {
-                    #if os(macOS)
-                    NSPasteboard.general.clearContents();NSPasteboard.general.setString(row.url.absoluteString,forType:.string)
-                    #else
                     UIPasteboard.general.string=row.url.absoluteString
-                    #endif
                     notice=nil;copied=row.id
                   } label: { Text(tr(copied == row.id ? "已复制" : "复制磁链")).frame(maxWidth: .infinity) }
                   Button {
@@ -707,15 +697,11 @@ struct DiscoveryTab: View {
       if urls.isEmpty {
         ParkEmptyState(icon: "photo", title: tr("暂无内容"))
       } else {
-        #if os(iOS)
         TabView(selection: $index) {
           ForEach(urls.indices, id: \.self) { position in
             page(position).tag(position)
           }
         }.tabViewStyle(.page(indexDisplayMode: .never))
-        #else
-        page(index).id(index)
-        #endif
       }
     }.nextCanvas()
   }
@@ -833,7 +819,7 @@ struct DiscoveryTab: View {
     ViewThatFits(in: .horizontal) {
       if typeSize < .xxLarge {
         HStack(spacing: 5) {
-          Image(systemName: symbol).foregroundStyle(NextTheme.tint(scheme)).accessibilityHidden(true)
+          Image(systemName: symbol).foregroundStyle(.primary).accessibilityHidden(true)
           Text(title)
         }.fixedSize()
       }
@@ -948,19 +934,17 @@ struct DiscoveryTab: View {
             Label(tr("删除"), systemImage: "trash")
           }
         } label: {
-          Image(systemName: "ellipsis.circle").font(.title3).frame(width: 44, height: 44)
+          Image(systemName: "ellipsis.circle").font(.title3).foregroundStyle(.secondary).frame(width: 44, height: 44)
             .contentShape(Rectangle())
-        }.buttonStyle(.borderless).tint(NextTheme.tint(scheme)).accessibilityLabel(tr("更多") + " " + row.name)
+        }.buttonStyle(.plain).accessibilityLabel(tr("更多") + " " + row.name)
       }
     }.frame(minHeight: 48)
-    #if os(iOS)
     .swipeActions(edge: .trailing, allowsFullSwipe: true) {
       // Keep the row in place until the user confirms deletion in the alert.
       Button { pendingDeletion = row } label: {
         Label(tr("删除"), systemImage: "trash").labelStyle(.iconOnly)
       }.tint(.red).accessibilityIdentifier("site-delete:" + row.id)
     }
-    #endif
     .disabled(measuring)
   }
 
@@ -1032,11 +1016,11 @@ struct DiscoveryTab: View {
     ForEach(updates) { item in
       Button { pendingUpdate = item } label: {
         VStack(alignment: .leading) {
-          Text(item.name + " · " + item.version).foregroundStyle(NextTheme.tint(scheme))
+          Text(item.name + " · " + item.version).foregroundStyle(.primary)
           Text(tr(item.thirdParty ? "第三方站点" : "官方站点仓库") + " · " + item.host)
-            .font(.footnote).foregroundStyle(NextTheme.muted(scheme))
+            .font(.footnote).foregroundStyle(.secondary)
         }
-      }
+      }.parkSettingsDisclosure()
     }
   }
 
@@ -1052,10 +1036,10 @@ struct DiscoveryTab: View {
             .accessibilityIdentifier("sites-selected-count")
         } else {
           Menu {
-            Button(tr("分类顺序")) { categories = true }
-            Button(tr("测速并自动排序")) { measuring = true }.disabled(rows.isEmpty)
-            if displayOrder.measured { Button(tr("恢复原显示顺序")) { displayOrder.clear() } }
-            Button(tr("恢复站点默认顺序")) { confirm = true }
+            Button(tr("分类顺序"), systemImage: "list.bullet") { categories = true }
+            Button(tr("测速并自动排序"), systemImage: "speedometer") { measuring = true }.disabled(rows.isEmpty)
+            if displayOrder.measured { Button(tr("恢复原显示顺序"), systemImage: "arrow.uturn.backward") { displayOrder.clear() } }
+            Button(tr("恢复站点默认顺序"), systemImage: "arrow.counterclockwise") { confirm = true }
             if !removedSites.isEmpty {
               Menu {
                 ForEach(removedSites) { site in
@@ -1063,7 +1047,7 @@ struct DiscoveryTab: View {
                     .accessibilityIdentifier("site-restore:" + site.id)
                 }
               } label: {
-                Label(tr("恢复已删除的站点"), systemImage: "arrow.uturn.backward")
+                Label(tr("恢复已删除的站点"), systemImage: "trash.slash")
               }
             }
           } label: { ParkControlIcon(symbol: "ellipsis") }
@@ -1106,7 +1090,7 @@ struct DiscoveryTab: View {
             })) {
               HStack(spacing: 12) {
                 Image(systemName: "arrow.triangle.2.circlepath").font(.title3.weight(.medium))
-                  .foregroundStyle(NextTheme.tint(scheme)).frame(width: 32).accessibilityHidden(true)
+                  .foregroundStyle(.secondary).frame(width: 32).accessibilityHidden(true)
                 Text(tr("自动检查"))
               }
             }.disabled(measuring).parkListRow()
@@ -1116,7 +1100,7 @@ struct DiscoveryTab: View {
             Section(header: Text(tr("添加站点"))) {
               if !linkKeys.isEmpty, let url = repository.first?.repositoryUrl {
                 Text(linkKeys.joined(separator: " · ")).font(.caption)
-                Button(tr("关联已安装站点并检查更新")) {
+                Button {
                   Task {
                     await update {
                       try await session.linkSites(library, address: url, keys: linkKeys)
@@ -1124,14 +1108,16 @@ struct DiscoveryTab: View {
                     }
                     if !failed { checkUpdates() }
                   }
-                }
+                } label: {
+                  Label(tr("关联已安装站点并检查更新"), systemImage: "link")
+                }.parkNeutralRow()
               }
               ForEach(repository) { site in
                 Button(site.name + " " + (site.version ?? "")) {
                   Task { await update { review = try await session.previewSite(library, site: site) } }
-                }
+                }.parkSettingsDisclosure()
               }
-              Button(tr("取消")) { repository = [] }
+              Button { repository = [] } label: { Label(tr("取消"), systemImage: "xmark") }.parkNeutralRow()
             }
           }
         }
@@ -1153,7 +1139,7 @@ struct DiscoveryTab: View {
           checkUpdates()
           await updater.waitForCheck()
         }
-    }.parkCanvas(ParkTone.iris).disabled(busy)
+    }.nextCanvas().disabled(busy)
     .onDisappear { updater.cancel() }
     .sheet(item: $editingSite) { site in
       SiteSettingsPage(session: session, library: library, managed: site, locale: locale, tr: tr)
@@ -1364,7 +1350,7 @@ struct DiscoveryTab: View {
           if rows != updated { save(updated) }
         }
       }.parkInsetList()
-    }.parkCanvas(ParkTone.iris)
+    }.nextCanvas()
     .disabled(saving).interactiveDismissDisabled(saving)
     .task(id: retry) {
       do {
@@ -1418,43 +1404,63 @@ enum SourceResultsMerge {
   var offerSwitch = false
   let updated: () -> Void
   @State private var offer: ProgressSession.SiteReview?
+
+  var body: some View {
+    VStack {
+      if let offer, offer.id == key {
+        BundledSiteUpdateAction(session: session, library: library, offer: offer, tr: tr, offerSwitch: offerSwitch) {
+          self.offer = nil
+          updated()
+        }
+      }
+    }.task(id: key) {
+      let update = try? await session.bundledSiteUpdate(library, key: key, allowPersonalKonachan: offerSwitch)
+      guard !Task.isCancelled else { return }
+      offer = update
+    }
+  }
+}
+
+/// A list row must only exist when a concrete update is available.
+@MainActor struct BundledSiteUpdateAction: View {
+  let session: ProgressSession
+  let library: SourceLibrary
+  let offer: ProgressSession.SiteReview
+  let tr: (String) -> String
+  let offerSwitch: Bool
+  let updated: () -> Void
   @State private var confirming = false
   @State private var installing = false
   @State private var failed = false
 
   var body: some View {
     VStack(spacing: 8) {
-      if let offer {
-        let action = tr(offerSwitch ? "改用内置版本" : "更新")
-        Button { confirming = true } label: {
-          Label(action + " · " + offer.name + " " + offer.version, systemImage: "arrow.down.circle")
-            .multilineTextAlignment(.center)
-        }.parkPrimary().disabled(installing).accessibilityIdentifier("site-bundled-update")
-        .alert(action, isPresented: $confirming) {
-          Button(tr("取消"), role: .cancel) {}
-          Button(action) {
-            installing = true
-            failed = false
-            Task {
-              defer { installing = false }
-              do {
-                try await session.installSite(library, review: offer)
-                HomePreviewCache.clear(site: key)
-                NotificationCenter.default.post(name: .parkHomeSiteVisibilityChanged, object: key)
-                self.offer = nil
-                updated()
-              } catch { failed = true }
-            }
-          }.accessibilityIdentifier("confirm-bundled-update")
-        } message: {
-          let note = offerSwitch ? [tr("将替换当前插件，并改用内置站点的更新来源。")] : []
-          Text((note + [tr("内置站点") + " · " + offer.name + " " + offer.version] + offer.domains).joined(separator: "\n"))
-        }
+      let action = tr(offerSwitch ? "改用内置版本" : "更新")
+      Button { confirming = true } label: {
+        Label(action + " · " + offer.name + " " + offer.version, systemImage: "arrow.down.circle")
+          .multilineTextAlignment(.center)
+      }.parkPrimary().disabled(installing).accessibilityIdentifier("site-bundled-update")
+      .alert(action, isPresented: $confirming) {
+        Button(tr("取消"), role: .cancel) {}
+        Button(action) {
+          installing = true
+          failed = false
+          Task {
+            defer { installing = false }
+            do {
+              try await session.installSite(library, review: offer)
+              HomePreviewCache.clear(site: offer.id)
+              NotificationCenter.default.post(name: .parkHomeSiteVisibilityChanged, object: offer.id)
+              updated()
+            } catch { failed = true }
+          }
+        }.accessibilityIdentifier("confirm-bundled-update")
+      } message: {
+        let note = offerSwitch ? [tr("将替换当前插件，并改用内置站点的更新来源。")] : []
+        Text((note + [tr("内置站点") + " · " + offer.name + " " + offer.version] + offer.domains).joined(separator: "\n"))
       }
       if installing { ProgressView() }
       if failed { Text(tr("官方站点更新失败")).font(.callout).foregroundStyle(.secondary) }
-    }.task(id: key) {
-      offer = try? await session.bundledSiteUpdate(library, key: key, allowPersonalKonachan: offerSwitch)
     }
   }
 }

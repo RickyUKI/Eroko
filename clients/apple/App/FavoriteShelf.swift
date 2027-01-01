@@ -3,11 +3,7 @@ import SwiftUI
 
 private extension View {
     @ViewBuilder func shelfSheetSize() -> some View {
-        #if os(macOS)
-        self.frame(minWidth: 480, minHeight: 300)
-        #else
         self
-        #endif
     }
 }
 
@@ -56,7 +52,7 @@ private extension View {
                                     Button(tr("下移")) { move(row.id, by: 1) }.disabled(row.id == rows.last?.id)
                                     Button(tr("删除"), role: .destructive) { target = row; deleting = true }
                                 } label: { ParkControlIcon(symbol: "ellipsis.circle") }
-                                .buttonStyle(.plain).menuIndicator(.hidden).foregroundStyle(Color.accentColor)
+                                .buttonStyle(.plain).menuIndicator(.hidden).foregroundStyle(.secondary)
                                 .accessibilityLabel(tr("更多") + " · " + row.name)
                                 .accessibilityIdentifier("category-menu-\(row.id)-\(row.name)")
                             }.parkListRow(.large)
@@ -67,7 +63,7 @@ private extension View {
             else { Button(tr("重试")) { revision += 1 }.parkSecondary().controlSize(.large).padding(.horizontal, ParkGap.page) }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .parkCanvas(ParkTone.iris)
+        .nextCanvas()
         .disabled(busy)
         .task(id: revision) {
             do {
@@ -156,7 +152,7 @@ private extension View {
     }
 
     var body: some View {
-        ErokoSheet(title: tr("迁移到其他站点"), closeTitle: tr("取消"), close: cancel, edgeBack: goBack) {
+        ErokoSheet(title: tr("迁移到其他站点"), closeTitle: tr("取消"), close: cancel, edgeBack: goBack, utilityActions: true) {
             if site != nil { Button(tr("返回"), action: goBack) }
         } content: {
             List {
@@ -175,21 +171,27 @@ private extension View {
                         }
                     }
                     Section {
-                        Button(tr("复制")) { apply(site, choice, remove: false) }
-                        Button(tr("迁移")) { apply(site, choice, remove: true) }
+                        Button { apply(site, choice, remove: false) } label: {
+                            Label(tr("复制"), systemImage: "doc.on.doc")
+                        }.parkNeutralRow()
+                        Button { apply(site, choice, remove: true) } label: {
+                            Label(tr("迁移"), systemImage: "arrow.right.arrow.left")
+                        }.parkNeutralRow()
                     }
                 } else if let site {
                     Section(site.name ?? site.key) {
                         ParkSearchField(title: tr("搜索"), text: $term, clearTitle: tr("清空"), embedded: true) {
                             if !term.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { request += 1 }
                         }.parkListRow()
-                        Button(tr("搜索")) { request += 1 }
+                        Button { request += 1 } label: {
+                            Label(tr("搜索"), systemImage: "magnifyingglass")
+                        }.parkNeutralRow()
                             .disabled(term.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     }
                     if let results {
                         if results.isEmpty { Text(tr("没有找到")) }
                         ForEach(results) { row in
-                            Button(row.title) { choice = row; failed = false }
+                            Button(row.title) { choice = row; failed = false }.parkSettingsDisclosure()
                         }
                     }
                 } else if let sites {
@@ -197,7 +199,7 @@ private extension View {
                     ForEach(sites) { target in
                         Button(target.name ?? target.key) {
                             site = target; term = work.title; request += 1
-                        }
+                        }.parkSettingsDisclosure()
                     }
                 }
             }.parkInsetList().scrollDismissesKeyboard(.interactively)
@@ -501,7 +503,7 @@ private struct ShelfResult: Sendable {
                     Text(work.source == "local" ? tr("本地") : work.source).lineLimit(size.isAccessibilityCategory ? nil : 1)
                 }
                 if display.badgeDownloaded && info?.downloaded == true {
-                    Image(systemName: "arrow.down.circle.fill").foregroundStyle(NextTheme.tint(scheme))
+                    Image(systemName: "arrow.down.circle.fill").foregroundStyle(ParkTone.Symbol.accent)
                         .accessibilityLabel(Text(tr("已下载")))
                 }
             }.font(.caption).foregroundStyle(.secondary)
@@ -516,7 +518,7 @@ private struct ShelfResult: Sendable {
         Button(action: viewChapters) {
             Image(systemName: "list.bullet.rectangle").font(.system(size: 18, weight: .semibold))
                 .frame(width: 44, height: 44).contentShape(Rectangle())
-        }.buttonStyle(.plain).foregroundStyle(NextTheme.tint(scheme))
+        }.buttonStyle(.plain).foregroundStyle(.primary)
             .accessibilityLabel(Text(tr("下载的章节") + " " + work.title))
     }
 
@@ -548,7 +550,7 @@ private struct ShelfResult: Sendable {
                 chapterButton.parkGlass(in: Circle(), interactive: true).padding(4)
             }
         }
-        .contextMenu {
+        .parkContextMenu {
             Button(action: toggle) { Label(tr("批量选择"), systemImage: "checkmark.circle") }
             if offline && !selecting {
                 Button(action: viewChapters) { Label(tr("下载的章节"), systemImage: "arrow.down.circle") }
@@ -991,12 +993,12 @@ enum DownloadTileAction: Equatable {
                 Picker(tr("分类"), selection: $categoryDraft) {
                     Text(tr("全部分类")).tag(nil as Int64?)
                     ForEach(options.categories, id: \.id) { Text($0.name).tag(Optional($0.id)) }
-                }.pickerStyle(.menu).accessibilityIdentifier("shelf-category")
+                }.parkSettingPicker().accessibilityIdentifier("shelf-category")
                 Picker(tr("媒体类型"), selection: $draft.libraryFilterKind) {
                     ForEach(["all","comic","novel","video","voice","game","article"], id: \.self) { key in
                         Text(tr(["all":"全部","comic":"漫画","novel":"小说","video":"视频","voice":"音声","game":"游戏","article":"文章"][key] ?? key)).tag(key)
                     }
-                }
+                }.parkSettingPicker()
                 if !sources.isEmpty {
                     Section(header: Text(tr("站点"))) {
                         ForEach(sources, id: \.self) { source in
@@ -1014,19 +1016,19 @@ enum DownloadTileAction: Equatable {
                         ForEach(["added","title","read","updated"], id: \.self) { key in
                             Text(tr(["added":"添加时间","title":"标题","read":"最近阅读","updated":"最近更新"][key] ?? "")).tag(key)
                         }
-                    }
+                    }.parkSettingPicker()
                     Toggle(tr("升序"), isOn: $draft.librarySortAsc)
                 }
                 Section {
                     Picker(tr("每行封面数"), selection: $draft.gridColumns) {
                         Text(tr("自动")).tag(0)
                         ForEach([2, 3, 4], id: \.self) { Text(String($0)).tag($0) }
-                    }.pickerStyle(.menu).accessibilityIdentifier("shelf-grid-columns")
+                    }.parkSettingPicker().accessibilityIdentifier("shelf-grid-columns")
                     Toggle(tr("站点图标"), isOn: $draft.badgeSource)
                     Toggle(tr("未读数徽标"), isOn: $draft.badgeUnread)
                     Toggle(tr("已下载徽标"), isOn: $draft.badgeDownloaded)
                 }
-                Button(tr("重置")) {
+                Button {
                     searchDraft = ""
                     categoryDraft = nil
                     draft.libraryFilterDownloaded = false
@@ -1035,7 +1037,9 @@ enum DownloadTileAction: Equatable {
                     draft.libraryFilterSources = []
                     draft.librarySort = "added"
                     draft.librarySortAsc = false
-                }
+                } label: {
+                    Label(tr("重置"), systemImage: "arrow.counterclockwise")
+                }.parkNeutralRow()
             }.formStyle(.grouped).parkListSpacing().scrollContentBackground(.hidden)
                 .scrollDismissesKeyboard(.interactively)
         }.shelfSheetSize().disabled(working).interactiveDismissDisabled()
@@ -1060,20 +1064,24 @@ enum DownloadTileAction: Equatable {
             List {
                 Section {
                     TextField(tr("新建分类"), text: $name)
-                    Button(tr("新建分类")) {
+                    Button {
                         working = true
                         Task {
                             defer { working = false }
                             do { try await session.nameShelfCategory(name); await options.refresh(session); name = ""; failed = false }
                             catch { failed = true }
                         }
-                    }.disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    } label: {
+                        Label(tr("新建分类"), systemImage: "folder.badge.plus")
+                    }.parkNeutralRow().disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     if failed { Text(tr("保存失败，请重试")).foregroundStyle(.red) }
                 }
-                Section {
-                    ForEach(options.categories, id: \.id) { row in
-                        Button { apply(.addCategory(id: row.id)) } label: {
-                            Label(row.name, systemImage: "folder")
+                if !options.categories.isEmpty {
+                    Section {
+                        ForEach(options.categories, id: \.id) { row in
+                            Button { apply(.addCategory(id: row.id)) } label: {
+                                Label(row.name, systemImage: "folder")
+                            }.parkNeutralRow().parkListRow()
                         }
                     }
                 }

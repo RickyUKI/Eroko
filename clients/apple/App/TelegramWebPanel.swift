@@ -112,9 +112,7 @@ import WebKit
         let config = WKWebViewConfiguration()
         config.websiteDataStore = try TelegramWeb.store(proxy: proxy)
         config.preferences.javaScriptCanOpenWindowsAutomatically = false
-        #if os(iOS)
         config.allowsInlineMediaPlayback = true
-        #endif
         browser = WKWebView(frame: .zero, configuration: config)
       } catch {
         if !Task.isCancelled { failed = true }
@@ -136,7 +134,7 @@ import WebKit
   }
 
   private var panel: some View {
-    ErokoSheet(title: listing ? tr("已加入的频道") : "web.telegram.org", closeTitle: tr("关闭"), close: close) {
+    ErokoSheet(title: listing ? tr("已加入的频道") : "web.telegram.org", closeTitle: tr("关闭"), close: close, utilityActions: true) {
       Button {
         if mode == .joined && !failed && (page == .opened || listing && !loading) {
           page = .loading
@@ -300,10 +298,10 @@ import WebKit
         Section {
           Button { query = ""; page = .opened } label: {
             Label(tr("在 Telegram 中查找"), systemImage: "magnifyingglass")
-          }
+          }.parkSettingsDisclosure()
           Button { draft = ChannelDraft(username: handle) } label: {
             Label(tr("手动添加"), systemImage: "plus")
-          }
+          }.parkSettingsDisclosure()
         } footer: {
           if filtered.isEmpty {
             Text(tr("这里只搜索已加载的频道。你也可以打开 Telegram 查找，或直接添加公开链接。"))
@@ -315,7 +313,7 @@ import WebKit
             HStack(spacing: 8) {
               Button { adding = false; selection = row } label: {
                 HStack(spacing: 12) {
-                  Image(systemName: "megaphone.fill").foregroundStyle(.tint).accessibilityHidden(true)
+                  Image(systemName: "megaphone.fill").foregroundStyle(.secondary).accessibilityHidden(true)
                   Text(verbatim: row.title).multilineTextAlignment(.leading)
                   Spacer(minLength: 0)
                 }.frame(minHeight: 44).contentShape(Rectangle())
@@ -324,7 +322,7 @@ import WebKit
                 if let name = row.username { draft = ChannelDraft(username: name) }
                 else { adding = true; selection = row }
               } label: {
-                Image(systemName: "plus.circle").font(.title2).foregroundStyle(.tint)
+                Image(systemName: "plus.circle").font(.title2).foregroundStyle(.primary)
                   .frame(width: 44, height: 44).contentShape(Rectangle())
               }.buttonStyle(.plain).accessibilityLabel(Text(tr("添加订阅") + " " + row.title))
             }.parkListRow()
@@ -404,15 +402,9 @@ import WebKit
     return view
   }
 
-  #if os(iOS)
   func makeUIView(context: Context) -> WKWebView { open(context.coordinator) }
   func updateUIView(_ view: WKWebView, context: Context) { context.coordinator.suspend(view, suspended) }
   static func dismantleUIView(_ view: WKWebView, coordinator: Delegate) { coordinator.stop(view) }
-  #else
-  func makeNSView(context: Context) -> WKWebView { open(context.coordinator) }
-  func updateNSView(_ view: WKWebView, context: Context) { context.coordinator.suspend(view, suspended) }
-  static func dismantleNSView(_ view: WKWebView, coordinator: Delegate) { coordinator.stop(view) }
-  #endif
 
   @MainActor final class Delegate: NSObject, WKNavigationDelegate {
     let mode: TelegramWebPanel.Mode

@@ -3,13 +3,8 @@ import UniformTypeIdentifiers
 import ParkCore
 import ImageIO
 import LocalAuthentication
-#if os(iOS)
 import UIKit
-#else
-import AppKit
-#endif
 
-#if os(iOS)
 @MainActor private struct ReaderHardwareKeys: UIViewRepresentable {
     let rtl: Bool
     let vertical: Bool
@@ -100,7 +95,6 @@ private extension UIWindow {
         NotificationCenter.default.post(name: .parkReaderHardwareKey, object: self, userInfo: ["command": command])
     }
 }
-#endif
 
 /// Keep page pairing stable while progress, controls and gestures change.
 @MainActor private final class ComicPagingPlan {
@@ -193,11 +187,9 @@ struct ReaderCanvasGestures: ViewModifier {
             } else if !vertical, let drag = value.second {
                 let delta = drag.translation
                 guard abs(delta.width) >= 35, abs(delta.width) > abs(delta.height) else { return }
-                #if os(iOS)
                 let rtl = direction == .rightToLeft
                 let distanceToEdge = rtl ? size.width - drag.startLocation.x : drag.startLocation.x
                 if distanceToEdge < 24, rtl ? delta.width < 0 : delta.width > 0 { return }
-                #endif
                 swipe?(delta.width)
             }
         }
@@ -363,9 +355,7 @@ private extension EnvironmentValues {
     @State private var orientationBeforeAppearance: String?
     @State private var controlsVisible = true
     @State private var display = ReaderDisplayActivity()
-    #if os(iOS)
     @State private var orientationDenied = false
-    #endif
     @Environment(\.scenePhase) private var phase
     @Environment(\.privacyObscured) private var obscured
     @State private var readingSettings: ComicReadingSettings?
@@ -468,7 +458,7 @@ private extension EnvironmentValues {
             }
         } label: {
             ParkControlIcon(symbol: "slider.horizontal.3")
-        }.buttonStyle(.plain).accessibilityLabel(tr("阅读设置")).disabled(savingMode)
+        }.buttonStyle(.plain).menuIndicator(.hidden).accessibilityLabel(tr("阅读设置")).disabled(savingMode)
     }
 
     var body: some View {
@@ -538,7 +528,7 @@ private extension EnvironmentValues {
                                        alignment: viewport.leftWidth == nil ? .center : spine)
                                 .frame(width: isLeft ? left : right, alignment: spine)
                                 .accessibilityIdentifier("reader-page-" + String(page + 1))
-                                .contentShape(Rectangle()).contextMenu { originalButton(page) }
+                                .contentShape(Rectangle()).parkContextMenu { originalButton(page) }
                             }
                         } else {
                             ZStack {
@@ -547,7 +537,7 @@ private extension EnvironmentValues {
                                     .transition(.opacity)
                             }
                             .frame(width: size.width, height: size.height)
-                            .contentShape(Rectangle()).contextMenu { originalButton(current) }
+                            .contentShape(Rectangle()).parkContextMenu { originalButton(current) }
                         }
                     }.environment(\.layoutDirection, .leftToRight)
                     .accessibilityElement(children: .contain)
@@ -576,13 +566,6 @@ private extension EnvironmentValues {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(readerBackground.ignoresSafeArea())
         .overlay(alignment: .bottom) { tabletopGestures }
-        .overlay(alignment: .top) {
-            if modeError {
-                Button(tr("保存失败，请重试")) { modeError = false; settingsRevision += 1 }
-                    .padding(8).parkGlass().padding(.top, controlsVisible ? headerHeight + 4 : 4)
-                    .padding(excludedEdge, viewport.excludedWidth)
-            }
-        }
         .environment(\.readerImages, library.map { ReaderImageContext(source: key.source, library: $0, previews: imagePreviews) })
         .parkEdgeBack(enabled: showBack && !controlsVisible && !failed, back)
         .overlay(alignment: .top) {
@@ -615,11 +598,7 @@ private extension EnvironmentValues {
                 }
                 HStack {
                     Button { advance(-1) } label: { ReaderStep(title: tr("上一页"), next: false) }.buttonStyle(.plain).disabled(busy || !canAdvance(-1))
-                        #if os(macOS)
-                        .keyboardShortcut(readingSettings?.effective == .rightToLeft ? .rightArrow : .leftArrow, modifiers: [])
-                        #else
                         .keyboardShortcut(.pageUp, modifiers: [])
-                        #endif
                     Spacer()
                     if changeChapter != nil && work.chapters.count > 1 {
                         Menu {
@@ -633,15 +612,11 @@ private extension EnvironmentValues {
                                     .font(.subheadline.weight(.semibold)).fixedSize()
                                 ParkControlIcon(symbol: "list.bullet")
                             }.frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
-                        }.buttonStyle(.plain).accessibilityLabel(tr("章节")).disabled(busy)
+                        }.buttonStyle(.plain).menuIndicator(.hidden).accessibilityLabel(tr("章节")).disabled(busy)
                         Spacer()
                     }
                     Button { advance(1) } label: { ReaderStep(title: tr("下一页"), next: true) }.buttonStyle(.plain).disabled(busy || !canAdvance(1))
-                        #if os(macOS)
-                        .keyboardShortcut(readingSettings?.effective == .rightToLeft ? .leftArrow : .rightArrow, modifiers: [])
-                        #else
                         .keyboardShortcut(.pageDown, modifiers: [])
-                        #endif
                 }.environment(\.layoutDirection, readingSettings?.effective == .rightToLeft ? .rightToLeft : .leftToRight)
                  .padding(.horizontal, 16).frame(minHeight: 44)
                 }
@@ -653,7 +628,6 @@ private extension EnvironmentValues {
                     .padding(excludedEdge, viewport.excludedWidth)
             }
         }
-        #if os(iOS)
         .preferredColorScheme(appearance?.background == "white" || appearance?.background == "gray" ? .light : .dark)
         .statusBar(hidden: !controlsVisible)
         .background {
@@ -666,28 +640,20 @@ private extension EnvironmentValues {
         }
         .background(ReaderSceneOrientation(preference: obscured ? "auto" : orientationBeforeAppearance ?? appearance?.orientation ?? "auto") { orientationDenied = $0 })
         .overlay(alignment: .top) {
-            if controlsVisible && orientationDenied {
-                Text(tr("当前窗口的方向由系统管理")).font(.caption).padding(8).parkGlass().padding(.top, headerHeight + 4)
-                    .padding(excludedEdge, viewport.excludedWidth)
-            }
+            VStack(spacing: 6) {
+                if modeError {
+                    Button { modeError = false; settingsRevision += 1 } label: {
+                        Text(tr("保存失败，请重试")).padding(.horizontal, 12)
+                            .frame(minHeight: 44).contentShape(Rectangle())
+                    }.buttonStyle(.plain).parkGlass(interactive: true)
+                }
+                if controlsVisible && orientationDenied {
+                    Text(tr("当前窗口的方向由系统管理")).font(.caption).padding(8).parkGlass()
+                        .allowsHitTesting(false)
+                }
+            }.padding(.top, controlsVisible || failed ? headerHeight + 4 : 4)
+                .padding(excludedEdge, viewport.excludedWidth)
         }
-        #else
-        .background(ReaderKeyboard { keyCode in
-            guard !busy, !obscured, originalSelection == nil, !showAppearance, !showingDirectory, !zoomed else { return false }
-            let delta: Int32
-            switch keyCode {
-            case 123: delta = readingSettings?.effective == .rightToLeft ? 1 : -1
-            case 124: delta = readingSettings?.effective == .rightToLeft ? -1 : 1
-            case 116: delta = -1
-            case 121: delta = 1
-            case 125 where readingSettings?.effective == .vertical: delta = 1
-            case 126 where readingSettings?.effective == .vertical: delta = -1
-            default: return false
-            }
-            advance(delta)
-            return true
-        })
-        #endif
         .background(GeometryReader { area in
             let next = ComicViewport(size: area.size, fold: DisplayFold.read(in: area))
             let pane = next.singlePane?.size ?? area.size
@@ -1036,9 +1002,7 @@ private struct ComicStripLocation: PreferenceKey {
     private var gap: CGFloat { CGFloat(appearance?.gap ?? 0) }
 
     private var needsLegacyTracker: Bool {
-        #if os(iOS)
         if #available(iOS 18, *) { return false }
-        #endif
         return true
     }
 
@@ -1096,7 +1060,7 @@ private struct ComicStripLocation: PreferenceKey {
                 }
             }
             .accessibilityIdentifier("reader-page-" + String(n + 1))
-            .contentShape(Rectangle()).contextMenu {
+            .contentShape(Rectangle()).parkContextMenu {
                 Button { original(index) } label: {
                     Label(tr("第 {value0} 页").replacingOccurrences(of: "{value0}", with: String(n + 1)) + " · " + tr("导出"),
                           systemImage: "square.and.arrow.up")
@@ -1172,7 +1136,6 @@ private struct ComicStripLocation: PreferenceKey {
     @State private var correction: Int32?
 
     func body(content: Content) -> some View {
-        #if os(iOS)
         if #available(iOS 18, *) {
             content
                 .onPreferenceChange(ComicStripLocation.self) { location in
@@ -1196,9 +1159,6 @@ private struct ComicStripLocation: PreferenceKey {
                     if let observed { visible(observed, true) }
                 }
         } else { measured(content) }
-        #else
-        measured(content)
-        #endif
     }
 
     private func measured(_ content: Content) -> some View {

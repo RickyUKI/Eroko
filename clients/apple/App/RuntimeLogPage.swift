@@ -58,7 +58,7 @@ private struct RuntimeText: FileDocument {
     @State private var document: RuntimeText?
 
     var body: some View {
-        ErokoSheet(title: tr("运行日志"), closeTitle: tr("关闭"), close: { dismiss() }) {
+        ErokoSheet(title: tr("运行日志"), closeTitle: tr("关闭"), close: { dismiss() }, utilityActions: true) {
             if model.busy { ProgressView() }
             else {
                 Button { model.update(session) } label: { Label(tr("刷新"), systemImage: "arrow.clockwise") }
@@ -85,7 +85,7 @@ private struct RuntimeText: FileDocument {
                                     Text(tr(report.active ? "已开启，仅本次运行有效" : (report.scheduled ? "将在下次启动时开启" : "已关闭")))
                                         .fixedSize(horizontal: false, vertical: true)
                                     Image(systemName: "chevron.up.chevron.down").font(.footnote.bold()).accessibilityHidden(true)
-                                }.foregroundStyle(Color.accentColor)
+                                }.foregroundStyle(.secondary)
                             }.frame(minHeight: 44).contentShape(Rectangle())
                         }.buttonStyle(.plain).menuIndicator(.hidden).parkListRow()
                         .accessibilityIdentifier("runtime-log-mode")

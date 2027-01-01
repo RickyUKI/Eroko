@@ -55,19 +55,34 @@ struct ParkImageKey: Hashable {
 }
 
 // Coalesce duplicate cells. A disappearing cell removes only its own subscription.
-@MainActor @Observable final class ParkArtwork {
+// Per-source observable tokens prevent invalidating covers of unrelated sites.
+@MainActor final class ParkArtwork {
     static let shared = ParkArtwork()
-    private var revision = 0
-    private var revisions: [String: Int] = [:]
-    @ObservationIgnored private var sequence = 0
-    func revision(for source: String) -> Int { revisions[source] ?? revision }
-    private var verification: [String: Int] = [:]
 
-    func verified(source: String) {
-        verification[source, default: 0] &+= 1
+    @MainActor @Observable final class SourceToken {
+        var revision: Int
+        var verification = 0
+        init(revision: Int) { self.revision = revision }
     }
 
-    func verificationID(_ source: String) -> Int { verification[source] ?? 0 }
+    private var globalRevision = 0
+    private var tokens: [String: SourceToken] = [:]
+    private var sequence = 0
+
+    private func token(for source: String) -> SourceToken {
+        if let existing = tokens[source] { return existing }
+        let created = SourceToken(revision: globalRevision)
+        tokens[source] = created
+        return created
+    }
+
+    func revision(for source: String) -> Int { token(for: source).revision }
+
+    func verified(source: String) {
+        token(for: source).verification &+= 1
+    }
+
+    func verificationID(_ source: String) -> Int { token(for: source).verification }
     private final class CacheKey: NSObject {
         let value: ParkImageKey
         init(_ value: ParkImageKey) { self.value = value }
@@ -101,24 +116,22 @@ struct ParkImageKey: Hashable {
     }
     private let cache = NSCache<CacheKey, CachedImage>()
     private let cacheKeys = NSHashTable<CacheKey>.weakObjects()
-    @ObservationIgnored private var jobs: [ParkImageKey: Job] = [:]
-    @ObservationIgnored private var first: Job?
-    @ObservationIgnored private var last: Job?
-    @ObservationIgnored private var active: [ObjectIdentifier: Job] = [:]
-    @ObservationIgnored private var pressureUntil: ContinuousClock.Instant?
-    @ObservationIgnored private var pressure: Task<Void, Never>?
+    private var jobs: [ParkImageKey: Job] = [:]
+    private var first: Job?
+    private var last: Job?
+    private var active: [ObjectIdentifier: Job] = [:]
+    private var pressureUntil: ContinuousClock.Instant?
+    private var pressure: Task<Void, Never>?
 
     init() {
         cache.countLimit = 160
         cache.totalCostLimit = ErokoBudget.artworkBytes
-        #if os(iOS)
         pressure = Task { @MainActor [weak self] in
             for await _ in NotificationCenter.default.notifications(named: UIApplication.didReceiveMemoryWarningNotification) {
                 guard let self else { return }
                 trimForMemoryPressure()
             }
         }
-        #endif
     }
 
     deinit { pressure?.cancel() }
@@ -133,9 +146,10 @@ struct ParkImageKey: Hashable {
 
     func reset(source: String) {
         ImageHostVisit.reset(source: source)
-        verification[source] = nil
         sequence &+= 1
-        revisions[source] = sequence
+        let sourceToken = token(for: source)
+        sourceToken.verification = 0
+        sourceToken.revision = sequence
         for key in cacheKeys.allObjects where key.value.source == source {
             cache.removeObject(forKey: key)
         }
@@ -147,7 +161,6 @@ struct ParkImageKey: Hashable {
 
     func reset() {
         ImageHostVisit.reset()
-        verification.removeAll()
         cache.removeAllObjects()
         let previous = jobs
         jobs.removeAll()
@@ -159,15 +172,26 @@ struct ParkImageKey: Hashable {
             for waiter in job.subscribers.values { waiter.resume(throwing: CancellationError()) }
             job.subscribers.removeAll()
         }
-        revisions.removeAll()
         sequence &+= 1
-        revision = sequence
+        globalRevision = sequence
+        for sourceToken in tokens.values {
+            sourceToken.verification = 0
+            sourceToken.revision = sequence
+        }
     }
 
     private func cachedImage(_ key: ParkImageKey) -> Bitmap? {
         guard let entry = cache.object(forKey: CacheKey(key.cacheSlot)),
               entry.requestedSize >= key.size else { return nil }
         return entry.image
+    }
+
+    /// Synchronous in-memory cache hit for already-decoded covers so scrolling
+    /// back onto a cell renders immediately without a placeholder flash.
+    func cached(for key: ParkImageKey) -> CGImage? {
+        guard key.size > 0, !key.address.isEmpty,
+              key.revision == revision(for: key.source) else { return nil }
+        return cachedImage(key)?.pixels
     }
 
     /// A visible listing thumbnail is a temporary placeholder, never a

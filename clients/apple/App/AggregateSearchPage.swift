@@ -1,7 +1,6 @@
 import ParkCore
 import SwiftUI
 
-#if os(iOS)
 import UIKit
 
 /// Give the system paste control the same target as the adjacent menus. A
@@ -46,7 +45,6 @@ import UIKit
     CGSize(width: 44, height: 44)
   }
 }
-#endif
 
 @MainActor struct AggregateSearchPage: View {
   let session: ProgressSession
@@ -239,11 +237,11 @@ import UIKit
       } else if row.hasNext && !grouped && search.total > 1 {
         Button { queryFocused = false; group = row.id } label: {
           Label(tr("查看全部结果"), systemImage: "arrow.right.circle")
-        }.accessibilityHint(row.site.name ?? row.id).accessibilityIdentifier("results:" + row.id)
+        }.parkSettingsDisclosure().accessibilityHint(row.site.name ?? row.id).accessibilityIdentifier("results:" + row.id)
       } else if row.hasNext {
         Button { requestMore(row.id) } label: {
           Label(tr("加载更多"), systemImage: "plus.circle")
-        }
+        }.parkNeutralRow()
       } else if visible.isEmpty { Text(tr("暂无内容")).foregroundStyle(.secondary) }
     } header: {
       HStack(spacing: 10) {
@@ -359,13 +357,7 @@ import UIKit
   }
 
   @ViewBuilder private func pasteTool() -> some View {
-    #if os(iOS)
     SearchPasteControl(submit: pasteSearch).dynamicTypeSize(.large).disabled(scope == nil)
-    #else
-    PasteButton(payloadType: String.self) { values in
-      if let value = values.first { pasteSearch(value) }
-    }.disabled(scope == nil)
-    #endif
   }
 
   @ViewBuilder private func categoryTool() -> some View {
@@ -503,12 +495,12 @@ import UIKit
               ForEach(history,id: \.self) { word in
                 HStack {
                   Button { query = word; submit() } label: {
-                    Text(word).multilineTextAlignment(.leading)
+                    Text(word).foregroundStyle(.primary).multilineTextAlignment(.leading)
                       .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                       .contentShape(Rectangle())
                   }
                   Button(role: .destructive) { editHistory(.remove(term: word)) } label: {
-                    ParkControlIcon(symbol: "trash")
+                    ParkControlIcon(symbol: "trash").foregroundStyle(.red)
                   }.accessibilityLabel(tr("删除") + " " + word)
                 }.buttonStyle(.borderless).parkListRow()
               }
@@ -686,17 +678,20 @@ import UIKit
     }
     .sheet(isPresented: $choosing) {
       ErokoSheet(title: tr("站点"), closeTitle: tr("取消"), close: { choosing = false }) {
-        Button(tr("应用")) { saveScope() }.disabled(saving)
+        Button(tr("应用")) { saveScope() }.disabled(saving || scopeKeys.isEmpty)
       } content: {
         List {
           if let status { Text(tr(status)).foregroundStyle(.secondary) }
+          if scopeKeys.isEmpty && status == nil {
+            Text(tr("暂无内容")).foregroundStyle(.secondary).parkListRow()
+          }
           if !scopeKeys.isEmpty {
             ParkAdaptiveActions {
               Button(tr("全选")) { excluded.subtract(scopeKeys) }
                 .frame(minHeight: 44)
               Button(tr("反选")) { excluded.formSymmetricDifference(scopeKeys) }
                 .frame(minHeight: 44)
-            }.buttonStyle(.borderless).parkListRow()
+            }.buttonStyle(.borderless).parkNeutralRow().parkListRow()
           }
           ForEach(scope?.sites ?? []) { site in
             Toggle(isOn: Binding(get: { !excluded.contains(site.key) }, set: { include in

@@ -1,18 +1,9 @@
 import ParkCore
 import SwiftUI
-#if os(macOS)
-import AppKit
-#else
 import UIKit
-#endif
 
 @MainActor private func copyGameField(_ value: String) {
-  #if os(macOS)
-  NSPasteboard.general.clearContents()
-  NSPasteboard.general.setString(value, forType: .string)
-  #else
   UIPasteboard.general.string = value
-  #endif
 }
 
 @MainActor struct GameResourcePage: View {
@@ -34,7 +25,6 @@ import UIKit
   @State private var copied: String?
   @State private var openFailed = false
   @State private var search = ""
-  @Environment(\.colorScheme) private var scheme
 
   private func matches(_ resource: SiteGameResource) -> Bool {
     let term = search.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -92,7 +82,7 @@ import UIKit
       ParkTitleBar(backTitle: tr("返回"), title: tr("游戏资源"), back: back)
       List {
         HStack(spacing: 14) {
-          ParkGlyph(name: "gamecontroller.fill", tint: NextTheme.tint(scheme), size: 50)
+          ParkGlyph(name: "gamecontroller.fill", tint: NextTheme.accent, size: 50)
           Text(work.title).font(.title3.bold()).lineLimit(4)
         }.padding(.vertical, 8)
         if let list {
@@ -113,7 +103,7 @@ import UIKit
                 ParkFlowLayout {
                   ForEach(metadata.indices, id: \.self) { i in
                     Text(metadata[i]).font(.footnote.weight(.medium)).padding(.horizontal, 10).padding(.vertical, 5)
-                      .background(NextTheme.tint(scheme).opacity(0.10), in: RoundedRectangle(cornerRadius: 9))
+                      .background(.quaternary, in: RoundedRectangle(cornerRadius: 9))
                   }
                 }
               }
@@ -128,7 +118,7 @@ import UIKit
                 Button { choose(choice) } label: {
                   HStack(spacing: 12) {
                     Image(systemName: channel.requiresReply ? "bubble.left" : "link")
-                      .foregroundStyle(NextTheme.tint(scheme)).frame(width: 30)
+                      .foregroundStyle(.secondary).frame(width: 30)
                     Text(channel.label.isEmpty ? channel.id : channel.label)
                       .font(.body).multilineTextAlignment(.leading)
                     Spacer()
@@ -245,7 +235,7 @@ import UIKit
     Button { copyGameField(value); copied = value } label: {
       Label { Text(tr(copied == value ? "已复制" : key)) } icon: {
         Image(systemName: copied == value ? "checkmark" : "doc.on.doc")
-          .foregroundStyle(copied == value ? ParkTone.mint : ParkTone.ocean)
+          .foregroundStyle(copied == value ? ParkTone.Symbol.mint : ParkTone.Symbol.ocean)
       }
     }
   }
@@ -355,9 +345,9 @@ import UIKit
           } else {
             Button { change("resume") } label: { Label(tr("重新下载"), systemImage: "arrow.clockwise") }
           }
-          Button { change("remove") } label: {
+          Button(role: .destructive) { change("remove") } label: {
             Label(tr("移除任务（保留文件）"), systemImage: "minus.circle").foregroundStyle(.red)
-          }
+          }.tint(.red)
         }
       }.buttonStyle(FilePanelButtonStyle())
       if failed { Text(tr("操作失败，请重试")).foregroundStyle(.red) }
@@ -386,27 +376,6 @@ struct FilePanelButtonStyle: ButtonStyle {
   }
 }
 
-#if os(macOS)
-@MainActor struct FileShareButton: NSViewRepresentable {
-  let url: URL
-  let label: String
-  final class Coordinator: NSObject {
-    var url: URL
-    init(url: URL) { self.url = url }
-    @MainActor @objc func show(_ button: NSButton) {
-      NSSharingServicePicker(items: [url]).show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
-    }
-  }
-  func makeCoordinator() -> Coordinator { Coordinator(url: url) }
-  func makeNSView(context: Context) -> NSButton {
-    NSButton(title: label, target: context.coordinator, action: #selector(Coordinator.show(_:)))
-  }
-  func updateNSView(_ button: NSButton, context: Context) {
-    button.title = label
-    context.coordinator.url = url
-  }
-}
-#else
 @MainActor struct FileShareButton: View {
   let url: URL
   let label: String
@@ -427,7 +396,6 @@ private struct FileActivityView: UIViewControllerRepresentable {
   }
   func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
 }
-#endif
 
 @MainActor struct SavedFileExportButton: View {
   let url: URL
@@ -442,42 +410,13 @@ private struct FileActivityView: UIViewControllerRepresentable {
       Label(label, systemImage: "folder").fixedSize(horizontal: false, vertical: true)
         .frame(minHeight: 44).contentShape(Rectangle())
     }.disabled(busy)
-      #if os(iOS)
       .sheet(isPresented: $exporting) { GameExportPicker(url: url) }
-      #endif
     if failed { Text(tr("操作失败，请重试")) }
   }
   private func export(_ url:URL) {
-    #if os(macOS)
-    guard let window=NSApp.keyWindow else {failed=true;return}
-    let panel=NSSavePanel()
-    panel.nameFieldStringValue=filename
-    panel.beginSheetModal(for:window) { response in
-      guard response == .OK, let destination=panel.url else { return }
-      busy=true
-      Task {
-        defer { busy=false }
-        do {
-          try await Task.detached {
-            if url.standardizedFileURL == destination.standardizedFileURL { return }
-            let files=FileManager.default
-            let temp=try files.url(for:.itemReplacementDirectory,in:.userDomainMask,appropriateFor:destination,create:true)
-            defer { try? files.removeItem(at:temp) }
-            let copy=temp.appendingPathComponent("export")
-            try files.copyItem(at:url,to:copy)
-            if files.fileExists(atPath:destination.path) { _=try files.replaceItemAt(destination,withItemAt:copy) }
-            else { try files.moveItem(at:copy,to:destination) }
-          }.value
-          failed=false
-        } catch { failed=true }
-      }
-    }
-    #else
     exporting=true
-    #endif
   }
 }
-#if os(iOS)
 private struct GameExportPicker: UIViewControllerRepresentable {
   let url:URL
   func makeUIViewController(context:Context) -> UIDocumentPickerViewController {
@@ -485,4 +424,3 @@ private struct GameExportPicker: UIViewControllerRepresentable {
   }
   func updateUIViewController(_ controller:UIDocumentPickerViewController,context:Context) {}
 }
-#endif

@@ -368,7 +368,7 @@ async fn serve(State(state): State<Arc<RouteState>>, incoming: Incoming) -> Resp
         Response::builder()
             .status(status)
             .body(Body::empty())
-            .unwrap()
+            .unwrap_or_else(|_| Response::new(Body::empty()))
     };
     if state.stop.is_cancelled()
         || incoming.uri().path() != state.path
@@ -394,7 +394,7 @@ async fn serve(State(state): State<Arc<RouteState>>, incoming: Incoming) -> Resp
             .status(416)
             .header(header::CONTENT_RANGE, format!("bytes */{}", state.length))
             .body(Body::empty())
-            .unwrap();
+            .unwrap_or_else(|_| fail(StatusCode::RANGE_NOT_SATISFIABLE));
     };
     let mut response = Response::builder()
         .header(header::CACHE_CONTROL, "no-store")
@@ -408,7 +408,9 @@ async fn serve(State(state): State<Arc<RouteState>>, incoming: Incoming) -> Resp
         );
     }
     if incoming.method() == Method::HEAD {
-        return response.body(Body::empty()).unwrap();
+        return response
+            .body(Body::empty())
+            .unwrap_or_else(|_| fail(StatusCode::INTERNAL_SERVER_ERROR));
     }
     let body = async_stream::try_stream! {
         let error=||std::io::Error::other("media_unavailable");
@@ -454,5 +456,5 @@ async fn serve(State(state): State<Arc<RouteState>>, incoming: Incoming) -> Resp
     use futures_util::TryStreamExt;
     response
         .body(Body::from_stream(body.map_err(|err: std::io::Error| err)))
-        .unwrap()
+        .unwrap_or_else(|_| fail(StatusCode::INTERNAL_SERVER_ERROR))
 }

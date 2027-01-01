@@ -1,5 +1,52 @@
 import SwiftUI
 
+// Native menu symbols inherit the control tint, independently of the trigger's
+// foreground style. Limit the override to menus, never the surrounding screen.
+struct ParkMenuStyle: MenuStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        Menu(configuration).tint(nil)
+    }
+}
+
+/// Let the system put the checkmark in its own column, keeping every title aligned.
+/// Some remote lists arrive before a selection, or no longer include its ID.
+struct ParkMenuChoices<Item, ID: Hashable, Row: View>: View {
+    let items: [Item]
+    let id: KeyPath<Item, ID>
+    let selected: ID?
+    let choose: (Item) -> Void
+    @ViewBuilder let row: (Item) -> Row
+
+    var body: some View {
+        if let selected, items.contains(where: { $0[keyPath: id] == selected }) {
+            Picker(selection: Binding(get: { selected }, set: { key in
+                if let item = items.first(where: { $0[keyPath: id] == key }) { choose(item) }
+            })) {
+                ForEach(items, id: id) { item in row(item).tag(item[keyPath: id]) }
+            } label: { EmptyView() }
+        } else {
+            ForEach(items, id: id) { item in
+                Button { choose(item) } label: { row(item) }
+            }
+        }
+    }
+}
+
+extension View {
+    func parkContextMenu<Items: View>(@ViewBuilder items: () -> Items) -> some View {
+        contextMenu { items().tint(nil) }
+    }
+}
+
+// A custom accent must remain distinct from the white thumb.
+struct ParkSwitchStyle: ToggleStyle {
+    @Environment(\.parkSwitchTint) private var switchTint
+
+    func makeBody(configuration: Configuration) -> some View {
+        Toggle(configuration).toggleStyle(.switch).tint(switchTint)
+    }
+}
+
 // Only navigation and floating controls use glass. Content keeps an opaque reading surface.
 private struct ParkGlass<S: Shape>: ViewModifier {
     let shape: S
@@ -10,7 +57,7 @@ private struct ParkGlass<S: Shape>: ViewModifier {
     @Environment(\.colorScheme) private var scheme
 
     @ViewBuilder func body(content: Content) -> some View {
-        #if os(iOS) && compiler(>=6.2)
+        #if compiler(>=6.2)
         if #available(iOS 26, *) {
             // The system also adapts its glass to Reduce Transparency and Increase Contrast.
             content.glassEffect(.regular.tint(tint).interactive(interactive), in: shape)
@@ -34,7 +81,7 @@ private struct ParkGlass<S: Shape>: ViewModifier {
     }
 }
 
-#if os(iOS) && compiler(>=6.2)
+#if compiler(>=6.2)
 /// Keep the symbol's natural bounding box from changing the height of a peer
 /// action. The slot follows Dynamic Type and the title can still wrap.
 private struct ParkActionLabelStyle: LabelStyle {
@@ -45,6 +92,20 @@ private struct ParkActionLabelStyle: LabelStyle {
             configuration.icon.frame(width: side, height: side)
             configuration.title.multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
+private struct ParkPrimaryButton: ViewModifier {
+    @Environment(\.parkActionFill) private var actionFill
+    let tint: Color?
+
+    func body(content: Content) -> some View {
+        let button = content.font(.body.weight(.semibold)).labelStyle(ParkActionLabelStyle())
+        if #available(iOS 26, *) {
+            button.buttonStyle(.glassProminent).controlSize(.large).tint(tint ?? actionFill)
+        } else {
+            button.buttonStyle(.borderedProminent).controlSize(.large).tint(tint ?? actionFill)
         }
     }
 }
@@ -88,61 +149,51 @@ extension View {
             .parkGlass().padding(.horizontal, 12).padding(.vertical, 5)
     }
 
-    @ViewBuilder func parkPrimary() -> some View {
-        #if os(iOS) && compiler(>=6.2)
-        let button = self.font(.body.weight(.semibold)).labelStyle(ParkActionLabelStyle())
-        if #available(iOS 26, *) {
-            button.buttonStyle(.glassProminent).controlSize(.large)
-        } else {
-            button.buttonStyle(.borderedProminent).controlSize(.large)
-        }
+    @ViewBuilder func parkPrimary(tint: Color? = nil) -> some View {
+        #if compiler(>=6.2)
+        modifier(ParkPrimaryButton(tint: tint))
         #else
-        self.buttonStyle(.borderedProminent)
+        self.buttonStyle(.borderedProminent).tint(tint ?? NextTheme.accent)
         #endif
     }
 
-    @ViewBuilder func parkSecondary() -> some View {
-        #if os(iOS) && compiler(>=6.2)
-        modifier(ParkSecondaryButton())
+    @ViewBuilder func parkSecondary(tint: Color = Color(uiColor: .label)) -> some View {
+        #if compiler(>=6.2)
+        modifier(ParkSecondaryButton()).tint(tint)
         #else
-        self.buttonStyle(.bordered)
+        self.buttonStyle(.bordered).tint(tint)
         #endif
     }
 
     @ViewBuilder func parkRoundButton() -> some View {
-        #if os(iOS)
         self.buttonStyle(.plain).frame(width: 44, height: 44)
             .contentShape(Circle()).parkGlass(in: Circle(), interactive: true)
-        #else
-        self
-        #endif
     }
 
     @ViewBuilder func parkScroll() -> some View {
-        #if os(iOS)
         self.scrollDismissesKeyboard(.interactively)
-        #else
-        self
-        #endif
     }
 
-    @ViewBuilder func parkTabs(innerDisplay: Bool) -> some View {
-        #if os(iOS) && canImport(SwiftUI, _version: 8.1)
-        // Keep a single TabView alive when moving between displays. UIKit
-        // chooses the vertical bar edge for narrow and Split View windows.
-        if #available(iOS 27.1, *), UIDevice.current.userInterfaceIdiom == .phone {
-            self.tabViewStyle(.sidebarAdaptable)
-                .defaultTabBarPlacement(innerDisplay ? .sidebar : .automatic)
-                .tabBarMinimizeBehavior(.never)
+    @ViewBuilder func parkTabs(prefersSidebar: Bool) -> some View {
+        // Keep the TabView and its stacks alive when a split window changes width.
+        let placement: AdaptableTabBarPlacement = prefersSidebar ? .sidebar : .automatic
+        let tabs = self.tabViewStyle(.sidebarAdaptable)
+        #if canImport(SwiftUI, _version: 8.1)
+        if #available(iOS 27.1, *) {
+            tabs.defaultTabBarPlacement(placement).tabBarMinimizeBehavior(.never)
         } else if #available(iOS 26, *) {
-            self.tabBarMinimizeBehavior(.never)
-        } else { self }
-        #elseif os(iOS) && compiler(>=6.2)
+            tabs.defaultAdaptableTabBarPlacement(placement).tabBarMinimizeBehavior(.never)
+        } else {
+            tabs.defaultAdaptableTabBarPlacement(placement)
+        }
+        #elseif compiler(>=6.2)
         if #available(iOS 26, *) {
-            self.tabBarMinimizeBehavior(.never)
-        } else { self }
+            tabs.defaultAdaptableTabBarPlacement(placement).tabBarMinimizeBehavior(.never)
+        } else {
+            tabs.defaultAdaptableTabBarPlacement(placement)
+        }
         #else
-        self
+        tabs.defaultAdaptableTabBarPlacement(placement)
         #endif
     }
 }
@@ -151,7 +202,7 @@ struct ParkGlassGroup<Content: View>: View {
     @ViewBuilder let content: () -> Content
 
     var body: some View {
-        #if os(iOS) && compiler(>=6.2)
+        #if compiler(>=6.2)
         if #available(iOS 26, *) {
             GlassEffectContainer(spacing: 8) { content() }
         } else { content() }
@@ -161,9 +212,7 @@ struct ParkGlassGroup<Content: View>: View {
     }
 }
 
-#if os(iOS)
 import UIKit
-#endif
 
 private struct ParkStackKey: EnvironmentKey {
     static let defaultValue = false
@@ -177,12 +226,11 @@ private extension EnvironmentValues {
 }
 
 extension View {
-    @ViewBuilder func parkStackPage() -> some View {
-        #if os(iOS)
-        self.navigationBarHidden(true).environment(\.parkStack, true)
-        #else
-        self.navigationBarBackButtonHidden(true).environment(\.parkStack, true)
-        #endif
+    @ViewBuilder func parkStackPage(navigationBar: Visibility = .hidden) -> some View {
+        // Each nested destination supplies its own bar visibility to SwiftUI.
+        self.toolbar(navigationBar, for: .navigationBar)
+            .toolbar(.hidden, for: .tabBar)
+            .environment(\.parkStack, true)
     }
 
     func parkModalRoot() -> some View { environment(\.parkStack, false) }
@@ -208,7 +256,6 @@ struct ParkPush<Root: View, Destination: View>: View {
     }
 }
 
-#if os(iOS)
 /// SwiftUI disables the native edge recognizer with a hidden navigation bar.
 /// Keep UIKit's original recognizer and transition driver. This controller
 /// only decides whether the visible page currently allows a pop.
@@ -317,15 +364,10 @@ private struct ParkBackAnchor: UIViewControllerRepresentable {
         }
     }
 }
-#endif
 
 extension View {
     @ViewBuilder func parkEdgeBack(enabled: Bool = true, _ action: @escaping () -> Void) -> some View {
-        #if os(iOS)
         background { if enabled { ParkBackAnchor(action: action) } }
-        #else
-        self
-        #endif
     }
 }
 
@@ -343,7 +385,6 @@ struct ParkBack: View {
     }
 
     var body: some View {
-        #if os(iOS)
         Button(action: action) {
             Image(systemName: symbol).font(.system(size: 18, weight: .semibold))
                 .frame(width: 44, height: 44, alignment: .center).contentShape(Circle())
@@ -351,31 +392,24 @@ struct ParkBack: View {
         .parkRoundButton().frame(minWidth: 44, minHeight: 44)
         .accessibilityLabel(Text(title)).accessibilityAction(.escape, action)
         .parkEdgeBack(enabled: allowsSwipe, action)
-        #else
-        Button(title, action: action)
-        #endif
     }
 }
 
 struct ParkSearchSubmit: View {
+    @Environment(\.parkActionFill) private var actionFill
     let title: String
     let action: () -> Void
 
     var body: some View {
-        #if os(iOS)
         Button(action: action) {
             ParkControlIcon(symbol: "arrow.forward").foregroundStyle(.white)
         }.buttonStyle(.plain).contentShape(Circle())
-            .parkGlass(in: Circle(), interactive: true, tint: NextTheme.accent)
+            .parkGlass(in: Circle(), interactive: true, tint: actionFill)
             .accessibilityLabel(Text(title))
-        #else
-        Button(title, action: action).parkPrimary()
-        #endif
     }
 }
 
 struct ParkSearchField: View {
-    @Environment(\.colorScheme) private var scheme
     let title: String
     @Binding var text: String
     let clearTitle: String
@@ -385,7 +419,7 @@ struct ParkSearchField: View {
     var body: some View {
         HStack(spacing: 8) {
             Image(systemName: "magnifyingglass").font(.system(size: 17, weight: .medium)).frame(width: 22, height: 24)
-                .foregroundStyle(NextTheme.tint(scheme)).accessibilityHidden(true)
+                .foregroundStyle(.secondary).accessibilityHidden(true)
             TextField(title, text: $text).textFieldStyle(.plain).submitLabel(.search).onSubmit(submit)
             if !text.isEmpty {
                 Button { text = "" } label: {
@@ -409,22 +443,16 @@ struct ParkSearchField: View {
 }
 
 extension View {
-    @ViewBuilder func parkTargets() -> some View {
-        if #available(iOS 17, macOS 14, *) { scrollTargetLayout() }
-        else { self }
+    func parkTargets() -> some View {
+        scrollTargetLayout()
     }
 
-    @ViewBuilder func parkPosition(_ id: Binding<String?>) -> some View {
-        if #available(iOS 17, macOS 14, *) { scrollPosition(id: id, anchor: .top) }
-        else { self }
+    func parkPosition(_ id: Binding<String?>) -> some View {
+        scrollPosition(id: id, anchor: .top)
     }
 
-    @ViewBuilder func parkFullScreen<Screen: View>(isPresented: Binding<Bool>, @ViewBuilder content: @escaping () -> Screen) -> some View {
-        #if os(iOS)
+    func parkFullScreen<Screen: View>(isPresented: Binding<Bool>, @ViewBuilder content: @escaping () -> Screen) -> some View {
         fullScreenCover(isPresented: isPresented, content: content)
-        #else
-        sheet(isPresented: isPresented, content: content)
-        #endif
     }
 }
 
@@ -439,84 +467,60 @@ struct ParkGlyph: View {
             .font(.system(size: size * 0.47, weight: .semibold))
             .foregroundStyle(.white)
             .frame(width: size, height: size, alignment: .center)
-            .background(LinearGradient(colors: [tint, tint.opacity(0.85)],
-                                       startPoint: .topLeading, endPoint: .bottomTrailing),
-                        in: RoundedRectangle(cornerRadius: size * 0.3, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: size * 0.3, style: .continuous)
-                .strokeBorder(Color.white.opacity(0.18), lineWidth: 1))
+            .background(tint, in: RoundedRectangle(cornerRadius: size * 0.24, style: .continuous))
             .accessibilityHidden(true)
     }
 }
 
 enum ParkTone {
-    static let ocean = Color(parkRGB: 0x4F59CD)
-    static let tangerine = Color(parkRGB: 0xEF731E)
-    static let iris = Color(parkRGB: 0x7651DE)
-    static let mint = Color(parkRGB: 0x079B89)
-    static let rose = Color(parkRGB: 0xDB416F)
-    static let slate = Color(parkRGB: 0x566486)
-}
-
-private struct ParkCanvas: View {
-    let tint: Color
-    @Environment(\.colorScheme) private var scheme
-    @Environment(\.colorSchemeContrast) private var contrast
-
-    var body: some View {
-        ZStack(alignment: .top) {
-            ParkPalette.surface(scheme)
-            if contrast != .increased {
-                LinearGradient(colors: [tint.opacity(scheme == .dark ? 0.12 : 0.07), .clear],
-                               startPoint: .topLeading, endPoint: .bottomLeading)
-                    .frame(height: 420)
-                RadialGradient(colors: [NextTheme.accent.opacity(scheme == .dark ? 0.12 : 0.07), .clear],
-                               center: .topTrailing, startRadius: 0, endRadius: 310)
-            }
-        }.ignoresSafeArea().allowsHitTesting(false)
+    // Symbols on a surface need different contrast from solid tiles with white glyphs.
+    enum Symbol {
+        private static func pair(_ light: UInt32, _ dark: UInt32) -> Color {
+            let day = UIColor(Color(parkRGB: light))
+            let night = UIColor(Color(parkRGB: dark))
+            return Color(uiColor: UIColor { $0.userInterfaceStyle == .dark ? night : day })
+        }
+        // Standalone symbols keep their hue across appearances. Small text and
+        // menus on translucent material use the higher-contrast control tint.
+        static let accent = Color(uiColor: .systemBlue)
+        static let ocean = accent
+        static let tangerine = pair(0xE66404, 0xFF9F0A)
+        static let iris = Color(uiColor: .systemIndigo)
+        static let mint = pair(0x008678, 0x30D69B)
+        static let rose = Color(uiColor: .systemPink)
+        static let slate = Color(uiColor: .systemGray)
     }
+
+    static let ocean = Color(uiColor: .systemBlue)
+    static let tangerine = Color(uiColor: .systemOrange)
+    static let iris = Color(uiColor: .systemIndigo)
+    static let mint = Color(uiColor: .systemTeal)
+    static let rose = Color(uiColor: .systemPink)
+    static let slate = Color(uiColor: .systemGray)
 }
 
 extension View {
-    func parkCanvas(_ tint: Color = ParkTone.ocean) -> some View {
-        background(ParkCanvas(tint: tint))
-    }
-
-    func parkGrouped(_ tint: Color = ParkTone.ocean) -> some View {
-        parkInsetList().parkCanvas(tint)
-    }
-
     /// Native rows keep their own content padding. Custom controls already include
     /// their touch target, so give them one inset and let multiline text grow.
     @ViewBuilder func parkListRow(_ size: ParkListRowSize = .compact) -> some View {
-        #if os(iOS)
         let row = padding(.vertical, ParkGap.xs).frame(minHeight: size.rawValue)
         if #available(iOS 26, *) {
             row.listRowInsets(.vertical, 0)
         } else {
             row.listRowInsets(EdgeInsets(top: 0, leading: ParkGap.page, bottom: 0, trailing: ParkGap.page))
         }
-        #else
-        self
-        #endif
     }
 
     @ViewBuilder func parkListSpacing() -> some View {
-        #if os(iOS)
         environment(\.defaultMinListRowHeight, ParkListRowSize.compact.rawValue)
+            .toggleStyle(ParkSwitchStyle())
             .listSectionSpacing(ParkGap.l)
             .contentMargins(.horizontal, ParkGap.page, for: .scrollContent)
             .contentMargins(.top, ParkGap.s, for: .scrollContent)
-        #else
-        self
-        #endif
     }
 
     @ViewBuilder func parkInsetList() -> some View {
-        #if os(iOS)
         listStyle(.insetGrouped).scrollContentBackground(.hidden).parkListSpacing()
-        #else
-        self
-        #endif
     }
 
     func parkHeader() -> some View {
@@ -549,13 +553,39 @@ struct ParkTitleBar: View {
     }
 }
 
+extension View {
+    // Form gives both Button and Label a tint. Keep the native hit target,
+    // disabled state and role, and scope both colours to this row only.
+    func parkNeutralRow() -> some View {
+        tint(Color(uiColor: .label)).foregroundStyle(.primary)
+    }
+
+    func parkDestructiveRow() -> some View {
+        tint(Color.red).foregroundStyle(.red)
+    }
+
+    func parkSettingsList() -> some View {
+        listStyle(.insetGrouped)
+            .environment(\.defaultMinListRowHeight, ParkListRowSize.compact.rawValue)
+            .toggleStyle(ParkSwitchStyle())
+            .frame(maxWidth: 760).frame(maxWidth: .infinity)
+            .nextCanvas()
+    }
+}
+
+extension Picker {
+    // Only the current value and menu indicator take the secondary tint.
+    func parkSettingPicker() -> some View {
+        pickerStyle(.menu).tint(Color(uiColor: .secondaryLabel))
+    }
+}
+
 /// Use inside Form or List so the setting name stays visible beside the current value.
 struct ParkCountPicker: View {
     let title: String
     let value: Int
     let range: ClosedRange<Int>
     let change: (Int) -> Void
-    @Environment(\.colorScheme) private var scheme
 
     var body: some View {
         Picker(selection: Binding(get: { value }, set: { if $0 != value { change($0) } })) {
@@ -563,7 +593,84 @@ struct ParkCountPicker: View {
         } label: {
             Text(title).fixedSize(horizontal: false, vertical: true)
         }
-        .pickerStyle(.menu).tint(NextTheme.tint(scheme))
+        .parkSettingPicker()
+    }
+}
+
+/// The symbol carries the colour in dark mode, the tile in light mode.
+struct ParkSettingsGlyph: View {
+    let symbol: String
+    let tint: Color
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        let dark = scheme == .dark
+        let tile = RoundedRectangle(cornerRadius: 7, style: .continuous)
+        Image(systemName: symbol)
+            .symbolRenderingMode(.monochrome)
+            .font(.system(size: 16, weight: .medium))
+            .foregroundStyle(dark ? tint : .white)
+            .frame(width: 28, height: 28)
+            .background {
+                if dark {
+                    tile.fill(LinearGradient(colors: [Color(white: 0.10), Color(white: 0.045)],
+                                             startPoint: .top, endPoint: .bottom))
+                        .overlay(tile.strokeBorder(.white.opacity(0.09), lineWidth: 0.5))
+                } else {
+                    tile.fill(tint)
+                }
+            }
+            .accessibilityHidden(true)
+    }
+}
+
+struct ParkSettingsLabel: View {
+    let name: String
+    let symbol: String
+    let tint: Color
+    var detail: String? = nil
+
+    var body: some View {
+        HStack(spacing: 14) {
+            ParkSettingsGlyph(symbol: symbol, tint: tint)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(name).font(.body).foregroundStyle(.primary)
+                if let detail { Text(detail).font(.footnote).foregroundStyle(.secondary) }
+            }
+            .multilineTextAlignment(.leading)
+            .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
+/// Rows that open another settings screen share the same disclosure affordance.
+private struct SettingsDisclosureStyle: ButtonStyle {
+    var indicator = "chevron.forward"
+
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(spacing: 8) {
+            configuration.label
+                .foregroundStyle(.primary)
+                .multilineTextAlignment(.leading)
+            Spacer(minLength: 0)
+            Image(systemName: indicator).font(.footnote.bold())
+                .foregroundStyle(.tertiary).accessibilityHidden(true)
+        }
+        .frame(minHeight: 44)
+        .contentShape(Rectangle())
+        .opacity(configuration.isPressed ? 0.55 : 1)
+    }
+}
+
+extension Link {
+    @MainActor func parkSettingsLink() -> some View {
+        buttonStyle(SettingsDisclosureStyle(indicator: "arrow.up.forward")).parkListRow()
+    }
+}
+
+extension Button {
+    @MainActor func parkSettingsDisclosure() -> some View {
+        buttonStyle(SettingsDisclosureStyle()).parkListRow()
     }
 }
 
@@ -573,22 +680,13 @@ struct ParkActionRow: View {
     let tint: Color
     var detail: String? = nil
     let open: () -> Void
+
     var body: some View {
         Button(action: open) {
-            HStack(spacing: 12) {
-                ParkGlyph(name: symbol, tint: tint)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(name).font(.body.weight(.medium)).foregroundStyle(.primary)
-                    if let detail { Text(detail).font(.footnote).foregroundStyle(NextTheme.accent) }
-                }.multilineTextAlignment(.leading)
-                Spacer(minLength: 4)
-                Image(systemName: "chevron.forward").font(.footnote.bold())
-                    .foregroundStyle(.secondary).accessibilityHidden(true)
-            }.padding(.vertical, 6).frame(minHeight: ParkListRowSize.regular.rawValue).contentShape(Rectangle())
-        }.buttonStyle(.plain).accessibilityLabel(Text(name)).accessibilityValue(Text(detail ?? ""))
+            ParkSettingsLabel(name: name, symbol: symbol, tint: tint, detail: detail)
+        }.parkSettingsDisclosure().accessibilityLabel(Text(name)).accessibilityValue(Text(detail ?? ""))
     }
 }
-
 
 struct ReaderStep: View {
     let title: String
@@ -618,21 +716,10 @@ struct ReaderStep: View {
     let commit: (Double) -> Void
 
     var body: some View {
-        #if os(iOS)
         NativeScrubber(model: self).frame(height: 44)
-        #else
-        Slider(value: Binding(get: { preview ?? value }, set: { preview = $0 }),
-               in: 0...limit, onEditingChanged: { editing in
-            if !editing, let preview {
-                self.preview = nil
-                commit(preview)
-            }
-        }).accessibilityLabel(Text(title)).accessibilityValue(Text(describe(preview ?? value)))
-        #endif
     }
 }
 
-#if os(iOS)
 /// UIKit sends one valueChanged on release with isContinuous off, including when
 /// the surrounding SwiftUI timeline updates many times during a single drag.
 @MainActor private struct NativeScrubber: UIViewRepresentable {
@@ -676,4 +763,3 @@ struct ReaderStep: View {
         }
     }
 }
-#endif

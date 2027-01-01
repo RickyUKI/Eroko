@@ -432,13 +432,60 @@ public struct ChartDescription: Equatable, Sendable {
   }
 }
 
+/// The swatch is the persisted ARGB identity. Control colors are tuned
+/// separately so a vibrant selection also works as text on glass.
+public struct ParkAccent: Sendable {
+  public let name: String
+  public let seed: UInt32
+  let light, dark: UInt32
+
+  public static let choices: [Self] = [
+    .init(name: "晴空", seed: 0xFF2585FA, light: 0x0064D6, dark: 0x78C4FF),
+    .init(name: "湖青", seed: 0xFF00A6BB, light: 0x007881, dark: 0x46E0EF),
+    .init(name: "薄荷", seed: 0xFF16BA86, light: 0x007852, dark: 0x52E5AF),
+    .init(name: "琥珀", seed: 0xFFFF9B1F, light: 0xA35100, dark: 0xFFC15D),
+    .init(name: "靛蓝", seed: 0xFF635BFF, light: 0x5543E1, dark: 0xB8B3FF),
+    .init(name: "紫藤", seed: 0xFFA45AF6, light: 0x8737CC, dark: 0xD6A8FF),
+    .init(name: "玫瑰", seed: 0xFFF13E87, light: 0xC21E65, dark: 0xFF9BC8),
+    .init(name: "珊瑚", seed: 0xFFFF6355, light: 0xCD302D, dark: 0xFFAB97),
+  ]
+}
+
 public enum ParkContrast {
-  public static func prefersBlack(rgb: UInt32) -> Bool {
+  private static func luminance(_ rgb: UInt32) -> Double {
     func linear(_ channel: UInt32) -> Double {
       let c = Double(channel & 255) / 255
       return c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4)
     }
-    let luminance = 0.2126 * linear(rgb >> 16) + 0.7152 * linear(rgb >> 8) + 0.0722 * linear(rgb)
+    return 0.2126 * linear(rgb >> 16) + 0.7152 * linear(rgb >> 8) + 0.0722 * linear(rgb)
+  }
+
+  static func ratio(_ lhs: UInt32, _ rhs: UInt32) -> Double {
+    let a = luminance(lhs), b = luminance(rhs)
+    return (max(a, b) + 0.05) / (min(a, b) + 0.05)
+  }
+
+  // Keep the selected hue, moving toward white or black only as far as
+  // needed for small labels on dark material or light grouped surfaces.
+  public static func readableAccent(_ seed: UInt32, dark: Bool) -> UInt32 {
+    if let preset = ParkAccent.choices.first(where: { $0.seed == seed }) {
+      return dark ? preset.dark : preset.light
+    }
+    let surface: UInt32 = dark ? 0x4A4955 : 0xF4F4FB
+    let target: UInt32 = dark ? 255 : 0
+    for step: UInt32 in 0...32 {
+      func channel(_ shift: Int) -> UInt32 {
+        let value = (seed >> shift) & 255
+        return ((value * (32 - step) + target * step + 16) / 32) << shift
+      }
+      let mixed = channel(16) | channel(8) | channel(0)
+      if ratio(mixed, surface) >= 4.5 { return mixed }
+    }
+    return dark ? 0xFFFFFF : 0
+  }
+
+  public static func prefersBlack(rgb: UInt32) -> Bool {
+    let luminance = luminance(rgb)
     return (luminance + 0.05) / 0.05 >= 1.05 / (luminance + 0.05)
   }
 }

@@ -18,7 +18,7 @@ private struct SummaryTarget:Identifiable {let id=UUID(),handle:LocalTavernSessi
           TavernAIForm(session: app, tr: tr, locked: job != nil,
                        disclosure: "酒馆需要自行配置兼容 OpenAI 的 AI 服务；对话内容会发送到所选服务。") { endpoint in
             DisclosureGroup(tr("内容")) { Text(verbatim: target.snapshot.summaryInput).textSelection(.enabled) }
-            if let error{Text(tr(error)).foregroundColor(.red)}
+            if let error{Text(tr(error)).foregroundStyle(.red)}
             if job != nil { Button(tr("停止生成")) { job?.cancel() } }
             else{
                 Button(tr("生成草稿")){
@@ -329,12 +329,13 @@ private struct ConversationFollow: ViewModifier {
                 }
                 if let entries {
                     Menu {
-                        ForEach(entries.filter{$0.kind=="character"},id:\.id) {row in
-                            Button {perform{try await save();apply(try await session.selectTavernSpeaker(handle,resourceID:row.id))}} label:{
-                                let selectedID=model.speaker.flatMap{$0.isEmpty ? nil : $0} ?? model.resourceUid
-                                if row.id==selectedID {Label(row.title,systemImage:"checkmark")} else{Text(row.title)}
+                        let selectedID = model.speaker.flatMap { $0.isEmpty ? nil : $0 } ?? model.resourceUid
+                        ParkMenuChoices(items: entries.filter { $0.kind == "character" }, id: \.id, selected: selectedID, choose: { row in
+                            perform {
+                                try await save()
+                                apply(try await session.selectTavernSpeaker(handle, resourceID: row.id))
                             }
-                        }
+                        }) { row in Text(verbatim: row.title) }
                     } label: {
                         TavernPickerLabel(title: tr("选择发言角色"), icon: "person.crop.circle")
                     }.buttonStyle(.plain).menuIndicator(.hidden).parkListRow()
@@ -354,7 +355,9 @@ private struct ConversationFollow: ViewModifier {
                     try await save()
                     file=SessionFile(try await session.exportTavernSession(handle));exporting=true
                 } }.accessibilityIdentifier("tavern-session-export")
-                if !handle.isPrivate { Button(tr("删除"),role:.destructive) { deleting=true } }
+                if !handle.isPrivate {
+                    Button(tr("删除"), role: .destructive) { deleting = true }.parkDestructiveRow()
+                }
             }.parkInsetList().scrollDismissesKeyboard(.interactively)
         }.disabled(busy).interactiveDismissDisabled(busy)
         .sheet(item: $summaryTarget) { target in
@@ -421,7 +424,7 @@ private struct ConversationFollow: ViewModifier {
                 .fixedSize(horizontal: false, vertical: true).padding(12)
                 .background(user ? Color.secondary.opacity(0.14) : NextTheme.paper(scheme),
                             in: RoundedRectangle(cornerRadius: 15, style: .continuous))
-                .contextMenu { messageActions(model, handle, i) }
+                .parkContextMenu { messageActions(model, handle, i) }
         }.padding(user ? .leading : .trailing, 20)
     }
 
@@ -553,7 +556,7 @@ private struct ConversationFollow: ViewModifier {
                 }
             }.parkHeader().disabled(job != nil)
             if let failure {
-                Text(tr(failure)).foregroundColor(.red).padding(.horizontal, ParkGap.page)
+                Text(tr(failure)).foregroundStyle(.red).padding(.horizontal, ParkGap.page)
                     .accessibilityIdentifier("tavern-session-error")
             }
             if let model=doc, let handle=selected {
@@ -618,8 +621,5 @@ private struct ConversationFollow: ViewModifier {
                 }else{try await reload()}
             }catch{if !Task.isCancelled{failure="加载失败"}}
         }
-        #if os(macOS)
-        .frame(minWidth:460,minHeight:400)
-        #endif
     }
 }

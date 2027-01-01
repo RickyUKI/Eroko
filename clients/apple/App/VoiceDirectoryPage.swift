@@ -70,7 +70,7 @@ import ImageIO
           LazyVStack(alignment: .leading, spacing: 14) {
             VStack(alignment: .leading, spacing: 12) {
               Toggle(tr("合并曲目时间轴与字幕"), isOn: $state.joined)
-                .font(.body).toggleStyle(.switch).frame(minHeight: 44)
+                .font(.body).toggleStyle(ParkSwitchStyle()).frame(minHeight: 44)
                 .onChange(of: state.joined) { selected = current; subtitle = "" }
               if let span {
                 TimelineView(.periodic(from: .now, by: 0.5)) { _ in
@@ -142,12 +142,12 @@ import ImageIO
   }
   private func choice(_ title: String, name: String, icon: String) -> some View {
     HStack {
-      Image(systemName: icon).foregroundStyle(NextTheme.tint(scheme)).accessibilityHidden(true)
+      Image(systemName: icon).foregroundStyle(.secondary).accessibilityHidden(true)
       VStack(alignment: .leading, spacing: 4) {
         Text(title).font(.caption).foregroundStyle(.secondary)
         Text(verbatim: name).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
       }.frame(maxWidth: .infinity, alignment: .leading)
-      Image(systemName: "chevron.up.chevron.down").font(.caption.bold()).accessibilityHidden(true)
+      Image(systemName: "chevron.up.chevron.down").font(.caption.bold()).foregroundStyle(.secondary).accessibilityHidden(true)
     }.font(.body).frame(minHeight: 44).contentShape(Rectangle())
       .accessibilityElement(children: .ignore).accessibilityLabel(title).accessibilityValue(name)
   }
@@ -492,7 +492,7 @@ struct VoiceWorkInformation {
           Image(systemName:failedNodes.contains(node.id) ? "arrow.clockwise" : savedNodes.contains(node.id) ? "checkmark.circle" : "arrow.down.circle")
             .frame(minWidth:44,minHeight:44)
         }
-      }.font(.title3).buttonStyle(.plain).foregroundStyle(savedNodes.contains(node.id) ? ParkTone.mint : NextTheme.tint(scheme))
+      }.font(.title3).buttonStyle(.plain).foregroundStyle(savedNodes.contains(node.id) ? ParkTone.Symbol.mint : ParkTone.Symbol.accent)
         .disabled(savingNodes.contains(node.id))
         .accessibilityLabel(Text(tr(failedNodes.contains(node.id) ? "重试" : savedNodes.contains(node.id) ? "已加入下载队列" : "下载") + " " + node.name))
       if failedNodes.contains(node.id) { Text(tr("下载失败")).font(.caption2).foregroundStyle(.secondary) }
@@ -544,13 +544,13 @@ struct MediaFileLabel: View {
   var current = false
   private var style: (String, String, Color) {
     switch kind {
-    case "directory": return ("folder.fill", "目录", ParkTone.tangerine)
-    case "audio": return ("waveform", "音频", NextTheme.tint(scheme))
-    case "video": return ("play.rectangle.fill", "视频", ParkTone.ocean)
-    case "image": return ("photo.fill", "图片", ParkTone.rose)
-    case "subtitle": return ("captions.bubble.fill", "字幕", ParkTone.mint)
-    case "script": return ("doc.text.fill", "纯文本", ParkTone.slate)
-    default: return ("doc.fill", "文件", ParkTone.slate)
+    case "directory": return ("folder.fill", "目录", ParkTone.Symbol.tangerine)
+    case "audio": return ("waveform", "音频", ParkTone.Symbol.accent)
+    case "video": return ("play.rectangle.fill", "视频", ParkTone.Symbol.ocean)
+    case "image": return ("photo.fill", "图片", ParkTone.Symbol.rose)
+    case "subtitle": return ("captions.bubble.fill", "字幕", ParkTone.Symbol.mint)
+    case "script": return ("doc.text.fill", "纯文本", ParkTone.Symbol.slate)
+    default: return ("doc.fill", "文件", ParkTone.Symbol.slate)
     }
   }
   var body: some View {

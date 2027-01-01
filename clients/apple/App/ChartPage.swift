@@ -7,7 +7,6 @@ import SwiftUI
   let incognito: Bool
   let tr: (String) -> String
   let back: () -> Void
-  @Environment(\.colorScheme) private var scheme
   @State private var catalog: [InstalledSite] = []
   @State private var charts: [SiteChart]?
   @State private var active: SiteChart?
@@ -64,11 +63,8 @@ import SwiftUI
     return VStack(alignment: .leading, spacing: 14) {
       if boards.count > 1 {
         Menu {
-          ForEach(boards) { board in
-            Button { select(board) } label: {
-              if board.id == active.id { Label(boardLabel(board), systemImage: "checkmark") }
-              else { Text(boardLabel(board)) }
-            }
+          ParkMenuChoices(items: boards, id: \.id, selected: active.id, choose: { select($0) }) { board in
+            Text(verbatim: boardLabel(board))
           }
         } label: { boardHeader(active, selectable: true) }
           .buttonStyle(.plain).menuIndicator(.hidden)
@@ -108,7 +104,7 @@ import SwiftUI
         .frame(maxWidth: .infinity, alignment: .leading)
       if selectable {
         Image(systemName: "chevron.up.chevron.down").font(.subheadline.bold())
-          .foregroundStyle(NextTheme.tint(scheme)).accessibilityHidden(true)
+          .foregroundStyle(.secondary).accessibilityHidden(true)
       }
     }.frame(maxWidth: .infinity, minHeight: 52, alignment: .leading).contentShape(Rectangle())
   }
@@ -136,17 +132,15 @@ import SwiftUI
         name.foregroundStyle(.secondary).frame(maxWidth: .infinity, minHeight: 44)
       } else {
         Menu {
-          ForEach(values, id: \.self) { key in
-            Button { change(key) } label: {
-              if key == title { Label(label(key), systemImage: "checkmark") } else { Text(label(key)) }
-            }
+          ParkMenuChoices(items: values, id: \.self, selected: title, choose: change) { key in
+            Text(verbatim: label(key))
           }
         } label: {
           HStack(spacing: 5) {
             name
-            Image(systemName: "chevron.down").font(.caption2.bold())
+            Image(systemName: "chevron.down").font(.caption2.bold()).foregroundStyle(.secondary)
           }.padding(.horizontal, 8).padding(.vertical, 6)
-            .foregroundStyle(NextTheme.tint(scheme)).frame(maxWidth: .infinity, minHeight: 44).contentShape(Capsule())
+            .foregroundStyle(.primary).frame(maxWidth: .infinity, minHeight: 44).contentShape(Capsule())
         }.buttonStyle(.plain).menuIndicator(.hidden).parkGlass(in: Capsule(), interactive: true)
       }
     }
@@ -435,11 +429,10 @@ private struct RankingFeed {
 
   private func settingLabel(_ text: String, icon: String) -> some View {
     HStack(spacing: 12) {
-      ParkGlyph(name: icon, tint: icon == "magnifyingglass" ? ParkTone.ocean : ParkTone.tangerine)
-      Text(text).foregroundStyle(.primary).multilineTextAlignment(.leading)
-        .fixedSize(horizontal: false, vertical: true)
+      ParkSettingsLabel(name: text, symbol: icon, tint: icon == "magnifyingglass" ? ParkTone.ocean : ParkTone.tangerine)
       Spacer()
-      Image(systemName: "chevron.up.chevron.down").font(.footnote.weight(.bold)).foregroundStyle(NextTheme.tint(scheme))
+      Image(systemName: "chevron.up.chevron.down").font(.footnote.weight(.bold))
+        .foregroundStyle(.secondary).accessibilityHidden(true)
     }.frame(minHeight: 44).contentShape(Rectangle())
   }
 
@@ -627,11 +620,7 @@ private struct RankingFeed {
 
 private extension View {
   @ViewBuilder func filterKeyboard(signed: Bool) -> some View {
-    #if os(iOS)
     keyboardType(signed ? .numbersAndPunctuation : .decimalPad)
-    #else
-    self
-    #endif
   }
 }
 
@@ -740,7 +729,7 @@ private struct FilterNumberDraft {
                 if rule.sort.contains("asc") { Text(tr("升序")).tag("asc") }
                 if rule.sort.contains("desc") { Text(tr("降序")).tag("desc") }
               }
-              .pickerStyle(.menu).labelsHidden()
+              .parkSettingPicker().labelsHidden()
             }.frame(minHeight: 44)
           }
         }
@@ -810,11 +799,12 @@ private struct FilterNumberDraft {
               self.dates = dates.lowerBound...Calendar(identifier: .gregorian).startOfDay(for: $0)
             }), in: dates.lowerBound..., displayedComponents: .date)
             Button { self.dates = nil } label: { Label(tr("清除日期"), systemImage: "calendar.badge.minus") }
+              .parkNeutralRow().parkListRow()
           } else {
             Button {
               let today = Calendar(identifier: .gregorian).startOfDay(for: Date())
               dates = today...today
-            } label: { Label(tr("日期范围"), systemImage: "calendar") }
+            } label: { Label(tr("日期范围"), systemImage: "calendar") }.parkNeutralRow().parkListRow()
           }
         }
         ForEach(definitions) { option in
@@ -824,7 +814,7 @@ private struct FilterNumberDraft {
               let request = query(option, values)
               Button { active = active == option.key ? nil : option.key } label: {
                 HStack {
-                  Image(systemName: "line.3.horizontal.decrease.circle").foregroundStyle(Color.accentColor)
+                  Image(systemName: "line.3.horizontal.decrease.circle").foregroundStyle(.secondary)
                   Text(label).font(.body).multilineTextAlignment(.leading)
                   Spacer()
                   Image(systemName: active == option.key ? "chevron.up" : "chevron.down").font(.caption.bold()).foregroundStyle(.secondary)
@@ -970,11 +960,8 @@ private struct FilterNumberDraft {
             Spacer(minLength: 0)
             if let site {
               Menu {
-                ForEach(ordered) { other in
-                  Button { switchSite(other) } label: {
-                    if other.key == site.key { Label(other.name ?? other.key, systemImage: "checkmark") }
-                    else { Text(other.name ?? other.key) }
-                  }
+                ParkMenuChoices(items: ordered, id: \.key, selected: site.key, choose: switchSite) { other in
+                  Text(verbatim: other.name ?? other.key)
                 }
               } label: {
                 HStack(spacing: 6) {
@@ -1122,7 +1109,7 @@ private struct FilterNumberDraft {
             if navigation.back { navigation.page?.goBack() } else { back() }
           }
       }.parkHeader()
-      if !ready && !failed { ProgressView().progressViewStyle(.linear).tint(NextTheme.accent) }
+      if !ready && !failed { ProgressView().progressViewStyle(.linear) }
       ZStack {
         IsolatedSitePage(policy: .confirmation(url), originalSite: incognito ? nil : site.key,
                          navigation: navigation, ready: $ready, failed: $failed)

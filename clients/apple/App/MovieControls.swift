@@ -1,6 +1,6 @@
-#if os(iOS)
 import AVKit
 import ParkCore
+import SwiftUI
 import UIKit
 
 /// Both rails use the whole 44-point strip. Starting away from the thumb
@@ -89,7 +89,7 @@ import UIKit
     override class var layerClass: AnyClass { CAGradientLayer.self }
   }
 
-  static let accent = UIColor(red: 0.70, green: 0.65, blue: 1, alpha: 1)
+  static let accent = UIColor(NextTheme.tint(.dark))
   let backward = UIButton(type: .system)
   let forward = UIButton(type: .system)
   let play = UIButton(type: .system)
@@ -428,4 +428,3 @@ import UIKit
     volume.isHidden = volume.bounds.width < 30
   }
 }
-#endif

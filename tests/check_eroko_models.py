@@ -182,7 +182,19 @@ novel = (app / "NovelReader.swift").read_text()
 preferences = (app.parent / "Sources/ParkCore/ProgressSession.swift").read_text()
 swift += "\nimport CoreText\n"
 swift += preferences[preferences.index("public struct NovelPreferences:"):preferences.index("public enum NovelStyleChange:")]
-swift += novel[novel.index("private struct NovelPage {"):novel.index("@MainActor\nprivate final class NovelSpeech")]
+# The pagination probe runs on macOS. Keep the app's bidi and layout logic
+# while providing a Core Text face in place of the iOS-only UIFont lookup.
+swift += reader[reader.index("enum NovelTypography {"):reader.index("@MainActor static func uiFont")]
+swift += r"""
+  static func ctFont(family: String, size: CGFloat, bold: Bool, cjk: Bool, traditional: Bool) -> CTFont {
+    CTFontCreateWithName("Helvetica" as CFString, size, nil)
+  }
+}
+precondition(NovelTypography.baseWritingDirection(for: "123 — العربية") == .rightToLeft)
+precondition(NovelTypography.baseWritingDirection(for: "… 42 中文 العربية") == .leftToRight)
+precondition(NovelTypography.baseWritingDirection(for: "🙏 42") == .leftToRight)
+"""
+swift += "private " + snippet("NovelPage", novel) + "\n"
 swift += novel[novel.index("private struct NovelSpread {"):novel.index("@MainActor struct ReaderChapterDirectory")]
 swift += r"""
 @MainActor private func verifyNovelLayout() throws {

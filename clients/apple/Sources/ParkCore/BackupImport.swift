@@ -56,7 +56,6 @@ enum BackupImportFile {
             }
             try files.copyItem(at: original, to: local)
         }
-        #if os(iOS) || os(macOS)
         let scoped = selected.startAccessingSecurityScopedResource()
         do {
             defer { if scoped { selected.stopAccessingSecurityScopedResource() } }
@@ -70,21 +69,16 @@ enum BackupImportFile {
             guard let copyResult else { throw CocoaError(.fileReadUnknown) }
             try copyResult.get()
         }
-        #else
-        try copyRegularFile(selected)
-        #endif
         return try body(local)
     }
 }
 
 extension ProgressSession {
-    #if os(iOS) || os(macOS)
     /// The caller obtains confirmation before invoking this method. Missing
     /// plugin suggestions are returned as data; no plugin URL is installed.
     public func restoreBackup(from url: URL, library: SourceLibrary, password: String? = nil) async throws -> [RestoredSource] {
         try await restoreBackup(from: url, library: library, browser: SiteCookieRecovery(), password: password)
     }
-    #endif
 
     func restoreBackup(from url: URL, library: SourceLibrary, browser: RecoveryBrowser, password: String? = nil) async throws -> [RestoredSource] {
         let reviewGeneration=RestoredReviewScope.shared.begin(directory)
@@ -149,11 +143,9 @@ extension ProgressSession {
             return BundledRestoreReview(key:c.key,name:d.manifest.name,version:c.version,sha256:d.sha256,domains:domains,candidate:c,service:service,offer:offer)
         }
     }
-    #if os(macOS) || os(iOS)
     public func installBundledRestore(_ review:BundledRestoreReview) async throws {
         try await installBundledRestore(review,browser:SiteCookieRecovery())
     }
-    #endif
     func installBundledRestore(_ review:BundledRestoreReview,browser:RecoveryBrowser) async throws {
         guard directory==review.candidate.root else{throw SiteReadError.malformed}
         try await run {_,request in try RestoredReviewScope.shared.commit(review,browser:browser,request:request)}

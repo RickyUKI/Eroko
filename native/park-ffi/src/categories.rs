@@ -38,7 +38,7 @@ impl ProgressStore {
         id: String,
         title: String,
     ) -> Result<Option<SimilarFavorite>, StorageError> {
-        let db = self.lock()?;
+        let db = self.reader()?;
         Ok(
             park_storage::library::similar_favorite(&db, &source, &id, &title)?
                 .map(|(source, id, title)| SimilarFavorite { source, id, title }),
@@ -49,7 +49,7 @@ impl ProgressStore {
         source: String,
         work: String,
     ) -> Result<Vec<String>, StorageError> {
-        let db = self.lock()?;
+        let db = self.reader()?;
         let mut query =
             db.prepare("SELECT chapter_id FROM chapters WHERE source=? AND work_id=? AND read=1")?;
         let ids = query
@@ -175,7 +175,7 @@ impl ProgressStore {
     }
 
     pub fn favorite_card_stats(&self) -> Result<String, StorageError> {
-        let db = self.lock()?;
+        let db = self.reader()?;
         let mut query = db.prepare(
             "SELECT w.source||':'||w.id,COALESCE(w.favorited_at,0),w.one_shot,
             COALESCE(MAX(c.date_fetch),0),COUNT(CASE WHEN c.read=0 THEN 1 END),
@@ -198,7 +198,7 @@ impl ProgressStore {
         source: Option<String>,
         work: Option<String>,
     ) -> Result<Vec<LibraryCategory>, StorageError> {
-        let db = self.lock()?;
+        let db = self.reader()?;
         let mut query = db.prepare(
             "SELECT c.id,c.name,COUNT(w.category_id),
             COUNT(CASE WHEN w.source=? AND w.work_id=? THEN 1 END)>0

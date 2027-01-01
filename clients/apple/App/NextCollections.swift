@@ -3,7 +3,6 @@ import SwiftUI
 
 /// Common interaction geometry for the library, offline queue and timeline.
 struct CollectionCommand: View {
-    @Environment(\.colorScheme) private var scheme
     @Environment(\.dynamicTypeSize) private var typeSize
     @ScaledMetric(relativeTo: .title3) private var iconHeight: CGFloat = 25
     let title: String
@@ -17,7 +16,7 @@ struct CollectionCommand: View {
         layout {
             Image(systemName: icon)
                 .font(horizontal ? .body.weight(.semibold) : .title3.weight(.medium))
-                .foregroundStyle(tint ?? NextTheme.tint(scheme))
+                .foregroundStyle(tint ?? .primary)
                 .frame(minWidth: typeSize.isAccessibilitySize ? iconHeight : 22, minHeight: iconHeight)
                 .accessibilityHidden(true)
             Text(title).font(horizontal ? .subheadline.weight(.semibold) : .footnote.weight(.medium))
@@ -64,7 +63,7 @@ struct CollectionFilter: View {
 
     var body: some View {
         HStack(spacing: 6) {
-            Image(systemName: icon).foregroundStyle(NextTheme.tint(scheme))
+            Image(systemName: icon).foregroundStyle(active ? NextTheme.tint(scheme) : Color.secondary)
             Text(title).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
             Image(systemName: "chevron.down").font(.caption2.bold()).foregroundStyle(.secondary)
         }.font(.subheadline.weight(.semibold))
@@ -112,7 +111,6 @@ extension View {
 /// Keep the count between the two actions. Long translations and larger
 /// Dynamic Type sizes get a separate line rather than squeezing the buttons.
 struct CollectionSelectionHeader<Leading: View, Trailing: View>: View {
-    @Environment(\.colorScheme) private var scheme
     let count: String
     @ViewBuilder let leading: () -> Leading
     @ViewBuilder let trailing: () -> Trailing
@@ -133,7 +131,7 @@ struct CollectionSelectionHeader<Leading: View, Trailing: View>: View {
                     trailing()
                 }
             }.fixedSize(horizontal: false, vertical: true)
-        }.foregroundStyle(NextTheme.tint(scheme))
+        }.parkNeutralRow()
     }
 }
 

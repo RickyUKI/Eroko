@@ -163,10 +163,8 @@ public extension ProgressSession {
     func importTavernSessionFile(_ file:URL, permission:AuthorPlaylistPermission) async throws {
         let limit = 32*1024*1024 // 与 import_tavern_file 的资源上限一致。
         let bytes:Data = try await run { _,_ in
-            #if os(macOS) || os(iOS)
             let scoped=file.startAccessingSecurityScopedResource()
             defer { if scoped { file.stopAccessingSecurityScopedResource() } }
-            #endif
             let info=try file.resourceValues(forKeys:[.isRegularFileKey,.isSymbolicLinkKey,.fileSizeKey])
             guard info.isRegularFile == true,info.isSymbolicLink != true,(info.fileSize ?? Int.max)<=limit else { throw StorageError.InvalidTavernResource }
             let handle=try FileHandle(forReadingFrom:file);defer {try? handle.close()}
