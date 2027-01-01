@@ -21,11 +21,12 @@ Eroko es una app de código abierto para iPhone y iPad. Busca vídeos, galerías
 > Debes tener al menos 18 años y haber alcanzado la mayoría de edad en tu lugar de residencia. Los sitios de terceros proporcionan y alojan el contenido. Respeta la legislación local y las normas de cada sitio.
 
 <p align="center" dir="ltr">
-  <picture><source media="(prefers-color-scheme: dark)" srcset="../../images/eroko/library-dark.png"><img src="../../images/eroko/library.png" width="30%" alt="Biblioteca de favoritos"></picture>&nbsp;&nbsp;
-  <picture><source media="(prefers-color-scheme: dark)" srcset="../../images/eroko/player-dark.png"><img src="../../images/eroko/player.png" width="30%" alt="Reproducción de audio"></picture>&nbsp;&nbsp;
-  <picture><source media="(prefers-color-scheme: dark)" srcset="../../images/eroko/downloads-dark.png"><img src="../../images/eroko/downloads.png" width="30%" alt="Descargas para uso sin conexión"></picture>
+  <picture><source media="(prefers-color-scheme: dark)" srcset="../../images/eroko/discover-dark.png"><img src="../../images/eroko/discover.png" width="23%" alt="Explorar"></picture>
+  <picture><source media="(prefers-color-scheme: dark)" srcset="../../images/eroko/library-dark.png"><img src="../../images/eroko/library.png" width="23%" alt="Biblioteca de favoritos"></picture>
+  <picture><source media="(prefers-color-scheme: dark)" srcset="../../images/eroko/player-dark.png"><img src="../../images/eroko/player.png" width="23%" alt="Reproducción de audio"></picture>
+  <picture><source media="(prefers-color-scheme: dark)" srcset="../../images/eroko/downloads-dark.png"><img src="../../images/eroko/downloads.png" width="23%" alt="Descargas para uso sin conexión"></picture>
 </p>
-<p align="center"><sub>Biblioteca de favoritos　·　Reproducción de audio　·　Descargas para uso sin conexión<br>Simulador de iPhone 18 Pro Max · <a href="../../images/eroko" dir="ltr">1320 × 2868</a> · Datos de ejemplo</sub></p>
+<p align="center"><sub>Explorar · Favoritos · Audio · Descargas</sub></p>
 
 ## Primeros pasos
 

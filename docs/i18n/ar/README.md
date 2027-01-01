@@ -22,12 +22,13 @@ Eroko تطبيق مفتوح المصدر لأجهزة iPhone وiPad. ابحث ف
 
 > يقتصر الاستخدام على من أتمّوا 18 عامًا وبلغوا سنّ الرشد في بلدهم. توفّر مواقع خارجية المحتوى وتستضيفه. التزم بالقوانين المحلية وقواعد كل موقع.
 
-<p align="center" dir="ltr">
-  <picture><source media="(prefers-color-scheme: dark)" srcset="../../images/eroko/library-dark.png"><img src="../../images/eroko/library.png" width="30%" alt="مكتبة المفضلة"></picture>&nbsp;&nbsp;
-  <picture><source media="(prefers-color-scheme: dark)" srcset="../../images/eroko/player-dark.png"><img src="../../images/eroko/player.png" width="30%" alt="تشغيل الصوت"></picture>&nbsp;&nbsp;
-  <picture><source media="(prefers-color-scheme: dark)" srcset="../../images/eroko/downloads-dark.png"><img src="../../images/eroko/downloads.png" width="30%" alt="التنزيل للاستخدام دون اتصال"></picture>
+<p align="center" dir="rtl">
+  <picture><source media="(prefers-color-scheme: dark)" srcset="../../images/eroko/discover-dark.png"><img src="../../images/eroko/discover.png" width="23%" alt="استكشاف"></picture>
+  <picture><source media="(prefers-color-scheme: dark)" srcset="../../images/eroko/library-dark.png"><img src="../../images/eroko/library.png" width="23%" alt="مكتبة المفضلة"></picture>
+  <picture><source media="(prefers-color-scheme: dark)" srcset="../../images/eroko/player-dark.png"><img src="../../images/eroko/player.png" width="23%" alt="تشغيل الصوت"></picture>
+  <picture><source media="(prefers-color-scheme: dark)" srcset="../../images/eroko/downloads-dark.png"><img src="../../images/eroko/downloads.png" width="23%" alt="التنزيل للاستخدام دون اتصال"></picture>
 </p>
-<p align="center"><sub>مكتبة المفضلة　·　تشغيل الصوت　·　التنزيل للاستخدام دون اتصال<br>محاكي <span dir="ltr">iPhone 18 Pro Max</span> · <a href="../../images/eroko" dir="ltr">1320 × 2868</a> · بيانات تجريبية</sub></p>
+<p align="center"><sub>استكشاف · المفضلة · مشغّل الصوت · التنزيلات</sub></p>
 
 ## البدء السريع
 

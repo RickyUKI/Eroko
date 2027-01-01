@@ -21,11 +21,12 @@ Eroko は iPhone・iPad 向けのオープンソースアプリです。複数�
 > 18 歳以上で、お住まいの地域の成人年齢に達した方のみご利用いただけます。コンテンツは外部サイトが保管・配信しています。現地の法令と各サイトの利用規約を守ってください。
 
 <p align="center" dir="ltr">
-  <picture><source media="(prefers-color-scheme: dark)" srcset="../../images/eroko/library-dark.png"><img src="../../images/eroko/library.png" width="30%" alt="お気に入り"></picture>&nbsp;&nbsp;
-  <picture><source media="(prefers-color-scheme: dark)" srcset="../../images/eroko/player-dark.png"><img src="../../images/eroko/player.png" width="30%" alt="音声再生"></picture>&nbsp;&nbsp;
-  <picture><source media="(prefers-color-scheme: dark)" srcset="../../images/eroko/downloads-dark.png"><img src="../../images/eroko/downloads.png" width="30%" alt="オフライン用のダウンロード"></picture>
+  <picture><source media="(prefers-color-scheme: dark)" srcset="../../images/eroko/discover-dark.png"><img src="../../images/eroko/discover.png" width="23%" alt="見つける"></picture>
+  <picture><source media="(prefers-color-scheme: dark)" srcset="../../images/eroko/library-dark.png"><img src="../../images/eroko/library.png" width="23%" alt="お気に入り"></picture>
+  <picture><source media="(prefers-color-scheme: dark)" srcset="../../images/eroko/player-dark.png"><img src="../../images/eroko/player.png" width="23%" alt="音声再生"></picture>
+  <picture><source media="(prefers-color-scheme: dark)" srcset="../../images/eroko/downloads-dark.png"><img src="../../images/eroko/downloads.png" width="23%" alt="オフライン用のダウンロード"></picture>
 </p>
-<p align="center"><sub>お気に入り　·　音声再生　·　オフライン用のダウンロード<br>iPhone 18 Pro Max シミュレータ · <a href="../../images/eroko" dir="ltr">1320 × 2868</a> · サンプルデータ</sub></p>
+<p align="center"><sub>見つける · お気に入り · 音声再生 · ダウンロード</sub></p>
 
 ## はじめに
 

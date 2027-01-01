@@ -21,11 +21,12 @@ Eroko 是一款适用于 iPhone 和 iPad 的开源成人内容聚合应用。你
 > 仅限年满 18 岁且达到当地法定成年年龄的用户。内容由第三方站点提供和托管，请遵守当地法律与站点规则。
 
 <p align="center" dir="ltr">
-  <picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/eroko/library-dark.png"><img src="docs/images/eroko/library.png" width="30%" alt="收藏书库"></picture>&nbsp;&nbsp;
-  <picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/eroko/player-dark.png"><img src="docs/images/eroko/player.png" width="30%" alt="音频播放"></picture>&nbsp;&nbsp;
-  <picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/eroko/downloads-dark.png"><img src="docs/images/eroko/downloads.png" width="30%" alt="离线下载"></picture>
+  <picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/eroko/discover-dark.png"><img src="docs/images/eroko/discover.png" width="23%" alt="发现"></picture>
+  <picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/eroko/library-dark.png"><img src="docs/images/eroko/library.png" width="23%" alt="收藏书库"></picture>
+  <picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/eroko/player-dark.png"><img src="docs/images/eroko/player.png" width="23%" alt="音频播放"></picture>
+  <picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/eroko/downloads-dark.png"><img src="docs/images/eroko/downloads.png" width="23%" alt="离线下载"></picture>
 </p>
-<p align="center"><sub>收藏书库　·　音频播放　·　离线下载<br>iPhone 18 Pro Max 模拟器 · <a href="docs/images/eroko" dir="ltr">1320 × 2868</a> · 本地示例</sub></p>
+<p align="center"><sub>发现 · 收藏书库 · 音频播放 · 离线下载</sub></p>
 
 ## 快速开始
 

@@ -21,11 +21,12 @@ Eroko는 iPhone 및 iPad용 오픈 소스 앱입니다. 여러 사이트의 성�
 > 만 18세 이상이면서 거주 지역의 법정 성년 연령에 도달한 분만 이용할 수 있습니다. 콘텐츠는 외부 사이트에서 보관하고 제공합니다. 현지 법률과 각 사이트의 이용 규칙을 준수해 주세요.
 
 <p align="center" dir="ltr">
-  <picture><source media="(prefers-color-scheme: dark)" srcset="../../images/eroko/library-dark.png"><img src="../../images/eroko/library.png" width="30%" alt="즐겨찾기"></picture>&nbsp;&nbsp;
-  <picture><source media="(prefers-color-scheme: dark)" srcset="../../images/eroko/player-dark.png"><img src="../../images/eroko/player.png" width="30%" alt="오디오 재생"></picture>&nbsp;&nbsp;
-  <picture><source media="(prefers-color-scheme: dark)" srcset="../../images/eroko/downloads-dark.png"><img src="../../images/eroko/downloads.png" width="30%" alt="오프라인 다운로드"></picture>
+  <picture><source media="(prefers-color-scheme: dark)" srcset="../../images/eroko/discover-dark.png"><img src="../../images/eroko/discover.png" width="23%" alt="탐색"></picture>
+  <picture><source media="(prefers-color-scheme: dark)" srcset="../../images/eroko/library-dark.png"><img src="../../images/eroko/library.png" width="23%" alt="즐겨찾기"></picture>
+  <picture><source media="(prefers-color-scheme: dark)" srcset="../../images/eroko/player-dark.png"><img src="../../images/eroko/player.png" width="23%" alt="오디오 재생"></picture>
+  <picture><source media="(prefers-color-scheme: dark)" srcset="../../images/eroko/downloads-dark.png"><img src="../../images/eroko/downloads.png" width="23%" alt="오프라인 다운로드"></picture>
 </p>
-<p align="center"><sub>즐겨찾기　·　오디오 재생　·　오프라인 다운로드<br>iPhone 18 Pro Max 시뮬레이터 · <a href="../../images/eroko" dir="ltr">1320 × 2868</a> · 예시 데이터</sub></p>
+<p align="center"><sub>탐색 · 즐겨찾기 · 오디오 재생 · 오프라인 다운로드</sub></p>
 
 ## 시작하기
 

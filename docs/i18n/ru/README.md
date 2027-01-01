@@ -21,11 +21,12 @@ Eroko — приложение с открытым исходным кодом �
 > Для пользователей от 18 лет, достигших совершеннолетия по месту жительства. Материалы предоставляют и размещают сторонние сайты. Соблюдайте местные законы и правила каждого сайта.
 
 <p align="center" dir="ltr">
-  <picture><source media="(prefers-color-scheme: dark)" srcset="../../images/eroko/library-dark.png"><img src="../../images/eroko/library.png" width="30%" alt="Избранное"></picture>&nbsp;&nbsp;
-  <picture><source media="(prefers-color-scheme: dark)" srcset="../../images/eroko/player-dark.png"><img src="../../images/eroko/player.png" width="30%" alt="Аудиоплеер"></picture>&nbsp;&nbsp;
-  <picture><source media="(prefers-color-scheme: dark)" srcset="../../images/eroko/downloads-dark.png"><img src="../../images/eroko/downloads.png" width="30%" alt="Загрузки для офлайн-доступа"></picture>
+  <picture><source media="(prefers-color-scheme: dark)" srcset="../../images/eroko/discover-dark.png"><img src="../../images/eroko/discover.png" width="23%" alt="Обзор"></picture>
+  <picture><source media="(prefers-color-scheme: dark)" srcset="../../images/eroko/library-dark.png"><img src="../../images/eroko/library.png" width="23%" alt="Избранное"></picture>
+  <picture><source media="(prefers-color-scheme: dark)" srcset="../../images/eroko/player-dark.png"><img src="../../images/eroko/player.png" width="23%" alt="Аудиоплеер"></picture>
+  <picture><source media="(prefers-color-scheme: dark)" srcset="../../images/eroko/downloads-dark.png"><img src="../../images/eroko/downloads.png" width="23%" alt="Загрузки для офлайн-доступа"></picture>
 </p>
-<p align="center"><sub>Избранное　·　Аудиоплеер　·　Загрузки для офлайн-доступа<br>Симулятор iPhone 18 Pro Max · <a href="../../images/eroko" dir="ltr">1320 × 2868</a> · Примеры данных</sub></p>
+<p align="center"><sub>Обзор · Избранное · Аудиоплеер · Загрузки</sub></p>
 
 ## С чего начать
 
