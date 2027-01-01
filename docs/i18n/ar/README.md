@@ -14,9 +14,7 @@
 Eroko تطبيق مفتوح المصدر لأجهزة iPhone وiPad. ابحث في عدة مواقع دفعة واحدة عن مقاطع الفيديو ومعارض الصور والقصص المصوّرة والروايات والأعمال الصوتية المخصّصة للبالغين. اجمع أعمالك المفضّلة وتابع اشتراكاتك وتقدّمك في القراءة في مكتبة واحدة.
 
 <p align="center">
-  <a href="https://github.com/RickyUKI/Eroko/releases/download/v0.12.4/Eroko-0.12.4.ipa"><strong>تنزيل&nbsp;<span dir="ltr">IPA 0.12.4</span></strong></a> ·
-  <a href="https://github.com/RickyUKI/Eroko/releases/download/v0.12.4/Eroko-0.12.4.sha256">SHA-256</a> ·
-  <a href="https://github.com/RickyUKI/Eroko/releases/tag/v0.12.4">ما&nbsp;الجديد</a><br>
+  <a href="https://github.com/RickyUKI/Eroko/releases/latest"><strong>تنزيل&nbsp;<span dir="ltr">IPA</span></strong></a> ·
   <a href="PLATFORMS.md">دليل&nbsp;التثبيت</a> ·
   <a href="SITES.md">دليل&nbsp;المواقع</a> ·
   <a href="https://github.com/RickyUKI/Eroko/issues">الإبلاغ&nbsp;عن&nbsp;مشكلة</a>
@@ -25,29 +23,22 @@ Eroko تطبيق مفتوح المصدر لأجهزة iPhone وiPad. ابحث ف
 > يقتصر الاستخدام على من أتمّوا 18 عامًا وبلغوا سنّ الرشد في بلدهم. توفّر مواقع خارجية المحتوى وتستضيفه. التزم بالقوانين المحلية وقواعد كل موقع.
 
 <p align="center" dir="ltr">
-  <a href="../../images/eroko/library.png"><img src="../../images/eroko/library.png" width="30%" alt="مكتبة المفضلة"></a>&nbsp;&nbsp;
-  <a href="../../images/eroko/player.png"><img src="../../images/eroko/player.png" width="30%" alt="تشغيل الصوت"></a>&nbsp;&nbsp;
-  <a href="../../images/eroko/downloads.png"><img src="../../images/eroko/downloads.png" width="30%" alt="التنزيل للاستخدام دون اتصال"></a>
+  <picture><source media="(prefers-color-scheme: dark)" srcset="../../images/eroko/library-dark.png"><img src="../../images/eroko/library.png" width="30%" alt="مكتبة المفضلة"></picture>&nbsp;&nbsp;
+  <picture><source media="(prefers-color-scheme: dark)" srcset="../../images/eroko/player-dark.png"><img src="../../images/eroko/player.png" width="30%" alt="تشغيل الصوت"></picture>&nbsp;&nbsp;
+  <picture><source media="(prefers-color-scheme: dark)" srcset="../../images/eroko/downloads-dark.png"><img src="../../images/eroko/downloads.png" width="30%" alt="التنزيل للاستخدام دون اتصال"></picture>
 </p>
-<p align="center"><sub>مكتبة المفضلة　·　تشغيل الصوت　·　التنزيل للاستخدام دون اتصال<br>لقطات من المحاكي تعرض أمثلة محفوظة على الجهاز</sub></p>
+<p align="center"><sub>مكتبة المفضلة　·　تشغيل الصوت　·　التنزيل للاستخدام دون اتصال<br>محاكي <span dir="ltr">iPhone 18 Pro Max</span> · <a href="../../images/eroko" dir="ltr">1320 × 2868</a> · بيانات تجريبية</sub></p>
 
 ## البدء السريع
 
 <span dir="ltr">**iPhone / iPad** · iOS 18+ / iPadOS 18+</span><br>
-نزّل ملف IPA غير الموقّع من قسم **Assets** في [صفحة أحدث إصدار](https://github.com/RickyUKI/Eroko/releases/latest)، ثم وقّعه قبل التثبيت.
+نزّل ملف IPA غير الموقّع وملف التحقق SHA-256 الخاص به من قسم **Assets** في [صفحة أحدث إصدار](https://github.com/RickyUKI/Eroko/releases/latest). تحقّق من تطابق قيمة SHA-256، ثم وقّع ملف IPA وثبّته.
 
 في Eroko، افتح «المزيد ← إعدادات التطبيق ← حول التطبيق ← التحقق من تحديثات التطبيق». اضغط على «تنزيل ملف IPA» لحفظ الملف أو مشاركته بعد التحقّق منه.
 
 لمتابعة التحديثات وتثبيتها، انسخ [رابط مصدر Eroko الرسمي](https://raw.githubusercontent.com/RickyUKI/Eroko/app-source/source.json) وأضفه إلى Polaris أو AltStore Classic أو SideStore.
 
 > أنشئ نسخة احتياطية من المكتبة قبل التحديث. عند تثبيت الإصدار الجديد فوق الإصدار السابق، استخدم هوية التوقيع ومعرّف التطبيق نفسيهما. لا تشمل نسخة المكتبة ملفات الوسائط التي نزّلتها.
-
-<details>
-<summary><strong><span dir="ltr">iOS 17 · iPadOS 17 · macOS 14+</span></strong></summary>
-
-لنظامَي iOS 17 وiPadOS 17، نزّل [ملف IPA للإصدار 0.12.3](https://github.com/RickyUKI/Eroko/releases/tag/v0.12.3). على Mac، انتقل إلى [شفرة الإصدار v0.12.3](https://github.com/RickyUKI/Eroko/tree/v0.12.3)، ثم اتّبع [دليل البناء الخاص به](https://github.com/RickyUKI/Eroko/blob/v0.12.3/docs/BUILD_APPLE.md#首次构建) واختر Mac هدفًا للبناء في Xcode.
-
-</details>
 
 ## استخدام Eroko
 
@@ -63,9 +54,7 @@ Eroko تطبيق مفتوح المصدر لأجهزة iPhone وiPad. ابحث ف
 <details>
 <summary><strong>هل يلزم إعادة تثبيت Eroko لتحديث المواقع؟</strong></summary>
 
-يمكن تحديث الإضافات المتوافقة بشكل مستقل. تحقّق من المصدر والإصدار قبل تأكيد التثبيت. تصدر إضافات المواقع والبحث بالصور والبيانات الوصفية في [فروع منفصلة](../../EROKO.md#独立站点更新). تحتفظ المواقع المضافة يدويًا بعناوين التحديث الأصلية. إذا كنت تستخدم الإصدار 0.10.6 أو أقدم، فحدّث التطبيق أولًا.
-
-يتضمّن الإصدار 0.12.4 إضافات لـ 86 موقعًا و8 إضافات للبحث العكسي بالصور و9 إضافات للبيانات الوصفية والتصنيفات.
+يمكن تحديث الإضافات المتوافقة بشكل مستقل. تحقّق من المصدر والإصدار قبل تأكيد التثبيت. تصدر إضافات المواقع والبحث بالصور والبيانات الوصفية في [فروع منفصلة](../../EROKO.md#独立站点更新). تحتفظ المواقع المضافة يدويًا بعناوين التحديث الأصلية.
 
 </details>
 

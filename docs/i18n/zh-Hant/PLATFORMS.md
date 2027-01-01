@@ -4,19 +4,11 @@
 
 ## iPhone / iPad
 
-Eroko 0.12.4 · iOS 18+ · iPadOS 18+
-
-iOS 17 和 iPadOS 17 請下載 [0.12.3 的 IPA](https://github.com/RickyUKI/Eroko/releases/tag/v0.12.3)。
+iOS 18+ · iPadOS 18+
 
 請自行簽署 IPA 後安裝。更新前先備份書庫，並沿用原本的簽署身分和應用程式識別碼，以保留資料存取權。
 
 系統可能暫停背景下載和錄製。支援的媒體格式視系統和站點而定。HLS 離線儲存會在裝置上保留播放清單和分段。
-
-## Mac
-
-Eroko 0.12.3 · macOS 14+
-
-自 0.12.4 起，Eroko 不再提供獨立的 Mac 建置目標。Mac 使用者請先切換至 [v0.12.3 原始碼](https://github.com/RickyUKI/Eroko/tree/v0.12.3)，再依照[該版建置指南](https://github.com/RickyUKI/Eroko/blob/v0.12.3/docs/BUILD_APPLE.md#首次构建)，在 Xcode 中選擇 Mac 為目標進行建置。
 
 ## 應用程式更新
 

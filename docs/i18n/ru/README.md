@@ -12,9 +12,7 @@
 Eroko — приложение с открытым исходным кодом для iPhone и iPad. Ищите видео, галереи, комиксы, романы и аудиозаписи для взрослых сразу на нескольких сайтах. Избранное, подписки и прогресс чтения собраны в одной библиотеке.
 
 <p align="center">
-  <a href="https://github.com/RickyUKI/Eroko/releases/download/v0.12.4/Eroko-0.12.4.ipa"><strong>Скачать&nbsp;IPA&nbsp;0.12.4</strong></a> ·
-  <a href="https://github.com/RickyUKI/Eroko/releases/download/v0.12.4/Eroko-0.12.4.sha256">SHA-256</a> ·
-  <a href="https://github.com/RickyUKI/Eroko/releases/tag/v0.12.4">Что&nbsp;нового</a><br>
+  <a href="https://github.com/RickyUKI/Eroko/releases/latest"><strong>Скачать&nbsp;IPA</strong></a> ·
   <a href="PLATFORMS.md">Установка</a> ·
   <a href="SITES.md">Каталог&nbsp;сайтов</a> ·
   <a href="https://github.com/RickyUKI/Eroko/issues">Сообщить&nbsp;о&nbsp;проблеме</a>
@@ -23,29 +21,22 @@ Eroko — приложение с открытым исходным кодом �
 > Для пользователей от 18 лет, достигших совершеннолетия по месту жительства. Материалы предоставляют и размещают сторонние сайты. Соблюдайте местные законы и правила каждого сайта.
 
 <p align="center" dir="ltr">
-  <a href="../../images/eroko/library.png"><img src="../../images/eroko/library.png" width="30%" alt="Избранное"></a>&nbsp;&nbsp;
-  <a href="../../images/eroko/player.png"><img src="../../images/eroko/player.png" width="30%" alt="Аудиоплеер"></a>&nbsp;&nbsp;
-  <a href="../../images/eroko/downloads.png"><img src="../../images/eroko/downloads.png" width="30%" alt="Загрузки для офлайн-доступа"></a>
+  <picture><source media="(prefers-color-scheme: dark)" srcset="../../images/eroko/library-dark.png"><img src="../../images/eroko/library.png" width="30%" alt="Избранное"></picture>&nbsp;&nbsp;
+  <picture><source media="(prefers-color-scheme: dark)" srcset="../../images/eroko/player-dark.png"><img src="../../images/eroko/player.png" width="30%" alt="Аудиоплеер"></picture>&nbsp;&nbsp;
+  <picture><source media="(prefers-color-scheme: dark)" srcset="../../images/eroko/downloads-dark.png"><img src="../../images/eroko/downloads.png" width="30%" alt="Загрузки для офлайн-доступа"></picture>
 </p>
-<p align="center"><sub>Избранное　·　Аудиоплеер　·　Загрузки для офлайн-доступа<br>Снимки экрана сделаны в симуляторе на примере локальных файлов</sub></p>
+<p align="center"><sub>Избранное　·　Аудиоплеер　·　Загрузки для офлайн-доступа<br>Симулятор iPhone 18 Pro Max · <a href="../../images/eroko" dir="ltr">1320 × 2868</a> · Примеры данных</sub></p>
 
 ## С чего начать
 
 **iPhone / iPad** · iOS 18+ / iPadOS 18+<br>
-Скачайте неподписанный файл IPA из раздела **Assets** на [странице последнего выпуска](https://github.com/RickyUKI/Eroko/releases/latest). Подпишите файл перед установкой.
+Скачайте неподписанный IPA и файл с контрольной суммой SHA-256 из раздела **Assets** на [странице последнего выпуска](https://github.com/RickyUKI/Eroko/releases/latest). Проверьте контрольную сумму, затем подпишите и установите IPA.
 
 В Eroko откройте «Ещё → Настройки приложения → О приложении → Проверить обновления приложения». Нажмите «Скачать IPA». После проверки файл можно сохранить или отправить.
 
 Чтобы проверять и устанавливать обновления, скопируйте ссылку на [официальный источник Eroko](https://raw.githubusercontent.com/RickyUKI/Eroko/app-source/source.json) и добавьте её в Polaris, AltStore Classic или SideStore.
 
 > Перед обновлением создайте резервную копию библиотеки. При установке поверх предыдущей версии используйте прежние сертификат подписи и идентификатор приложения. Скачанные файлы в копию библиотеки не входят.
-
-<details>
-<summary><strong>iOS 17 · iPadOS 17 · macOS 14+</strong></summary>
-
-Для iOS 17 и iPadOS 17 скачайте [IPA версии 0.12.3](https://github.com/RickyUKI/Eroko/releases/tag/v0.12.3). Для Mac переключитесь на тег [v0.12.3](https://github.com/RickyUKI/Eroko/tree/v0.12.3) и следуйте [инструкции по сборке этой версии](https://github.com/RickyUKI/Eroko/blob/v0.12.3/docs/BUILD_APPLE.md#首次构建). В Xcode выберите Mac в качестве целевого устройства.
-
-</details>
 
 ## Как пользоваться Eroko
 
@@ -61,9 +52,7 @@ Eroko — приложение с открытым исходным кодом �
 <details>
 <summary><strong>Нужно ли переустанавливать Eroko для обновления сайтов?</strong></summary>
 
-Совместимые плагины обновляются отдельно. Перед установкой проверьте источник и версию. Плагины сайтов, поиска по картинке и метаданных публикуются в [отдельных ветках](../../EROKO.md#独立站点更新). Сайты, добавленные вручную, сохраняют исходный адрес обновления. Если у вас версия 0.10.6 или более ранняя, сначала обновите приложение.
-
-В версию 0.12.4 входят 86 плагинов сайтов, 8 плагинов поиска по изображению и 9 плагинов для метаданных и рейтингов.
+Совместимые плагины обновляются отдельно. Перед установкой проверьте источник и версию. Плагины сайтов, поиска по картинке и метаданных публикуются в [отдельных ветках](../../EROKO.md#独立站点更新). Сайты, добавленные вручную, сохраняют исходный адрес обновления.
 
 </details>
 

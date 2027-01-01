@@ -12,9 +12,7 @@
 Eroko es una app de código abierto para iPhone y iPad. Busca vídeos, galerías, cómics, novelas y obras de audio para adultos en varios sitios a la vez. Gestiona tus favoritos, suscripciones y progreso de lectura en una sola biblioteca.
 
 <p align="center">
-  <a href="https://github.com/RickyUKI/Eroko/releases/download/v0.12.4/Eroko-0.12.4.ipa"><strong>Descargar&nbsp;IPA&nbsp;0.12.4</strong></a> ·
-  <a href="https://github.com/RickyUKI/Eroko/releases/download/v0.12.4/Eroko-0.12.4.sha256">SHA-256</a> ·
-  <a href="https://github.com/RickyUKI/Eroko/releases/tag/v0.12.4">Novedades</a><br>
+  <a href="https://github.com/RickyUKI/Eroko/releases/latest"><strong>Descargar&nbsp;IPA</strong></a> ·
   <a href="PLATFORMS.md">Guía&nbsp;de&nbsp;instalación</a> ·
   <a href="SITES.md">Catálogo&nbsp;de&nbsp;sitios</a> ·
   <a href="https://github.com/RickyUKI/Eroko/issues">Informar&nbsp;de&nbsp;un&nbsp;problema</a>
@@ -23,29 +21,22 @@ Eroko es una app de código abierto para iPhone y iPad. Busca vídeos, galerías
 > Debes tener al menos 18 años y haber alcanzado la mayoría de edad en tu lugar de residencia. Los sitios de terceros proporcionan y alojan el contenido. Respeta la legislación local y las normas de cada sitio.
 
 <p align="center" dir="ltr">
-  <a href="../../images/eroko/library.png"><img src="../../images/eroko/library.png" width="30%" alt="Biblioteca de favoritos"></a>&nbsp;&nbsp;
-  <a href="../../images/eroko/player.png"><img src="../../images/eroko/player.png" width="30%" alt="Reproducción de audio"></a>&nbsp;&nbsp;
-  <a href="../../images/eroko/downloads.png"><img src="../../images/eroko/downloads.png" width="30%" alt="Descargas para uso sin conexión"></a>
+  <picture><source media="(prefers-color-scheme: dark)" srcset="../../images/eroko/library-dark.png"><img src="../../images/eroko/library.png" width="30%" alt="Biblioteca de favoritos"></picture>&nbsp;&nbsp;
+  <picture><source media="(prefers-color-scheme: dark)" srcset="../../images/eroko/player-dark.png"><img src="../../images/eroko/player.png" width="30%" alt="Reproducción de audio"></picture>&nbsp;&nbsp;
+  <picture><source media="(prefers-color-scheme: dark)" srcset="../../images/eroko/downloads-dark.png"><img src="../../images/eroko/downloads.png" width="30%" alt="Descargas para uso sin conexión"></picture>
 </p>
-<p align="center"><sub>Biblioteca de favoritos　·　Reproducción de audio　·　Descargas para uso sin conexión<br>Capturas del simulador con contenido de ejemplo guardado en el dispositivo</sub></p>
+<p align="center"><sub>Biblioteca de favoritos　·　Reproducción de audio　·　Descargas para uso sin conexión<br>Simulador de iPhone 18 Pro Max · <a href="../../images/eroko" dir="ltr">1320 × 2868</a> · Datos de ejemplo</sub></p>
 
 ## Primeros pasos
 
 **iPhone / iPad** · iOS 18+ / iPadOS 18+<br>
-Descarga el IPA sin firmar desde la sección **Assets** de la [última versión](https://github.com/RickyUKI/Eroko/releases/latest). Fírmalo antes de instalarlo.
+Descarga el IPA sin firmar y el archivo de verificación SHA-256 desde **Assets** en la [última versión](https://github.com/RickyUKI/Eroko/releases/latest). Verifica la suma de comprobación, firma el IPA e instálalo.
 
 En Eroko, abre **Más → Ajustes de la app → Acerca de → Buscar actualizaciones de la aplicación**. Pulsa **Descargar IPA** para guardar o compartir el archivo una vez verificado.
 
 Para consultar e instalar las actualizaciones, copia el enlace de la [fuente oficial de Eroko](https://raw.githubusercontent.com/RickyUKI/Eroko/app-source/source.json) y añádelo a Polaris, AltStore Classic o SideStore.
 
 > Haz una copia de la biblioteca antes de actualizar. Usa la misma identidad de firma y el mismo identificador de la app al instalar la nueva versión. La copia de la biblioteca excluye los archivos descargados.
-
-<details>
-<summary><strong>iOS 17 · iPadOS 17 · macOS 14+</strong></summary>
-
-Para iOS 17 o iPadOS 17, descarga el [IPA de la versión 0.12.3](https://github.com/RickyUKI/Eroko/releases/tag/v0.12.3). Para Mac, cambia a la etiqueta [v0.12.3](https://github.com/RickyUKI/Eroko/tree/v0.12.3) y sigue la [guía de compilación de esa versión](https://github.com/RickyUKI/Eroko/blob/v0.12.3/docs/BUILD_APPLE.md#首次构建). Selecciona Mac como destino en Xcode.
-
-</details>
 
 ## Cómo usar Eroko
 
@@ -61,9 +52,7 @@ Para iOS 17 o iPadOS 17, descarga el [IPA de la versión 0.12.3](https://github.
 <details>
 <summary><strong>¿Tengo que reinstalar Eroko para actualizar los sitios?</strong></summary>
 
-Los plugins compatibles se actualizan por separado. Comprueba el origen y la versión antes de confirmar la instalación. Los plugins de sitios, búsqueda por imagen y metadatos se publican en [ramas independientes](../../EROKO.md#独立站点更新). Los sitios añadidos a mano conservan su dirección de actualización original. Si usas la versión 0.10.6 o una anterior, actualiza primero la aplicación.
-
-La versión 0.12.4 incluye 86 plugins de sitios, 8 de búsqueda inversa de imágenes y 9 de metadatos y clasificaciones.
+Los plugins compatibles se actualizan por separado. Comprueba el origen y la versión antes de confirmar la instalación. Los plugins de sitios, búsqueda por imagen y metadatos se publican en [ramas independientes](../../EROKO.md#独立站点更新). Los sitios añadidos a mano conservan su dirección de actualización original.
 
 </details>
 

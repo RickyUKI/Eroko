@@ -12,9 +12,7 @@
 Eroko 是一款适用于 iPhone 和 iPad 的开源成人内容聚合应用。你可以跨站搜索视频、图集、漫画、小说和音声，将收藏、订阅和阅读进度集中在一个书库。
 
 <p align="center">
-  <a href="https://github.com/RickyUKI/Eroko/releases/download/v0.12.4/Eroko-0.12.4.ipa"><strong>下载&nbsp;IPA&nbsp;0.12.4</strong></a> ·
-  <a href="https://github.com/RickyUKI/Eroko/releases/download/v0.12.4/Eroko-0.12.4.sha256">SHA-256</a> ·
-  <a href="https://github.com/RickyUKI/Eroko/releases/tag/v0.12.4">更新说明</a><br>
+  <a href="https://github.com/RickyUKI/Eroko/releases/latest"><strong>下载&nbsp;IPA</strong></a> ·
   <a href="docs/PLATFORMS.md">安装指南</a> ·
   <a href="docs/SITES.md">站点目录</a> ·
   <a href="https://github.com/RickyUKI/Eroko/issues">反馈</a>
@@ -23,29 +21,22 @@ Eroko 是一款适用于 iPhone 和 iPad 的开源成人内容聚合应用。你
 > 仅限年满 18 岁且达到当地法定成年年龄的用户。内容由第三方站点提供和托管，请遵守当地法律与站点规则。
 
 <p align="center" dir="ltr">
-  <a href="docs/images/eroko/library.png"><img src="docs/images/eroko/library.png" width="30%" alt="收藏书库"></a>&nbsp;&nbsp;
-  <a href="docs/images/eroko/player.png"><img src="docs/images/eroko/player.png" width="30%" alt="音频播放"></a>&nbsp;&nbsp;
-  <a href="docs/images/eroko/downloads.png"><img src="docs/images/eroko/downloads.png" width="30%" alt="离线下载"></a>
+  <picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/eroko/library-dark.png"><img src="docs/images/eroko/library.png" width="30%" alt="收藏书库"></picture>&nbsp;&nbsp;
+  <picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/eroko/player-dark.png"><img src="docs/images/eroko/player.png" width="30%" alt="音频播放"></picture>&nbsp;&nbsp;
+  <picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/eroko/downloads-dark.png"><img src="docs/images/eroko/downloads.png" width="30%" alt="离线下载"></picture>
 </p>
-<p align="center"><sub>收藏书库　·　音频播放　·　离线下载<br>模拟器截图，使用本地示例内容</sub></p>
+<p align="center"><sub>收藏书库　·　音频播放　·　离线下载<br>iPhone 18 Pro Max 模拟器 · <a href="docs/images/eroko" dir="ltr">1320 × 2868</a> · 本地示例</sub></p>
 
 ## 快速开始
 
 **iPhone / iPad** · iOS 18+ / iPadOS 18+<br>
-在[最新发布页](https://github.com/RickyUKI/Eroko/releases/latest)的 **Assets** 中下载未签名的 IPA，自行签名后安装。
+从[最新发布页](https://github.com/RickyUKI/Eroko/releases/latest)的 **Assets** 下载未签名的 IPA 和对应的 SHA-256 校验文件。核对校验值后，自行签名安装。
 
 在「我的 → 应用设置 → 关于 → 检查软件更新」查看新版本。点「下载 IPA」，校验通过后即可保存或分享安装包。
 
 也可将 [Eroko 官方软件源](https://raw.githubusercontent.com/RickyUKI/Eroko/app-source/source.json) 的链接复制到 Polaris、AltStore Classic 或 SideStore，在应用内查看和安装更新。
 
 > 升级前请备份书库，覆盖安装时沿用原签名身份和应用标识。备份不含已下载的媒体文件。
-
-<details>
-<summary><strong>iOS 17 · iPadOS 17 · macOS 14+</strong></summary>
-
-iOS 17 和 iPadOS 17 请下载 [0.12.3 的 IPA](https://github.com/RickyUKI/Eroko/releases/tag/v0.12.3)。Mac 用户请先切换到 [v0.12.3 源码](https://github.com/RickyUKI/Eroko/tree/v0.12.3)，再按[该版构建指南](https://github.com/RickyUKI/Eroko/blob/v0.12.3/docs/BUILD_APPLE.md#首次构建)在 Xcode 中选择 Mac 目标构建。
-
-</details>
 
 ## 主要功能
 
@@ -61,9 +52,7 @@ iOS 17 和 iPadOS 17 请下载 [0.12.3 的 IPA](https://github.com/RickyUKI/Erok
 <details>
 <summary><strong>更新站点需要重新安装应用吗？</strong></summary>
 
-兼容当前版本的插件可在「站点管理 → 检查更新」中单独升级。核对来源和版本后再确认安装。站点、反搜和资料插件分别通过[独立分支](docs/EROKO.md#独立站点更新)发布，手动添加的站点仍使用原更新地址。使用 0.10.6 或更早版本时，请先升级应用。
-
-0.12.4 内置 86 个常规站点插件、8 个图片反搜插件和 9 个资料及排行榜插件。
+兼容当前版本的插件可在「站点管理 → 检查更新」中单独升级。核对来源和版本后再确认安装。站点、反搜和资料插件分别通过[独立分支](docs/EROKO.md#独立站点更新)发布，手动添加的站点仍使用原更新地址。
 
 </details>
 

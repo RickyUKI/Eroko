@@ -4,19 +4,11 @@
 
 ## iPhone / iPad
 
-Eroko 0.12.4 · iOS 18+ · iPadOS 18+
-
-iOS 17 또는 iPadOS 17에서는 [0.12.3 IPA](https://github.com/RickyUKI/Eroko/releases/tag/v0.12.3)를 다운로드하세요.
+iOS 18+ · iPadOS 18+
 
 설치 전에 IPA에 서명하세요. 업데이트 전에 서재를 백업하고 기존 데이터에 접근할 수 있도록 같은 서명 ID와 앱 식별자를 사용하세요.
 
 시스템이 백그라운드 다운로드와 녹화를 일시 정지할 수 있습니다. 지원되는 미디어 형식은 시스템과 사이트에 따라 다릅니다. HLS 오프라인 저장 시 재생 목록과 세그먼트를 기기에 보관합니다.
-
-## Mac
-
-Eroko 0.12.3 · macOS 14+
-
-Eroko 0.12.4부터 Mac 전용 빌드 대상이 제거되었습니다. Mac에서는 [v0.12.3 소스 코드](https://github.com/RickyUKI/Eroko/tree/v0.12.3)로 전환한 뒤 [해당 버전의 빌드 안내](https://github.com/RickyUKI/Eroko/blob/v0.12.3/docs/BUILD_APPLE.md#首次构建)에 따라 Xcode에서 실행 대상을 Mac으로 지정하고 빌드하세요.
 
 ## 앱 업데이트
 

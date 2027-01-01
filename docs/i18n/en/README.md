@@ -12,9 +12,7 @@
 Eroko is an open-source app for iPhone and iPad. Search multiple sites for adult videos, galleries, comics, novels and audio, then manage favorites, subscriptions and reading progress in one library.
 
 <p align="center">
-  <a href="https://github.com/RickyUKI/Eroko/releases/download/v0.12.4/Eroko-0.12.4.ipa"><strong>Download&nbsp;IPA&nbsp;0.12.4</strong></a> ·
-  <a href="https://github.com/RickyUKI/Eroko/releases/download/v0.12.4/Eroko-0.12.4.sha256">SHA-256</a> ·
-  <a href="https://github.com/RickyUKI/Eroko/releases/tag/v0.12.4">Release&nbsp;notes</a><br>
+  <a href="https://github.com/RickyUKI/Eroko/releases/latest"><strong>Download&nbsp;IPA</strong></a> ·
   <a href="PLATFORMS.md">Install</a> ·
   <a href="SITES.md">Sites</a> ·
   <a href="https://github.com/RickyUKI/Eroko/issues">Feedback</a>
@@ -23,29 +21,22 @@ Eroko is an open-source app for iPhone and iPad. Search multiple sites for adult
 > You must be at least 18 and of legal age where you live. Third-party sites provide and host the content. Follow local laws and each site's terms of use.
 
 <p align="center" dir="ltr">
-  <a href="../../images/eroko/library.png"><img src="../../images/eroko/library.png" width="30%" alt="Library"></a>&nbsp;&nbsp;
-  <a href="../../images/eroko/player.png"><img src="../../images/eroko/player.png" width="30%" alt="Audio player"></a>&nbsp;&nbsp;
-  <a href="../../images/eroko/downloads.png"><img src="../../images/eroko/downloads.png" width="30%" alt="Offline downloads"></a>
+  <picture><source media="(prefers-color-scheme: dark)" srcset="../../images/eroko/library-dark.png"><img src="../../images/eroko/library.png" width="30%" alt="Library"></picture>&nbsp;&nbsp;
+  <picture><source media="(prefers-color-scheme: dark)" srcset="../../images/eroko/player-dark.png"><img src="../../images/eroko/player.png" width="30%" alt="Audio player"></picture>&nbsp;&nbsp;
+  <picture><source media="(prefers-color-scheme: dark)" srcset="../../images/eroko/downloads-dark.png"><img src="../../images/eroko/downloads.png" width="30%" alt="Offline downloads"></picture>
 </p>
-<p align="center"><sub>Library　·　Audio player　·　Offline downloads<br>Simulator screenshots with local sample content</sub></p>
+<p align="center"><sub>Library　·　Audio player　·　Offline downloads<br>iPhone 18 Pro Max simulator · <a href="../../images/eroko" dir="ltr">1320 × 2868</a> · Sample data</sub></p>
 
 ## Get started
 
 **iPhone / iPad** · iOS 18+ / iPadOS 18+<br>
-Download the unsigned IPA from **Assets** in the [latest release](https://github.com/RickyUKI/Eroko/releases/latest). Sign it before installing it on your device.
+Download the unsigned IPA and its SHA-256 checksum file from **Assets** in the [latest release](https://github.com/RickyUKI/Eroko/releases/latest). Verify the checksum, then sign and install the IPA.
 
 In Eroko, open **More → App settings → About → Check app updates**. Tap **Download IPA** to save or share the file after verification.
 
 To track and install updates, copy the [official Eroko source URL](https://raw.githubusercontent.com/RickyUKI/Eroko/app-source/source.json) into Polaris, AltStore Classic or SideStore.
 
 > Back up your library before upgrading. Keep the same signing identity and app identifier when you install over an existing copy. Library backups exclude downloaded media.
-
-<details>
-<summary><strong>iOS 17 · iPadOS 17 · macOS 14+</strong></summary>
-
-For iOS 17 or iPadOS 17, download the [0.12.3 IPA](https://github.com/RickyUKI/Eroko/releases/tag/v0.12.3). For Mac, check out [v0.12.3](https://github.com/RickyUKI/Eroko/tree/v0.12.3) and follow its [build guide](https://github.com/RickyUKI/Eroko/blob/v0.12.3/docs/BUILD_APPLE.md#首次构建) with Mac selected as the destination in Xcode.
-
-</details>
 
 ## Using Eroko
 
@@ -61,9 +52,7 @@ For iOS 17 or iPadOS 17, download the [0.12.3 IPA](https://github.com/RickyUKI/E
 <details>
 <summary><strong>Do site updates require reinstalling Eroko?</strong></summary>
 
-Compatible plugins update independently. Review the source and version before confirming. Site, image search and metadata plugins use [separate release branches](../../EROKO.md#独立站点更新). Manually added sites keep their original update URLs. If you use 0.10.6 or earlier, update the app first.
-
-Version 0.12.4 includes 86 site plugins, 8 for reverse image search and 9 for metadata and rankings.
+Compatible plugins update independently. Review the source and version before confirming. Site, image search and metadata plugins use [separate release branches](../../EROKO.md#独立站点更新). Manually added sites keep their original update URLs.
 
 </details>
 

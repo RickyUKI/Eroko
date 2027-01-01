@@ -12,9 +12,7 @@
 Eroko는 iPhone 및 iPad용 오픈 소스 앱입니다. 여러 사이트의 성인 동영상, 이미지 모음, 만화, 소설, 오디오 작품을 한 번에 검색하고 즐겨찾기와 구독, 읽기 진행 상황을 하나의 라이브러리에서 관리할 수 있습니다.
 
 <p align="center">
-  <a href="https://github.com/RickyUKI/Eroko/releases/download/v0.12.4/Eroko-0.12.4.ipa"><strong>IPA&nbsp;다운로드&nbsp;0.12.4</strong></a> ·
-  <a href="https://github.com/RickyUKI/Eroko/releases/download/v0.12.4/Eroko-0.12.4.sha256">SHA-256</a> ·
-  <a href="https://github.com/RickyUKI/Eroko/releases/tag/v0.12.4">변경&nbsp;사항</a><br>
+  <a href="https://github.com/RickyUKI/Eroko/releases/latest"><strong>IPA&nbsp;다운로드</strong></a> ·
   <a href="PLATFORMS.md">설치&nbsp;안내</a> ·
   <a href="SITES.md">사이트&nbsp;목록</a> ·
   <a href="https://github.com/RickyUKI/Eroko/issues">문제&nbsp;신고</a>
@@ -23,29 +21,22 @@ Eroko는 iPhone 및 iPad용 오픈 소스 앱입니다. 여러 사이트의 성�
 > 만 18세 이상이면서 거주 지역의 법정 성년 연령에 도달한 분만 이용할 수 있습니다. 콘텐츠는 외부 사이트에서 보관하고 제공합니다. 현지 법률과 각 사이트의 이용 규칙을 준수해 주세요.
 
 <p align="center" dir="ltr">
-  <a href="../../images/eroko/library.png"><img src="../../images/eroko/library.png" width="30%" alt="즐겨찾기"></a>&nbsp;&nbsp;
-  <a href="../../images/eroko/player.png"><img src="../../images/eroko/player.png" width="30%" alt="오디오 재생"></a>&nbsp;&nbsp;
-  <a href="../../images/eroko/downloads.png"><img src="../../images/eroko/downloads.png" width="30%" alt="오프라인 다운로드"></a>
+  <picture><source media="(prefers-color-scheme: dark)" srcset="../../images/eroko/library-dark.png"><img src="../../images/eroko/library.png" width="30%" alt="즐겨찾기"></picture>&nbsp;&nbsp;
+  <picture><source media="(prefers-color-scheme: dark)" srcset="../../images/eroko/player-dark.png"><img src="../../images/eroko/player.png" width="30%" alt="오디오 재생"></picture>&nbsp;&nbsp;
+  <picture><source media="(prefers-color-scheme: dark)" srcset="../../images/eroko/downloads-dark.png"><img src="../../images/eroko/downloads.png" width="30%" alt="오프라인 다운로드"></picture>
 </p>
-<p align="center"><sub>즐겨찾기　·　오디오 재생　·　오프라인 다운로드<br>기기에 저장된 예시 콘텐츠로 시뮬레이터에서 촬영한 화면입니다.</sub></p>
+<p align="center"><sub>즐겨찾기　·　오디오 재생　·　오프라인 다운로드<br>iPhone 18 Pro Max 시뮬레이터 · <a href="../../images/eroko" dir="ltr">1320 × 2868</a> · 예시 데이터</sub></p>
 
 ## 시작하기
 
 **iPhone / iPad** · iOS 18+ / iPadOS 18+<br>
-[최신 릴리스](https://github.com/RickyUKI/Eroko/releases/latest)의 **Assets**에서 서명되지 않은 IPA를 다운로드해 직접 서명한 후 설치하세요.
+[최신 릴리스](https://github.com/RickyUKI/Eroko/releases/latest)의 **Assets** 섹션에서 서명되지 않은 IPA와 해당 SHA-256 체크섬 파일을 다운로드하세요. 체크섬을 확인한 뒤 직접 서명하고 설치하세요.
 
 앱에서 ‘더 보기 → 앱 설정 → 정보 → 앱 업데이트 확인’을 엽니다. ‘IPA 다운로드’를 누르면 검증이 끝난 파일을 저장하거나 공유할 수 있습니다.
 
 [Eroko 공식 소스](https://raw.githubusercontent.com/RickyUKI/Eroko/app-source/source.json) 링크를 복사해 Polaris, AltStore Classic 또는 SideStore에 추가하면 업데이트를 확인하고 설치할 수 있습니다.
 
 > 업데이트 전에 라이브러리를 백업하세요. 기존 앱에 덮어쓸 때는 이전과 같은 서명 ID와 앱 식별자를 사용하세요. 라이브러리 백업에는 다운로드한 미디어 파일이 포함되지 않습니다.
-
-<details>
-<summary><strong>iOS 17 · iPadOS 17 · macOS 14+</strong></summary>
-
-iOS 17 또는 iPadOS 17에서는 [0.12.3 IPA](https://github.com/RickyUKI/Eroko/releases/tag/v0.12.3)를 다운로드하세요. Mac에서는 [v0.12.3 소스 코드](https://github.com/RickyUKI/Eroko/tree/v0.12.3)로 전환한 뒤 [해당 버전의 빌드 안내](https://github.com/RickyUKI/Eroko/blob/v0.12.3/docs/BUILD_APPLE.md#首次构建)에 따라 Xcode에서 실행 대상을 Mac으로 지정하고 빌드하세요.
-
-</details>
 
 ## Eroko 사용법
 
@@ -61,9 +52,7 @@ iOS 17 또는 iPadOS 17에서는 [0.12.3 IPA](https://github.com/RickyUKI/Eroko/
 <details>
 <summary><strong>사이트를 업데이트할 때 앱을 다시 설치해야 하나요?</strong></summary>
 
-호환되는 플러그인은 개별적으로 업데이트할 수 있습니다. 설치 전에 출처와 버전을 확인하세요. 사이트, 이미지 검색, 작품 정보 플러그인은 [별도의 브랜치](../../EROKO.md#独立站点更新)에서 배포됩니다. 직접 추가한 사이트는 기존 업데이트 주소를 사용합니다. 0.10.6 이하 버전이라면 앱부터 업데이트하세요.
-
-0.12.4에는 일반 사이트용 플러그인 86개, 이미지 역검색용 8개, 작품 정보 및 순위용 9개가 포함됩니다.
+호환되는 플러그인은 개별적으로 업데이트할 수 있습니다. 설치 전에 출처와 버전을 확인하세요. 사이트, 이미지 검색, 작품 정보 플러그인은 [별도의 브랜치](../../EROKO.md#独立站点更新)에서 배포됩니다. 직접 추가한 사이트는 기존 업데이트 주소를 사용합니다.
 
 </details>
 
