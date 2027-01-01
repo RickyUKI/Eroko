@@ -37,7 +37,9 @@ extension TelegramWeb {
                   let route = url.fragment(percentEncoded: true) else { return false }
             switch self {
             case .local(let target):
-                return route == target.id && chat.id == target.id && chat.isGroup == target.isGroup
+                // Web K rewrites a numeric hash to the chat's active public handle.
+                // The settled numeric peer and kind remain authoritative.
+                return TelegramWeb.sameChat(chat, id: target.id, isGroup: target.isGroup, at: url)
             case .channel(let name):
                 return !chat.isGroup && TelegramWeb.subscriptionUsername(name) != nil
                     && route.lowercased() == "@" + name.lowercased()
@@ -45,11 +47,25 @@ extension TelegramWeb {
         }
     }
 
+    public static func sameChat(_ chat: JoinedChat, id: String, isGroup: Bool, at url: URL) -> Bool {
+        guard chat.id == id, chat.isGroup == isGroup, chatURL(id: id) != nil,
+              allows(url), let route = url.fragment(percentEncoded: true) else { return false }
+        return route == id || (route.hasPrefix("@") && subscriptionUsername(route) != nil)
+    }
+
     /// In-memory only. Grouped messages and overlapping local/public subscriptions
     /// share a peer ID. Message numbers alone are not unique across channels.
     public struct FeedEntry: Identifiable, Sendable {
         public let chat: JoinedChat
         public let message: TimelineMessage
+        public let address: URL?
+        public let sharedMedia: Bool
+        public init(chat: JoinedChat, message: TimelineMessage, address: URL?, sharedMedia: Bool = false) {
+            self.chat = chat
+            self.message = message
+            self.address = address
+            self.sharedMedia = sharedMedia
+        }
         public var id: String { chat.id + "/" + message.id }
     }
 
@@ -57,10 +73,10 @@ extension TelegramWeb {
         public private(set) var entries: [FeedEntry] = []
         public init() {}
 
-        public mutating func include(_ messages: [TimelineMessage], from chat: JoinedChat) {
+        public mutating func include(_ messages: [TimelineMessage], from chat: JoinedChat, at address: URL? = nil) {
             var byID = Dictionary(uniqueKeysWithValues: entries.map { ($0.id, $0) })
             for message in messages {
-                let entry = FeedEntry(chat: chat, message: message)
+                let entry = FeedEntry(chat: chat, message: message, address: address ?? TelegramWeb.chatURL(id: chat.id))
                 byID[entry.id] = entry
             }
             let recent = byID.values.sorted { a, b in

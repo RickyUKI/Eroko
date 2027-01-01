@@ -28,11 +28,27 @@ En los ajustes del sitio puedes definir el User-Agent y las cabeceras de las sol
 
 Al iniciar sesión manualmente en PicACG (哔咔漫画), la aplicación conserva el token y descarta la contraseña. Cuando caduque el token, vuelve a iniciar sesión. Solo si activas la cuenta administrada se guardarán cifradas las credenciales de acceso automático.
 
-En la página de Telegram de Eroko, toca «Abrir Telegram» y abre un grupo de debate o un canal privado al que ya pertenezcas. Cuando aparezcan el nombre y los mensajes, toca «Añadir suscripción», comprueba el nombre y toca «Guardar».
+En «Explorar → Suscripciones», «Actualizaciones» muestra las novedades de todos los sitios. La primera página también da acceso a los chats locales de Telegram con mensajes nuevos. «Mis suscripciones» agrupa tus suscripciones por sitio.
 
-En «Actualizaciones de suscripciones», toca la suscripción local y confirma con «Cargar mensajes». Eroko usa tu sesión de Telegram en este dispositivo y puede marcar los mensajes como leídos. En «Mensajes recientes» puedes ver texto, imágenes y vídeos compatibles en la misma página sin que se abra el chat en una ventana web. Eroko omite el contenido protegido y no carga el historial completo. Al salir de la página, se borran de Eroko los mensajes mostrados temporalmente.
+Tras iniciar sesión en X, toca «＋ → Canales unidos o seguidos → X» arriba a la derecha. Escribe el `@usuario` o el nombre visible para buscar página por página en la lista de cuentas que sigues. Toca «Seguir buscando» para consultar más páginas. Puedes suscribirte desde la lista o desde la página de publicaciones de la cuenta.
 
-De forma predeterminada, solo se comprueban las publicaciones públicas en segundo plano. Al borrar la sesión de Telegram se eliminan las suscripciones locales.
+También puedes tocar «＋ → Añadir manualmente», elegir X e introducir el nombre de usuario o un enlace al perfil o a la comunidad. La suscripción se guarda solo en Eroko. No empezarás a seguir la cuenta ni te unirás a la comunidad en X. Si vuelves a añadir la misma suscripción, se conservan la etiqueta, los ajustes de notificaciones y el progreso de la comprobación.
+
+Tras iniciar sesión en X, actualiza la suscripción existente para ver juntas las publicaciones de la cuenta y los reposts disponibles. Cada publicación original aparece una sola vez. Los reposts indican el autor original y la hora del repost. El contenido multimedia y las interacciones corresponden a la publicación original. Las citas conservan el comentario de la cuenta. Sin iniciar sesión solo verás las publicaciones que devuelve la fuente pública. Las publicaciones protegidas o eliminadas podrían no estar disponibles.
+
+En la página de Telegram de Eroko, toca «＋ → Abrir Telegram» y abre un grupo de debate o un canal privado al que ya pertenezcas. Cuando aparezcan el nombre y los mensajes, toca «Añadir suscripción», comprueba el nombre y toca «Guardar».
+
+En «Mis suscripciones», toca un canal público o una suscripción local en la sección de Telegram y confirma para ver los archivos multimedia y los mensajes en Eroko. La aplicación usa tu sesión de Telegram en este dispositivo. Aunque no haya una vista previa pública, puedes intentar abrir el contenido al que tenga acceso tu cuenta. Telegram puede marcar los mensajes como leídos. Para ver solo las publicaciones públicas, toca «… → Ver publicaciones públicas» junto al canal.
+
+En los chats a los que te has unido, Eroko carga imágenes y vídeos por lotes desde la lista de archivos compartidos de Telegram Web K. Si la lista no está disponible, busca en el historial de mensajes. Pulsa «Ver anteriores» para continuar. El contador solo incluye los elementos ya cargados. La versión web y los permisos de tu cuenta pueden limitar el historial disponible. Eroko omite el contenido protegido.
+
+Si hay suscripciones normales activas, al tocar el botón de actualización o deslizar hacia abajo solo se comprueban esas suscripciones, incluidas las vistas previas públicas de Telegram. Esta comprobación no usa tu sesión de Telegram Web.
+
+Para consultar varios chats a la vez, toca «Cargar mensajes» en la sección de Telegram de «Mis suscripciones». Si solo hay chats locales que comprobar, basta con actualizar. Confirma y despliega «Mensajes recientes» en «Mis suscripciones». En la página de Telegram también puedes tocar el botón de actualización de arriba a la derecha y confirmar para ver los mensajes allí mismo. Al salir de la página o pasar la aplicación a segundo plano, Eroko borra el contenido temporal.
+
+En «Multimedia» o «Mensajes recientes», abre una imagen o un vídeo compatible. Cuando se cargue, toca el icono de descarga de arriba a la derecha y elige «Guardar en Fotos». En cada ocasión se guarda la imagen que estás viendo en formato JPEG de alta calidad o el vídeo actual. Si solo hay una vista previa, no podrás guardarla. Al salir de la página, solo se conservan en Fotos los archivos que hayas guardado manualmente.
+
+De forma predeterminada, las comprobaciones de Telegram en segundo plano solo incluyen publicaciones públicas. Al borrar la sesión de Telegram se eliminan las suscripciones locales.
 
 Tras iniciar sesión en 91porn, vuelve al inicio y pulsa Listo. Si falla una comprobación posterior, puede aparecer el último nombre de usuario confirmado como referencia. Si no hay una fuente de reproducción, abre la página original en la aplicación para consultar el aviso del sitio.
 

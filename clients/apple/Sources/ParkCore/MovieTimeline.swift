@@ -28,11 +28,25 @@ public struct MovieTimeline: Equatable, Sendable {
     }
   }
 
-  /// Inline players share the edges with system navigation. In a multi-item
-  /// gallery only the timeline or a fullscreen player owns horizontal drags.
+  /// Inline players share the edges with system navigation. A parent page
+  /// controller can reserve the full width for gallery navigation.
   public static func acceptsPan(startX: Double, width: Double, fullscreen: Bool, inMediaPager: Bool) -> Bool {
     guard width > 0 else { return false }
     return fullscreen || (!inMediaPager && startX >= 24 && startX <= width - 24)
+  }
+
+  public enum PanRegion: Equatable, Sendable {
+    case standalone, gallery, attachment(insidePicture: Bool)
+  }
+
+  public enum PanAction: Sendable { case seek, page }
+
+  /// Choose once at touch-down. Moving from the picture into a black bar
+  /// during a seek must never switch attachments.
+  public static func horizontalPan(startX: Double, width: Double, fullscreen: Bool,
+                                   region: PanRegion) -> PanAction? {
+    if region == .attachment(insidePicture: false), !fullscreen, width > 0 { return .page }
+    return acceptsPan(startX: startX, width: width, fullscreen: fullscreen, inMediaPager: region == .gallery) ? .seek : nil
   }
 
   /// A full-width swipe covers up to two minutes, relative to touch-down.

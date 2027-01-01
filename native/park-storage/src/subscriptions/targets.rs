@@ -27,6 +27,30 @@ pub(crate) fn target_identity(
     ))
 }
 
+/// 仅新增已归一化的目标。重名时保留备注、开关、检查进度和正在使用的租约。
+pub fn insert_target(
+    db: &mut Connection,
+    source: &str,
+    dimension: &str,
+    target: &str,
+    label: &str,
+    now: i64,
+) -> Result<bool> {
+    let id = target_identity(source, dimension, target, label)?;
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let inserted = tx.execute(
+        "INSERT INTO subscriptions(identity,source,dimension,target,label,created_at)
+         VALUES(?,?,?,?,?,?) ON CONFLICT DO NOTHING",
+        params![id, source, dimension, target, label, now],
+    )?;
+    if inserted == 0 {
+        return Ok(false);
+    }
+    tx.execute("INSERT INTO subscription_checks(identity) VALUES(?)", [&id])?;
+    tx.commit()?;
+    Ok(true)
+}
+
 pub fn save_target(
     db: &mut Connection,
     original: Option<&str>,

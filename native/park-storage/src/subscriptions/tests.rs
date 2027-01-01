@@ -28,6 +28,38 @@ fn record(db: &mut Connection, target: &Target, kind: &str, id: &str) {
 }
 
 #[test]
+fn duplicate_insert_keeps_options_history_and_active_lease() {
+    let (mut db, accounts) = setup("x");
+    let [active, paused] = &accounts[..] else {
+        panic!("expected two accounts");
+    };
+    set_target_option(&mut db, &paused.id, Some(false), None).unwrap();
+    set_target_option(&mut db, &active.id, None, Some(false)).unwrap();
+    record(&mut db, active, "post", "2");
+    let lease = acquire(&db, &active.id, 12, true).unwrap().unwrap();
+    let before = db.total_changes();
+    for account in &accounts {
+        assert!(!insert_target(&mut db, "x", "posts", &account.target, "new", 20).unwrap());
+    }
+    assert_eq!(db.total_changes(), before);
+    let check = begin(&mut db, &active.id, &lease, "fixture").unwrap();
+    assert!(check.baseline && check.seen.contains("2"));
+}
+
+#[test]
+fn insert_scopes_identity_by_source_and_dimension_and_preserves_host_upserts() {
+    let mut db = Connection::open_in_memory().unwrap();
+    db.execute_batch(crate::SCHEMA).unwrap();
+    for (source, dimension) in [("x", "posts"), ("x", "filter"), ("telegram", "posts")] {
+        assert!(insert_target(&mut db, source, dimension, "example", "first", 1).unwrap());
+    }
+    assert!(save_target(&mut db, None, "x", "posts", "example", "updated", 2).unwrap());
+    let rows = target_view(&db).unwrap();
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows.iter().filter(|r| r["label"] == "updated").count(), 1);
+}
+
+#[test]
 fn telegram_post_numbers_are_local_to_each_channel() {
     let (mut db, channels) = setup("telegram");
     for target in &channels {

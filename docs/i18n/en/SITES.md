@@ -28,11 +28,27 @@ In site settings, you can set the User-Agent and headers for HTTPS requests the 
 
 When you sign in to PicACG (哔咔漫画) manually, the app keeps a session token and discards your password. Sign in again when the token expires. Only the optional managed account stores encrypted credentials for automatic sign-in.
 
-On the Telegram page in Eroko, tap **Open Telegram** and open a discussion group or private channel you’ve joined. Once the name and messages appear, tap **Add subscription**, check the name and tap **Save**.
+Open **Discover → Subscriptions**. **Updates** lists updates from all sites. The first page also links to local Telegram chats with new messages. **My subscriptions** groups your subscriptions by site.
 
-In **Subscription updates**, tap the local subscription and confirm with **Load messages**. Eroko uses your Telegram session on this device and may mark messages as read. **Recent messages** shows text, images and supported videos directly on the page without opening the chat in a web window. Eroko skips protected content and doesn’t load the full chat history. Leaving the page clears these temporary messages from Eroko.
+After signing in to X, tap **＋ → Joined or followed → X** at the top right. Enter an `@username` or display name to search the accounts you follow, one page at a time. Tap **Keep searching** to check more pages. You can subscribe from the list or from an account’s posts page.
 
-By default, background checks cover only public posts. Clearing your Telegram sign-in removes local subscriptions.
+You can also tap **＋ → Add manually**, select X and enter a username, profile URL or community link. This adds a subscription in Eroko only. It won’t follow the account or join the community on X. Adding the same subscription again preserves its label, notification settings and last check.
+
+After signing in to X, refresh an existing subscription to see the account’s posts and available reposts together. Each original appears once. Reposts show the original author and the time of the repost. Media and interactions link to the original post. Quotes keep the account’s own comments. When signed out, you’ll only see posts returned by the public feed. Protected or deleted posts may be unavailable.
+
+On the Telegram page in Eroko, tap **＋ → Open Telegram** and open a discussion group or private channel you’ve joined. Once the name and messages appear, tap **Add subscription**, check the name and tap **Save**.
+
+In **My subscriptions**, tap a public channel or local subscription under Telegram. Confirm to browse media and messages in Eroko using your Telegram session on this device. Even if a public preview is unavailable, you can still try to open content your account can access. Telegram may mark messages as read. To browse public posts only, tap **… → View public posts** beside the channel.
+
+For chats you’ve joined, Eroko loads photos and videos in batches from the shared media list in Telegram Web K. If that list is unavailable, Eroko looks through earlier messages. Tap **Show older items** to continue. The count covers only items loaded so far. Telegram Web and your account permissions may limit how far back you can browse. Eroko skips protected content.
+
+If any regular subscriptions are enabled, tapping refresh or pulling down checks only those subscriptions, including public Telegram previews. This does not use your Telegram Web session.
+
+To load several chats at once, tap **Load messages** in the Telegram section of **My subscriptions**. If only local chats are available to check, just refresh. Confirm and expand **Recent messages** in **My subscriptions**. On the dedicated Telegram page, tap refresh at the top right and confirm to see recent messages there. Leaving the page or sending Eroko to the background clears temporary content.
+
+In **Media** or **Recent messages**, open a photo or supported video. Once it loads, tap the download icon at the top right and choose **Save to Photos**. This saves just the current image as a high-quality JPEG or the current video. Previews alone can’t be saved. Only items you save manually stay in Photos after you leave the page.
+
+By default, background checks for Telegram cover only public posts. Clearing your Telegram sign-in removes local subscriptions.
 
 After signing in to 91porn, return to the homepage and tap Done. If a later check fails, the last confirmed username may still appear as a reminder. If no playable source is available, open the original page in the app to check the site’s response.
 

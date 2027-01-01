@@ -340,6 +340,15 @@ private struct ParkBackAnchor: UIViewControllerRepresentable {
             return true
         }
 
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+            var target = touch.view
+            while let view = target {
+                if let media = view as? AttachmentZoomView, media.magnified || media.isZooming { return false }
+                target = view.superview
+            }
+            return true
+        }
+
         func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
             guard visible else { return false }
             if gestureRecognizer === native { return (navigationController?.viewControllers.count ?? 0) > 1 }

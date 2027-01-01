@@ -270,16 +270,9 @@ enum LibraryDestination {
     private func root(_ tab: Int) -> some View {
         let active = rootActive && group == tab
         return VStack(spacing: 0) {
-            HStack(spacing: 10) {
-                Text(access.tr(labels[tab])).font(.system(.largeTitle, design: .rounded).bold())
-                    .accessibilityAddTraits(.isHeader).lineLimit(2).minimumScaleFactor(0.72)
-                Spacer(minLength: 4)
-                if tab == 0 {
-                    Button { push(.search, in: tab) } label: { ParkControlIcon(symbol: "magnifyingglass") }
-                        .parkRoundButton().accessibilityLabel(access.tr("搜索"))
-                        .accessibilityIdentifier("root-search-\(tab)")
-                }
-            }.frame(minHeight: 44).padding(.horizontal, ParkGap.page).padding(.vertical, 10)
+            if tab != 0 || model.session == nil || model.snapshot == nil || InstalledSources.library == nil {
+                LibraryRootHeader(tab: tab, tr: access.tr, find: { push(.search, in: tab) }) { EmptyView() }
+            }
             if model.failed && model.snapshot != nil {
                 Button { retry += 1 } label: { Label(access.tr("加载失败") + " · " + access.tr("重试"), systemImage: "arrow.clockwise") }
                     .parkSecondary().controlSize(.large).padding(.bottom, 8)
@@ -325,7 +318,7 @@ enum LibraryDestination {
                 if let library = InstalledSources.library {
                     HomeSiteGroups(session: session, library: library, interests: access.privacy?.homeCategories ?? [],
                         locale: access.locale, incognito: access.privacy?.incognito == true, revision: siteRevision,
-                        refreshRequest: discoveryRefresh, tr: access.tr,
+                        refreshRequest: discoveryRefresh, tr: access.tr, find: { push(.search, in: 0) },
                         search: { push(.domainSearch($0), in: 0) },
                         references: { push(.references($0, $1), in: 0) },
                         open: { push(.site($0, $1), in: 0) }, preview: { push(.preview($0, $1), in: 0) }) {
@@ -485,6 +478,27 @@ enum LibraryDestination {
 }
 
 
+struct LibraryRootHeader<Tools: View>: View {
+    let tab: Int
+    let tr: (String) -> String
+    let find: () -> Void
+    @ViewBuilder let tools: () -> Tools
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Text(tr(librarySections[tab])).font(.system(.largeTitle, design: .rounded).bold())
+                .accessibilityAddTraits(.isHeader).lineLimit(2).minimumScaleFactor(0.72)
+            Spacer(minLength: 4)
+            tools()
+            if tab == 0 {
+                Button(action: find) { ParkControlIcon(symbol: "magnifyingglass") }
+                    .parkRoundButton().accessibilityLabel(tr("搜索"))
+                    .accessibilityIdentifier("root-search-\(tab)")
+            }
+        }.frame(minHeight: 44).padding(.horizontal, ParkGap.page).padding(.vertical, tab == 0 ? 7 : 10)
+    }
+}
+
 private struct DiscoveryShortcuts: View {
     let tr: (String) -> String
     let push: (LibraryDestination) -> Void
@@ -501,7 +515,7 @@ private struct DiscoveryShortcuts: View {
 
     private func shortcut(_ name: String, _ icon: String, _ tint: Color, _ route: LibraryDestination) -> some View {
         Button { push(route) } label: {
-            CollectionCommand(title: tr(name), icon: icon, tint: tint)
+            CollectionCommand(title: tr(name), icon: icon, tint: tint, compactHeight: true)
         }
     }
 }

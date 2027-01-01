@@ -199,6 +199,7 @@ import UIKit
 /// Keep overlays out of AVPlayerLayer's private sublayer hierarchy.
 @MainActor private final class MovieViewport: UIView {
   let picture = MoviePicture()
+  lazy var zoom = AttachmentZoomView(surface: picture)
   let feedback = MovieFeedback()
   let controls = MovieControls()
   var separationChanged: (() -> Void)?
@@ -225,6 +226,7 @@ import UIKit
   private var videoRectObservation: AnyCancellable?
   var chatView: UIView? {
     didSet {
+      zoom.visibleAreaChanged = nil
       videoRectObservation = nil
       oldValue?.removeFromSuperview()
       guard let chatView else { return }
@@ -234,6 +236,7 @@ import UIKit
       chatView.accessibilityElementsHidden = true
       chatView.clipsToBounds = true
       insertSubview(chatView, belowSubview: feedback)
+      zoom.visibleAreaChanged = { [weak self] in self?.layoutChat() }
       // The first frame and stream size changes can arrive without a view resize.
       videoRectObservation = picture.video.publisher(for: \.videoRect)
         .receive(on: DispatchQueue.main)
@@ -245,23 +248,27 @@ import UIKit
   override init(frame: CGRect) {
     super.init(frame: frame)
     backgroundColor = .black
-    addSubview(picture)
+    addSubview(zoom)
     addSubview(feedback)
     addSubview(controls)
   }
 
   required init?(coder: NSCoder) { fatalError() }
 
+  private func layoutChat() {
+    guard let chatView else { return }
+    let video = picture.convert(picture.video.videoRect, to: self).intersection(zoom.frame)
+    chatView.frame = video.isEmpty ? .zero : video
+  }
+
   override func layoutSubviews() {
     super.layoutSubviews()
     // UIKit observes reserved-region changes here even if bounds stay fixed.
     let fold = DisplayFold.read(in: self)
     let layout = MoviePaneLayout(bounds: bounds, fold: fold, safe: bounds.inset(by: safeAreaInsets))
-    picture.frame = layout.picture
-    if let chatView {
-      let visible = picture.video.videoRect.intersection(picture.bounds)
-      chatView.frame = visible.isEmpty ? .zero : picture.convert(visible, to: self)
-    }
+    zoom.frame = layout.picture
+    zoom.layoutIfNeeded()
+    layoutChat()
     controls.frame = layout.controls
     controls.onInnerDisplay = fold != nil || hinge.isInner(in: self)
     let book = layout.verticalGap.map {
@@ -481,7 +488,14 @@ import UIKit
   private func restoreOrientation() {
     let restore = initialOrientation
     initialOrientation = nil
-    coverOrientation = nil
+    // A cover-only request has no entry in ReaderSceneOrientation. Restore
+    // its original mask before dismissal instead of releasing a missing owner.
+    if coverOrientation != nil, let restore, !inner {
+      coverOrientation = restore
+      view.window?.windowScene?.requestGeometryUpdate(.iOS(interfaceOrientations: restore)) { _ in }
+    } else {
+      coverOrientation = nil
+    }
     orientation.preferred = "auto"
     orientation.release(restoring: restore)
   }
@@ -530,6 +544,7 @@ import UIKit
   private var pip: AVPictureInPictureController?
   private var nowPlaying: MPNowPlayingSession?
   private var subscriptions = Set<AnyCancellable>()
+  private var attachmentSize: AnyCancellable?
   private var itemStatus: AnyCancellable?
   private var timeToken: Any?
   private var hideJob: Task<Void, Never>?
@@ -562,6 +577,12 @@ import UIKit
     }
   }
 
+  // A gallery may own swipes on the letterbox. Playback and paging must
+  // decide from the same touch-down position and never both handle a drag.
+  var attachmentSwipe: ((CGFloat) -> Void)?
+  var zoomChanged: ((Bool) -> Void)?
+  private var turningPage = false
+
   override func viewDidLoad() {
     super.viewDidLoad()
     viewport.hinge.observe(in: view) { [weak self] in
@@ -580,6 +601,10 @@ import UIKit
     }
     view.backgroundColor = .black
     picture.backgroundColor = .black
+    viewport.zoom.onZoom = { [weak self] active in
+      self?.relabel()
+      self?.zoomChanged?(active)
+    }
     stage.view = viewport
     viewport.separationChanged = { [weak self] in
       guard let self, self.enabled, !self.switching else { return }
@@ -617,7 +642,7 @@ import UIKit
     pan.addTarget(self, action: #selector(swipe))
     for gesture in [tap, twice, hold, pan] {
       gesture.delegate = self
-      picture.addGestureRecognizer(gesture)
+      viewport.zoom.addGestureRecognizer(gesture)
     }
   }
 
@@ -667,7 +692,7 @@ import UIKit
   private func observe(_ player: AVPlayer) {
     if AVPictureInPictureController.isPictureInPictureSupported() {
       pip = AVPictureInPictureController(playerLayer: picture.video)
-      pip?.canStartPictureInPictureAutomaticallyFromInline = true
+      pip?.canStartPictureInPictureAutomaticallyFromInline = attachmentSwipe == nil
       pip?.publisher(for: \.isPictureInPicturePossible).receive(on: DispatchQueue.main)
         .sink { [weak self, weak player] available in
           guard let self, let player, self.player === player else { return }
@@ -680,6 +705,11 @@ import UIKit
         guard let self, let player, self.player === player, player.currentItem === item else { return }
         self.cancelInteraction()
         self.loadTracks(item)
+        let zoom = self.viewport.zoom
+        zoom.resetZoom()
+        self.attachmentSize = item?.publisher(for: \.presentationSize)
+          .receive(on: DispatchQueue.main)
+          .sink { [weak zoom] size in zoom?.mediaSize = size }
         // A paused item can become seekable without a rate or playhead change.
         self.itemStatus = item?.publisher(for: \.status, options: [.new])
           .receive(on: DispatchQueue.main)
@@ -718,6 +748,7 @@ import UIKit
     startup = nil
     subscriptions.removeAll()
     itemStatus = nil
+    attachmentSize = nil
     cancelInteraction()
     trackJob?.cancel()
     trackJob = nil
@@ -869,9 +900,7 @@ import UIKit
   }
 
   @objc private func toggleFit() {
-    picture.video.videoGravity = picture.video.videoGravity == .resizeAspect ? .resizeAspectFill : .resizeAspect
-    viewport.setNeedsLayout()
-    relabel()
+    viewport.zoom.toggleZoom()
     scheduleHide()
   }
 
@@ -884,7 +913,8 @@ import UIKit
   private func relabel() {
     viewport.fullscreen = full
     controls.overlayInsets = full ? .zero : inlineInsets
-    controls.configure(full: full, filled: picture.video.videoGravity == .resizeAspectFill, tr: tr)
+    let filled = viewport.zoom.magnified
+    controls.configure(full: full, filled: filled, tr: tr)
     controls.play.accessibilityCustomActions = [
       UIAccessibilityCustomAction(name: tr("后退 10 秒")) { [weak self] _ in self?.jump(-1); return true },
       UIAccessibilityCustomAction(name: tr("前进 10 秒")) { [weak self] _ in self?.jump(1); return true }
@@ -1124,22 +1154,34 @@ import UIKit
   // MARK: - Picture gestures
 
   func gestureRecognizer(_ recognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
-    enabled && touch.view === picture && !switching
+    enabled && touch.view === viewport.zoom && !switching
   }
 
   func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+    let zoom = viewport.zoom
+    if zoom.isZooming || zoom.isZoomBouncing { return false }
+    if gestureRecognizer is UILongPressGestureRecognizer && zoom.magnified { return false }
     guard gestureRecognizer === pan else { return true }
-    let velocity = pan.velocity(in: picture)
+    guard !zoom.magnified, pan.numberOfTouches == 1 else { return false }
+    let velocity = pan.velocity(in: zoom)
     horizontal = abs(velocity.x) > abs(velocity.y)
+    let point = pan.location(in: zoom)
+    let translation = pan.translation(in: zoom)
+    let start = CGPoint(x: point.x - translation.x, y: point.y - translation.y)
+    turningPage = false
     if horizontal {
-      // A pan is recognized after the finger moves. Check the original
-      // touch so edge navigation doesn't turn into a seek on a fast swipe.
-      let start = pan.location(in: picture).x - pan.translation(in: picture).x
-      return MovieTimeline.acceptsPan(startX: start, width: picture.bounds.width,
-                                      fullscreen: full, inMediaPager: inMediaPager)
-        && player?.currentItem?.status == .readyToPlay && window != nil
+      let region: MovieTimeline.PanRegion = attachmentSwipe != nil
+        ? .attachment(insidePicture: picture.frame.contains(start))
+        : (inMediaPager ? .gallery : .standalone)
+      switch MovieTimeline.horizontalPan(startX: start.x, width: zoom.bounds.width, fullscreen: full, region: region) {
+      case .page:
+        turningPage = true
+        return abs(velocity.x) > 2 * abs(velocity.y)
+      case .seek: return player?.currentItem?.status == .readyToPlay && window != nil
+      case nil: return false
+      }
     }
-    adjustingVolume = pan.location(in: picture).x > picture.bounds.width * 0.67
+    adjustingVolume = start.x > zoom.bounds.width * 0.67
     return adjustingVolume ? (full || !short) : full && velocity.y > 0
   }
 
@@ -1147,7 +1189,11 @@ import UIKit
 
   @objc private func doubleTap(_ sender: UITapGestureRecognizer) {
     endHold()
-    let step = MovieOverlayLayout.skipDirection(at: sender.location(in: picture).x, in: picture.bounds,
+    if viewport.zoom.magnified {
+      viewport.zoom.toggleZoom()
+      return
+    }
+    let step = MovieOverlayLayout.skipDirection(at: sender.location(in: viewport.zoom).x, in: viewport.zoom.bounds,
                                                 gap: feedback.bookLayout?.gap)
     if step != 0 { jump(step) }
     else {
@@ -1182,7 +1228,13 @@ import UIKit
 
   @objc private func swipe() {
     guard let player else { return }
-    let delta = pan.translation(in: screen?.view ?? picture)
+    let delta = pan.translation(in: screen?.view ?? viewport.zoom)
+    if turningPage {
+      if pan.state == .ended, abs(delta.x) > 55, abs(delta.x) > 2 * abs(delta.y) {
+        attachmentSwipe?(delta.x)
+      }
+      return
+    }
     if pan.state == .began {
       panStart = (target ?? player.currentTime().seconds, controls.volume.value)
       if horizontal { beginScrub() }
@@ -1192,11 +1244,11 @@ import UIKit
     let finished = pan.state != .began && pan.state != .changed
     if horizontal {
       if let span = scrub {
-        preview(span.panTarget(from: origin.time, translation: delta.x, width: picture.bounds.width))
+        preview(span.panTarget(from: origin.time, translation: delta.x, width: viewport.zoom.bounds.width))
         if finished { finishScrub(commit: pan.state == .ended) }
       }
     } else if adjustingVolume && (full || !short) {
-      changeVolume(origin.volume - delta.y / max(100, min(300, picture.bounds.height * 0.65)))
+      changeVolume(origin.volume - delta.y / max(100, min(300, viewport.zoom.bounds.height * 0.65)))
     } else if full {
       if finished {
         // A transformed view cannot safely be assigned a frame during the

@@ -1,4 +1,5 @@
 import SwiftUI
+import Observation
 import UniformTypeIdentifiers
 import ParkCore
 import ImageIO
@@ -116,12 +117,57 @@ private extension UIWindow {
     }
 }
 
-/// Transform the viewport rather than re-laying out the entire strip on every
-/// pinch. Page offsets, progress tracking and decode sizes stay in reader points.
-struct ReaderCanvasGestures: ViewModifier {
+/// A spread and a lazy strip contain interactive SwiftUI pages. Keep their
+/// menus and the strip's own vertical scroller, and use UIKit's live two-finger
+/// midpoint in the untransformed viewport instead of a fixed start anchor.
+@MainActor private struct CanvasGesture<Recognizer: UIGestureRecognizer>: UIGestureRecognizerRepresentable {
+    var enabled = true
+    let make: () -> Recognizer
+    let handle: (Recognizer, CGPoint) -> Void
+
+    @MainActor final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                               shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
+            other is UIPinchGestureRecognizer || (other is UIPanGestureRecognizer && !(other is UIScreenEdgePanGestureRecognizer))
+        }
+    }
+
+    func makeCoordinator(converter: CoordinateSpaceConverter) -> Coordinator { Coordinator() }
+
+    func makeUIGestureRecognizer(context: Context) -> Recognizer {
+        let gesture = make()
+        gesture.delegate = context.coordinator
+        gesture.isEnabled = enabled
+        return gesture
+    }
+
+    func updateUIGestureRecognizer(_ recognizer: Recognizer, context: Context) {
+        if recognizer.isEnabled != enabled { recognizer.isEnabled = enabled }
+    }
+
+    func handleUIGestureRecognizerAction(_ recognizer: Recognizer, context: Context) {
+        handle(recognizer, recognizer.numberOfTouches > 0 ? context.converter.localLocation : .zero)
+    }
+}
+
+/// Only the current pinch needs an absolute offset. Page numbers are always
+/// taken from visible row geometry, never from the lazy stack's estimated size.
+@MainActor @Observable private final class StripZoom {
+    @ObservationIgnored var offset: CGFloat = 0
+    var position = ScrollPosition()
+    var followingScroll = false
+
+    func move(to y: CGFloat) {
+        followingScroll = true
+        position.scrollTo(y: max(0, y))
+    }
+}
+
+private struct ReaderCanvasGestures: ViewModifier {
     @Binding var zoomed: Bool
     let vertical: Bool
-    var continuous = false
+    var strip: StripZoom? = nil
+    private var continuous: Bool { strip != nil }
     let pageTap: (UnitPoint) -> Bool
     let tap: (UnitPoint) -> Void
     var swipe: ((CGFloat) -> Void)? = nil
@@ -140,8 +186,7 @@ struct ReaderCanvasGestures: ViewModifier {
                 fitted.width = min(viewport.width, viewport.height * aspect)
                 fitted.height = min(viewport.height, viewport.width / aspect)
             }
-            // Keep the pixel under the centre of the pinch stationary, even
-            // when a second pinch starts on an already panned page.
+            // Project the pixel at the starting midpoint onto its live position.
             let ratio = next / scale
             func shift(_ original: CGFloat, _ center: CGFloat, _ drag: CGFloat,
                        _ length: CGFloat, _ content: CGFloat) -> CGFloat {
@@ -157,41 +202,65 @@ struct ReaderCanvasGestures: ViewModifier {
 
     @Environment(\.layoutDirection) private var direction
     @State private var settled = Pose()
-    @GestureState private var live: Pose?
+    @State private var live: Pose?
+    @State private var pinch: (base: Pose, start: CGPoint, top: CGFloat)?
+    @State private var panStart: CGPoint?
 
     private func commit(_ pose: Pose) {
         let scale = settledImageScale(pose.scale, maximum: 6)
+        live = nil
+        panStart = nil
+        pinch = nil
         settled = scale == 1 ? Pose() : pose
         zoomed = scale > 1
     }
 
-    private func interaction(_ size: CGSize, from base: Pose) -> some Gesture {
-        // Treat both recognizers as one operation. A two-finger motion can
-        // report translation too, but must never advance a page on release.
-        let gesture = MagnifyGesture().simultaneously(with: DragGesture(minimumDistance: 8))
-        func pose(_ value: SimultaneousGesture<MagnifyGesture, DragGesture>.Value) -> Pose? {
-            if let pinch = value.first {
-                return base.adjusted(to: base.scale * pinch.magnification, around: pinch.startAnchor,
-                                     viewport: size, aspect: aspect)
-            }
-            if base.scale > 1, let drag = value.second {
-                return base.adjusted(to: base.scale, pan: drag.translation, viewport: size, aspect: aspect)
-            }
-            return nil
+    private func magnify(_ gesture: UIPinchGestureRecognizer, point: CGPoint, size: CGSize, base: Pose) {
+        if gesture.state == .began {
+            pinch = (live ?? base, point, strip?.offset ?? 0)
+            panStart = nil
         }
-        return gesture.updating($live) { value, state, _ in
-            state = pose(value)
-        }.onEnded { value in
-            if let result = pose(value) {
-                commit(result)
-            } else if !vertical, let drag = value.second {
-                let delta = drag.translation
-                guard abs(delta.width) >= 35, abs(delta.width) > abs(delta.height) else { return }
-                let rtl = direction == .rightToLeft
-                let distanceToEdge = rtl ? size.width - drag.startLocation.x : drag.startLocation.x
-                if distanceToEdge < 24, rtl ? delta.width < 0 : delta.width > 0 { return }
-                swipe?(delta.width)
-            }
+        guard let pinch else { return }
+        switch gesture.state {
+        case .began, .changed:
+            guard gesture.numberOfTouches >= 2 else { return }
+            let anchor = UnitPoint(x: pinch.start.x / max(1, size.width), y: pinch.start.y / max(1, size.height))
+            let delta = CGSize(width: point.x - pinch.start.x, height: point.y - pinch.start.y)
+            let next = pinch.base.adjusted(to: pinch.base.scale * gesture.scale, around: anchor,
+                                          pan: delta, viewport: size, aspect: aspect)
+            live = next
+            strip?.move(to: pinch.top + pinch.start.y / pinch.base.scale - point.y / next.scale)
+        case .ended:
+            // Once either finger lifts, the remaining touch is not a midpoint.
+            commit(live ?? pinch.base)
+        case .cancelled, .failed:
+            strip?.move(to: pinch.top)
+            commit(pinch.base)
+        default: break
+        }
+    }
+
+    private func pan(_ gesture: UIPanGestureRecognizer, point: CGPoint, size: CGSize, base: Pose) {
+        guard pinch == nil else { return }
+        let delta = gesture.translation(in: gesture.view)
+        if gesture.state == .began { panStart = CGPoint(x: point.x - delta.x, y: point.y - delta.y) }
+        guard let start = panStart else { return }
+        if gesture.state == .cancelled || gesture.state == .failed {
+            panStart = nil
+            live = nil
+            return
+        }
+        if base.scale > 1 {
+            let pose = base.adjusted(to: base.scale, pan: CGSize(width: delta.x, height: delta.y),
+                                     viewport: size, aspect: aspect)
+            if gesture.state == .ended { commit(pose) } else { live = pose }
+        } else if gesture.state == .ended {
+            panStart = nil
+            guard !vertical, abs(delta.x) >= 35, abs(delta.x) > abs(delta.y) else { return }
+            let rtl = direction == .rightToLeft
+            let distanceToEdge = rtl ? size.width - start.x : start.x
+            if distanceToEdge < 24, rtl ? delta.x < 0 : delta.x > 0 { return }
+            swipe?(delta.x)
         }
     }
 
@@ -203,7 +272,7 @@ struct ReaderCanvasGestures: ViewModifier {
             // Its visible height in *unscaled* points shrinks with zoom so
             // the last row and the reading progress reach the same stop.
             content
-                .frame(height: continuous ? area.size.height / base.scale : nil)
+                .frame(height: continuous ? area.size.height / display.scale : nil)
                 .scaleEffect(display.scale, anchor: continuous ? .top : .center)
                 .offset(x: display.offset.width, y: continuous ? 0 : display.offset.height)
                 .frame(width: area.size.width, height: area.size.height, alignment: continuous ? .top : .center)
@@ -211,9 +280,20 @@ struct ReaderCanvasGestures: ViewModifier {
                 .modifier(ReaderTaps(immediate: { !zoomed && pageTap($0) }, tap: { point in
                     if live == nil { tap(point) }
                 }, doubleTap: { point in
-                    commit(base.adjusted(to: zoomed ? 1 : 2, around: point, viewport: area.size, aspect: aspect))
+                    let next = base.adjusted(to: zoomed ? 1 : 2, around: point, viewport: area.size, aspect: aspect)
+                    if let strip { strip.move(to: strip.offset + point.y * area.size.height * (1 / base.scale - 1 / next.scale)) }
+                    commit(next)
                 }))
-                .simultaneousGesture(interaction(area.size, from: base))
+                .gesture(CanvasGesture<UIPinchGestureRecognizer>(make: { UIPinchGestureRecognizer() }) { gesture, point in
+                    magnify(gesture, point: point, size: area.size, base: base)
+                })
+                .gesture(CanvasGesture<UIPanGestureRecognizer>(enabled: !vertical || zoomed, make: {
+                    let pan = UIPanGestureRecognizer()
+                    pan.maximumNumberOfTouches = 1
+                    return pan
+                }) { gesture, point in
+                    pan(gesture, point: point, size: area.size, base: base)
+                })
                 .onChange(of: area.size) { old, next in
                     if old.width != next.width || continuous { commit(Pose()) }
                 }
@@ -369,6 +449,7 @@ private extension EnvironmentValues {
     @Environment(\.layoutDirection) private var layoutDirection
     @State private var trailingHalf = false
     @State private var zoomed = false
+    @State private var stripZoom = StripZoom()
     private struct OriginalSelection: Identifiable { let id: Int32 }
     @State private var originalSelection: OriginalSelection?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -472,7 +553,7 @@ private extension EnvironmentValues {
                 .padding(excludedEdge, viewport.excludedWidth)
                 .padding(.bottom, viewport.reservedBottom)
             } else if usesStrip, let images {
-                ComicPageStrip(session: session, images: images, appearance: appearance, count: count, aspects: pageAspects,
+                ComicPageStrip(zoom: stripZoom, session: session, images: images, appearance: appearance, count: count, aspects: pageAspects,
                                initial: current, jump: scrollTarget, tr: tr,
                                original: { originalSelection = OriginalSelection(id: $0) },
                                rendered: { page, ready in
@@ -488,7 +569,7 @@ private extension EnvironmentValues {
                                }, visible: trackStrip)
                 .background(readerBackground)
                 .task(id:visibleRead?.token){await saveVisiblePage()}
-                .modifier(ReaderCanvasGestures(zoomed: $zoomed, vertical: true, continuous: true,
+                .modifier(ReaderCanvasGestures(zoomed: $zoomed, vertical: true, strip: stripZoom,
                                                pageTap: isPageTap, tap: tapped))
                 .padding(excludedEdge, viewport.excludedWidth)
                 .padding(.bottom, viewport.reservedBottom)
@@ -567,12 +648,12 @@ private extension EnvironmentValues {
         .background(readerBackground.ignoresSafeArea())
         .overlay(alignment: .bottom) { tabletopGestures }
         .environment(\.readerImages, library.map { ReaderImageContext(source: key.source, library: $0, previews: imagePreviews) })
-        .parkEdgeBack(enabled: showBack && !controlsVisible && !failed, back)
+        .parkEdgeBack(enabled: showBack && !controlsVisible && !failed && !zoomed, back)
         .overlay(alignment: .top) {
             if controlsVisible || failed {
                 ParkGlassGroup {
                     HStack(spacing: 8) {
-                        if showBack { ParkBack(tr("返回"), action: back) }
+                        if showBack { ParkBack(tr("返回"), allowsSwipe: !zoomed, action: back) }
                         HStack(spacing: 10) {
                             Text(work.title).font(.subheadline.weight(.medium)).lineLimit(1)
                             Spacer(minLength: 0)
@@ -977,6 +1058,7 @@ private struct ComicStripLocation: PreferenceKey {
 }
 
 @MainActor private struct ComicPageStrip: View {
+    @Bindable var zoom: StripZoom
     let session: ProgressSession
     let images: ChapterImages
     let appearance: ComicAppearance?
@@ -991,7 +1073,6 @@ private struct ComicStripLocation: PreferenceKey {
     let visible: (ComicStripReading, Bool) -> Void
     @State private var initialized = false
     @State private var aligningTo: Int32?
-    @State private var followingScroll = false
     @State private var openingAspect: Double?
 
     @State private var lastTop: CGFloat?
@@ -1029,7 +1110,7 @@ private struct ComicStripLocation: PreferenceKey {
     }
 
     private func align(_ page: Int32, positions: ComicColumn?, height: CGFloat, using reader: ScrollViewProxy) {
-        followingScroll = false
+        zoom.followingScroll = false
         if let positions {
             let offset = positions.scrollOffset(of: page, viewport: height)
             aligningTo = abs((lastTop ?? 0) + offset) <= 2 ? nil : page
@@ -1088,6 +1169,10 @@ private struct ComicStripLocation: PreferenceKey {
                     }
                 }
                 .coordinateSpace(name: viewport)
+                .scrollPosition($zoom.position)
+                .onScrollGeometryChange(for: CGFloat.self) { geometry in
+                    geometry.contentOffset.y + geometry.contentInsets.top
+                } action: { _, y in zoom.offset = y }
                 .accessibilityIdentifier("reader-scroll-viewport")
                 .onAppear {
                     if openingAspect == nil { openingAspect = placeholderAspect }
@@ -1116,7 +1201,7 @@ private struct ComicStripLocation: PreferenceKey {
                 .modifier(ComicScrollProgress(positions: positions, height: area.size.height,
                                               target: initial, reader: reader,
                                               initialized: initialized, aligningTo: $aligningTo,
-                                              lastTop: $lastTop, followingScroll: $followingScroll, visible: visible))
+                                              lastTop: $lastTop, followingScroll: $zoom.followingScroll, visible: visible))
             }
         }
     }

@@ -10,6 +10,11 @@ import WebKit
     private let chat: TelegramWeb.JoinedChat
     private let mid: String
     private let index: Int
+    private let attachmentID: String?
+    private let sharedMedia: Bool
+    private var requestedViewer = false
+    private var viewerBound = false
+    private var restrictionSince: ContinuousClock.Instant?
     private let key = UUID().uuidString
     private var stopped = false
     private var activePlayer: AVPlayer?
@@ -18,11 +23,14 @@ import WebKit
     private var type: String?
     nonisolated static let chunkSize = 256 * 1024
 
-    public init(view: WKWebView, chat: TelegramWeb.JoinedChat, mid: String, index: Int) {
+    public init(view: WKWebView, chat: TelegramWeb.JoinedChat, mid: String, index: Int, attachmentID: String? = nil,
+                sharedMedia: Bool = false) {
         self.view = view
         self.chat = chat
         self.mid = mid
         self.index = index
+        self.attachmentID = attachmentID
+        self.sharedMedia = sharedMedia
         super.init()
     }
 
@@ -35,12 +43,23 @@ import WebKit
         for job in jobs.values { job.cancel() }
         jobs.removeAll()
         abort(nil)
+        closeViewer()
+    }
+
+    private func closeViewer() {
+        if requestedViewer, let view, view.configuration.websiteDataStore.identifier == TelegramWeb.profile,
+           let url = view.url, TelegramWeb.allows(url) {
+            view.callAsyncJavaScript(Self.viewerScript,
+                arguments: ["expectedID": chat.id, "member": attachmentID ?? mid, "closing": true],
+                in: nil, in: .page, completionHandler: nil)
+        }
     }
 
     private func abort(_ job: String?) {
         guard let view, view.configuration.websiteDataStore.identifier == TelegramWeb.profile,
               let url = view.url, TelegramWeb.allows(url) else { return }
         view.callAsyncJavaScript(#"""
+            if (!jobKey) globalThis.eroTimelineViewers?.delete(streamKey);
             const sessions = globalThis.eroTimelineStreams;
             const session = sessions?.get(streamKey);
             if (!session) return;
@@ -51,10 +70,28 @@ import WebKit
             completionHandler: nil)
     }
 
+    // Resolve the exact member before requesting its viewer. A web album
+    // can change order while a new message is added or an older one removed.
+    private func prepare(movie: Bool) async throws {
+        let started = ContinuousClock.now
+        var deadline = started.advanced(by: .seconds(5))
+        var scrolled = false
+        while ContinuousClock.now < deadline {
+            let result = try await read(operation: movie ? "prepareMovie" : "preparePhoto", allowPlay: scrolled)
+            scrolled = true
+            if result["waiting"] as? Bool != true { return }
+            let downloading = movie && result["preloading"] as? Bool == true
+            if downloading { deadline = started.advanced(by: .seconds(30)) }
+            try await Task.sleep(for: .milliseconds(downloading ? 500 : 200))
+        }
+        throw URLError(.resourceUnavailable)
+    }
+
     public func image() async throws -> Data {
+        try await prepare(movie: false)
         // Web K often inserts the attachment before its image finishes decoding.
-        for _ in 0..<20 {
-            let result = try await read(operation: "image")
+        for attempt in 0..<40 {
+            let result = try await read(operation: "image", allowPlay: attempt >= 7)
             if result["waiting"] as? Bool == true {
                 try await Task.sleep(for: .milliseconds(200))
                 continue
@@ -77,10 +114,22 @@ import WebKit
         guard !stopped else { throw CancellationError() }
         if let activePlayer { return activePlayer }
         do {
-            for attempt in 0..<40 {
-                let info = try await read(operation: "open", allowPlay: attempt == 0, count: 32)
+            try await prepare(movie: true)
+            // When Web K cannot stream, it only assigns the blob after the
+            // download completes. Give that step time, but don't wait a minute
+            // for a missing viewer or a tap that never reached its target.
+            let started = ContinuousClock.now
+            var deadline = started.advanced(by: .seconds(10))
+            var firstAttempt = true
+            while ContinuousClock.now < deadline {
+                let info = try await read(operation: "open", allowPlay: firstAttempt, count: 32)
+                firstAttempt = false
                 if info["waiting"] as? Bool == true {
-                    try await Task.sleep(for: .milliseconds(250))
+                    if info["awaitingSource"] as? Bool == true && viewerBound {
+                        deadline = started.advanced(by: .seconds(60))
+                    }
+                    let delay = started.duration(to: .now) < .seconds(3) ? 200 : 500
+                    try await Task.sleep(for: .milliseconds(delay))
                     continue
                 }
                 guard let size = info["size"] as? Int64, size > 0, size <= 4_294_967_296,
@@ -129,6 +178,100 @@ import WebKit
         return bytes
     }
 
+    private func movieChunk(start: Int64, count: Int) async throws -> Data {
+        try Task.checkCancellation()
+        guard !stopped else { throw CancellationError() }
+        guard start >= 0, start < length, (1...Self.chunkSize).contains(count) else { throw URLError(.badURL) }
+        let result: [String: Any]
+        do {
+            result = try await read(operation: "range", start: start, count: count)
+        } catch {
+            if stopped || Task.isCancelled { throw CancellationError() }
+            throw error
+        }
+        let remaining = length - start
+        guard result["size"] as? Int64 == length, result["start"] as? Int64 == start,
+              let encoded = result["data"] as? String,
+              let bytes = await Task.detached(operation: {
+                  Self.decodeChunk(encoded, count: count, remaining: remaining)
+              }).value else { throw URLError(.cannotDecodeContentData) }
+        try Task.checkCancellation()
+        guard !stopped else { throw CancellationError() }
+        return bytes
+    }
+
+    /// The selected movie must already be open. Finish importing the local
+    /// file inside the callback, as it is removed immediately afterwards.
+    public func withMovieFile(_ use: @MainActor (URL) async throws -> Void,
+                              progress: @MainActor (Double) -> Void) async throws {
+        try Task.checkCancellation()
+        guard !stopped else { throw CancellationError() }
+        guard activePlayer != nil, let type, length > 0 else { throw URLError(.resourceUnavailable) }
+        let suffix = type == UTType.quickTimeMovie.identifier ? "mov" : "mp4"
+        try await MovieFile().write(length: length, suffix: suffix, next: { start, count in
+            try await self.movieChunk(start: start, count: count)
+        }, progress: { fraction in
+            try Task.checkCancellation()
+            guard !self.stopped else { throw CancellationError() }
+            progress(fraction)
+        }, use: { file in
+            try Task.checkCancellation()
+            guard !self.stopped else { throw CancellationError() }
+            try await use(file)
+        })
+    }
+
+    // Keep disk access off the main actor. Only one bounded range is in flight
+    // per export, and neither its path nor its name contains chat information.
+    actor MovieFile {
+        func write(length: Int64, suffix: String, next: @MainActor (Int64, Int) async throws -> Data,
+                   progress: @MainActor (Double) throws -> Void,
+                   use: @MainActor (URL) async throws -> Void) async throws {
+            try Task.checkCancellation()
+            guard (1...4_294_967_296).contains(length), suffix == "mp4" || suffix == "mov" else {
+                throw URLError(.badURL)
+            }
+            let files = FileManager.default
+            let root = files.temporaryDirectory
+            let space = try root.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey,
+                                                          .volumeAvailableCapacityKey])
+            let available = space.volumeAvailableCapacityForImportantUsage ?? space.volumeAvailableCapacity.map { Int64($0) }
+            if let available, available < length { throw CocoaError(.fileWriteOutOfSpace) }
+            let folder = root.appendingPathComponent(UUID().uuidString, isDirectory: true)
+            try files.createDirectory(at: folder, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+            defer { try? files.removeItem(at: folder) }
+            let partial = folder.appendingPathComponent("video.part")
+            let movie = folder.appendingPathComponent("video").appendingPathExtension(suffix)
+            try Data().write(to: partial, options: [.atomic, .completeFileProtection])
+            let writer = try FileHandle(forWritingTo: partial)
+            do {
+                var offset: Int64 = 0, reported: Int64 = 0
+                try await progress(0)
+                while offset < length {
+                    try Task.checkCancellation()
+                    let count = Int(min(Int64(TelegramTimelineMedia.chunkSize), length - offset))
+                    let bytes = try await next(offset, count)
+                    try Task.checkCancellation()
+                    guard !bytes.isEmpty, bytes.count <= count else { throw URLError(.cannotDecodeContentData) }
+                    try writer.write(contentsOf: bytes)
+                    offset += Int64(bytes.count)
+                    if offset - reported >= length / 100 || offset == length {
+                        try await progress(Double(offset) / Double(length))
+                        reported = offset
+                    }
+                }
+                guard try writer.offset() == UInt64(length) else { throw CocoaError(.fileWriteUnknown) }
+                try writer.close()
+            } catch {
+                try? writer.close()
+                throw error
+            }
+            try Task.checkCancellation()
+            try files.moveItem(at: partial, to: movie)
+            try await use(movie)
+        }
+    }
+
     public func resourceLoader(_ resourceLoader: AVAssetResourceLoader,
                                shouldWaitForLoadingOfRequestedResource request: AVAssetResourceLoadingRequest) -> Bool {
         guard !stopped, let type, request.request.url == URL(string: "eroko-telegram://media/" + key + "/item.mp4")
@@ -153,15 +296,8 @@ import WebKit
                     try Task.checkCancellation()
                     guard !stopped, !request.isCancelled else { throw CancellationError() }
                     let count = Int(min(Int64(Self.chunkSize), end - offset))
-                    let result = try await read(operation: "range", start: offset, count: count)
-                    let remaining = length - offset
-                    guard result["size"] as? Int64 == length, result["start"] as? Int64 == offset,
-                          let encoded = result["data"] as? String,
-                          let bytes = await Task.detached(operation: {
-                              Self.decodeChunk(encoded, count: count, remaining: remaining)
-                          }).value else { throw URLError(.cannotDecodeContentData) }
-                    try Task.checkCancellation()
-                    guard !stopped, !request.isCancelled else { throw CancellationError() }
+                    let bytes = try await movieChunk(start: offset, count: count)
+                    guard !request.isCancelled else { throw CancellationError() }
                     range.respond(with: bytes)
                     offset += Int64(bytes.count)
                 }
@@ -187,49 +323,170 @@ import WebKit
             throw URLError(.userAuthenticationRequired)
         }
         let job = UUID().uuidString
+        var approved = false
+        if requestedViewer {
+            // The page may only confirm which selected media viewer is open.
+            // Addresses, pixels and transport stay in the isolated world.
+            let state = try await view.callAsyncJavaScript(Self.viewerScript,
+                arguments: ["expectedID": chat.id, "member": attachmentID ?? mid, "closing": false],
+                in: nil, contentWorld: .page) as? String
+            try Task.checkCancellation()
+            guard view.url == url, !stopped else { throw CancellationError() }
+            // Web K initially disables saving while it checks the selected post.
+            // No bytes may leave the page during that interval.
+            if state == "restricted" {
+                let since = restrictionSince ?? .now
+                restrictionSince = since
+                if viewerBound || since.duration(to: .now) >= .seconds(3) { throw SourceFailure.AccessDenied }
+                return ["waiting": true]
+            }
+            if state == "mismatch" || (viewerBound && state != "matched") { throw URLError(.resourceUnavailable) }
+            approved = state == "matched"
+        }
+        let viewerApproved = approved
         return try await withTaskCancellationHandler {
-            let result = try await view.callAsyncJavaScript(TelegramWeb.timelineDOM + Self.mediaScript,
+            let script = TelegramWeb.timelineDOM + (sharedMedia ? TelegramWeb.gridDOM : "") + Self.mediaScript
+            let result = try await view.callAsyncJavaScript(script,
                 arguments: ["expectedID": chat.id, "expectedGroup": chat.isGroup,
                             "fragment": url.fragment(percentEncoded: true) ?? "",
-                            "mediaMid": mid, "mediaIndex": index, "operation": operation,
+                            "mediaMid": mid, "mediaIndex": index, "operation": operation, "isGrid": sharedMedia,
+                            "selectedMember": attachmentID ?? "", "viewerApproved": viewerApproved,
+                            "requestedViewer": requestedViewer, "viewerBound": viewerBound,
                             "allowPlay": allowPlay, "byteStart": start, "byteCount": count,
                             "streamKey": key, "jobKey": job], in: nil, contentWorld: .defaultClient)
+            // A swipe may have stopped this item while Web K handled the tap.
+            if (result as? [String: Any])?["requested"] as? Bool == true {
+                requestedViewer = true
+                if stopped { closeViewer() }
+            }
             try Task.checkCancellation()
-            guard !stopped, !view.isLoading, view.url == url,
-                  let response = result as? [String: Any] else { throw URLError(.resourceUnavailable) }
+            guard !stopped, !view.isLoading, view.url == url else { throw URLError(.resourceUnavailable) }
+            guard let response = result as? [String: Any] else {
+                throw URLError(operation == "open" ? .cannotLoadFromNetwork : .resourceUnavailable)
+            }
+            if response["restricted"] as? Bool == true { throw SourceFailure.AccessDenied }
+            if response["timedOut"] as? Bool == true { throw URLError(.timedOut) }
+            if response["bound"] as? Bool == true { viewerBound = true }
             return response
         } onCancel: {
             Task { @MainActor [weak self] in self?.abort(job) }
         }
     }
 
+    static let viewerScript = #"""
+      if (location.origin !== 'https://web.telegram.org' || !/^\/k\/?$/.test(location.pathname)) return 'mismatch';
+      const viewer = window.appMediaViewer;
+      const target = viewer?.target;
+      if (!target?.mid || !target.peerId) return 'pending';
+      if (String(target.peerId) !== expectedID || String(target.mid) !== member) return 'mismatch';
+      if (closing) {
+        if (typeof viewer.close === 'function') await viewer.close();
+        return 'closed';
+      }
+      const whole = viewer.wholeDiv;
+      if (!whole?.isConnected || !whole.matches('.media-viewer-whole.active')) return 'pending';
+      if (whole.classList.contains('no-forwards')) return 'restricted';
+      const container = target.element?.closest?.('.album-item,.bubble,.grid-item.search-super-item');
+      if (!container?.isConnected || container.dataset.peerId !== expectedID || container.dataset.mid !== member) return 'mismatch';
+      return 'matched';
+      """#
+
     static let mediaScript = #"""
 
     {
-      const isMovie = operation !== 'image';
+      const isMovie = operation !== 'image' && operation !== 'preparePhoto';
+      const member = typeof selectedMember === 'string' ? selectedMember : '';
+      const preparing = operation === 'prepareMovie' || operation === 'preparePhoto';
+      const shared = typeof isGrid !== 'undefined' && isGrid;
+      const locate = () => shared ? locateGridItem(mediaMid, isMovie) : timelineItem(mediaMid, mediaIndex, isMovie, undefined, member);
+      const item = locate();
+      if (!item) {
+        if (shared) return {restricted:true};
+        if (!preparing) return null;
+        const page = timelineRows(mediaMid);
+        return !page || page.blocked ? {restricted:true} : {waiting:true};
+      }
+      const excluded = '.no-forwards,.is-ephemeral,.is-buy,.is-paid-media,.extended-media-buy,.is-blurred,.media-spoiler,.media-spoiler-container,.is-spoiler-pending,.spoiler-overlay,.is-protected,.is-restricted';
+      const active = () => Array.from(document.querySelectorAll('.media-viewer-whole.active'));
+      const viewers = globalThis.eroTimelineViewers ??= new Map();
+      const target = item.container;
+      if (preparing) {
+        if (!timelineVisible(target) || !allowPlay) {
+          target.scrollIntoView({block:'center', inline:'nearest', behavior:'instant'});
+          return {waiting:true};
+        }
+        const pressed = globalThis.eroTimelinePressed ??= new WeakMap();
+        if (active().length) {
+          // A manual preloader may open the viewer before the next poll.
+          return isMovie && pressed.get(target)?.key === streamKey ? {requested:true} : {waiting:true};
+        }
+        if (!shared && isMovie && (item.video?.currentSrc || item.video?.getAttribute('src') ||
+                         target.querySelector('video.media-video > source[src],button.inline-video-play'))) return {};
+        const trigger = shared || target.matches('.album-item-media,.video-no-thumbnail') ? target :
+          (item.image || item.video || target.querySelector('.video-no-thumbnail'));
+        if (!trigger || trigger.closest('a,button,form,.webpage-preview,.reply,.hide,[hidden]') ||
+            !timelineShown(trigger) || !target.contains(trigger)) return {waiting:true};
+        const progress = target.querySelector('.preloader-container');
+        if (progress && !progress.matches('.manual')) return {waiting:true, preloading:true};
+        if (progress) {
+          const previous = pressed.get(target);
+          if (previous?.key === streamKey && previous.progress === progress) return {waiting:true, preloading:true};
+          pressed.set(target, {key:streamKey, progress});
+        }
+        const tap = 'ontouchstart' in window ? 'mousedown' : 'click';
+        trigger.dispatchEvent(new MouseEvent(tap, {button:0, bubbles:true, cancelable:true, view:window}));
+        return progress ? {waiting:true, preloading:true} : {requested:true};
+      }
+      const overlays = active();
+      let binding = viewers.get(streamKey);
+      if (typeof viewerApproved !== 'undefined' && viewerApproved && !binding) {
+        const mover = overlays[0]?.querySelectorAll('.media-viewer-mover.center');
+        if (overlays.length !== 1 || mover.length !== 1) return {waiting:true};
+        binding = {root:overlays[0], mover:mover[0], target};
+        viewers.set(streamKey, binding);
+      }
+      if (!binding && (shared || overlays.length || (typeof viewerBound !== 'undefined' && viewerBound)))
+        return operation === 'range' ? null : {waiting:true};
+      const fromViewer = () => {
+        if (!binding || binding.target !== target || !binding.mover.isConnected ||
+            binding.mover.closest('.media-viewer-whole.active') !== binding.root ||
+            !binding.mover.classList.contains('center') || binding.mover.closest(excluded) ||
+            binding.mover.querySelector(excluded) || active().length !== 1) return null;
+        const selector = isMovie ? 'video' : ':scope > img.thumbnail';
+        const rendered = binding.mover.querySelectorAll(selector);
+        return rendered.length === 1 ? rendered[0] : null;
+      };
       const pick = () => {
-        const el = mediaFor(mediaMid, mediaIndex, isMovie);
-        const bubble = el?.closest('.bubble');
-        const excluded = '.no-forwards,.is-ephemeral,.is-buy,.is-paid-media,.extended-media-buy,.is-blurred,.media-spoiler,.media-spoiler-container,.is-spoiler-pending,.spoiler-overlay';
-        if (!bubble || !el.isConnected || bubble.closest(excluded) || bubble.querySelector(excluded) ||
-            el.closest('.webpage-preview,.story,.reply-media,.media-round,.media-sticker-wrapper,.media-gif-wrapper,.hide,[hidden]')) return null;
-        return el;
+        const media = locate();
+        if (!media || media.container !== target || !target.isConnected ||
+            target.closest('.webpage-preview,.story,.reply-media,.media-round,.media-sticker-wrapper,.media-gif-wrapper,.hide,[hidden]')) return null;
+        if (binding) return fromViewer();
+        if (active().length) return null;
+        return (isMovie ? media.video : media.image) || media.box;
       };
       const el = pick();
-      if (!el) return null;
+      if (!el) return binding && operation !== 'range' ? {waiting:true, bound:true} : null;
       if (!isMovie) {
-        if (!(el instanceof HTMLImageElement) || !el.complete) return {waiting: true};
-        if (!el.matches('img.media-photo') || el.matches('.thumbnail,.media-poster,.document-thumb,.audio-thumb') ||
-            !el.naturalWidth || !el.naturalHeight) return null;
+        if (!(el instanceof HTMLImageElement) || !el.complete || !el.naturalWidth || !el.naturalHeight)
+          return {waiting:true, bound:!!binding};
+        if (!binding && (!el.matches('img.media-photo') || el.matches('.thumbnail,.media-poster,.document-thumb,.audio-thumb'))) return null;
+        if (typeof requestedViewer !== 'undefined' && requestedViewer) {
+          // Do not export the initial tiny viewer clone as a full-size photo.
+          const edge = Math.max(el.naturalWidth, el.naturalHeight);
+          if (edge <= 360 || (!allowPlay && (!binding || edge < 1200))) return {waiting:true, bound:!!binding};
+        }
         const canvas = document.createElement('canvas');
-        const scale = Math.min(1, 2560 / Math.max(el.naturalWidth, el.naturalHeight));
-        canvas.width = Math.max(1, Math.round(el.naturalWidth * scale));
-        canvas.height = Math.max(1, Math.round(el.naturalHeight * scale));
         try {
-          canvas.getContext('2d').drawImage(el, 0, 0, canvas.width, canvas.height);
-          const data = canvas.toDataURL('image/jpeg', 0.9);
-          if (!data.startsWith('data:image/jpeg;base64,') || data.length > 6000023) return null;
-          return {data: data.slice(23)};
+          for (const limit of [4096, 2560, 1600]) {
+            const scale = Math.min(1, limit / Math.max(el.naturalWidth, el.naturalHeight));
+            canvas.width = Math.max(1, Math.round(el.naturalWidth * scale));
+            canvas.height = Math.max(1, Math.round(el.naturalHeight * scale));
+            canvas.getContext('2d').drawImage(el, 0, 0, canvas.width, canvas.height);
+            const data = canvas.toDataURL('image/jpeg', 0.92);
+            if (data.startsWith('data:image/jpeg;base64,') && data.length <= 6000023 && pick() === el)
+              return {data: data.slice(23), bound:!!binding};
+          }
+          return null;
         } catch { return null; }
         finally { canvas.width = canvas.height = 0; }
       }
@@ -246,6 +503,10 @@ import WebKit
       };
       if (!(el instanceof HTMLVideoElement) || !source(el)) {
         if (operation !== 'open') return null;
+        // Web K inserts an empty <video> in a separate overlay first. It
+        // never has an inline bubble ancestor. Recheck the same attachment
+        // and mover on every poll until the source arrives.
+        if (binding) return {waiting:true, bound:true, awaitingSource:true};
         const owner = '.album-item-media,.attachment,.bubble__media-container';
         const box = el.closest(owner);
         if (!box) return null;
@@ -258,24 +519,39 @@ import WebKit
         }
         return {waiting: true};
       }
-      if (!el.matches('video.media-video') || el.error || el.mediaKeys || el.srcObject) return null;
+      if ((!binding && !el.matches('video.media-video')) || el.error || el.mediaKeys || el.srcObject) return null;
+      if (binding) { el.muted = true; el.pause(); }
       const address = source(el);
       let url;
       try { url = new URL(address); } catch { return null; }
-      if (url.origin !== 'https://web.telegram.org' || url.username || url.password || url.hash ||
-          !(url.protocol === 'blob:' && /^blob:https:\/\/web\.telegram\.org\/[0-9a-f-]{36}$/i.test(address) ||
-            url.protocol === 'https:' && /^\/(?:k\/)?stream\/[^/]+$/.test(url.pathname))) return null;
+      if (url.origin !== 'https://web.telegram.org' || url.username || url.password || url.hash) return null;
+      let transportURL = address;
+      if (url.protocol === 'blob:') {
+        if (!/^blob:https:\/\/web\.telegram\.org\/[0-9a-f-]{36}$/i.test(address)) return null;
+      } else if (url.protocol === 'https:' && /^\/(?:k\/)?hls\/%7B[^/]+%7D$/i.test(url.pathname)) {
+        // Web K's getDocumentURL uses the same opaque document options for
+        // adaptive playback and the seekable file. Never pass a playlist to
+        // AVPlayer's MP4 loader or follow any addresses from the playlist.
+        if (url.search) return null;
+        url.pathname = url.pathname.replace('/hls/', '/stream/');
+        transportURL = url.href;
+      } else if (url.protocol !== 'https:' || !/^\/(?:k\/)?stream\/[^/]+$/.test(url.pathname)) return null;
       const sessions = globalThis.eroTimelineStreams ??= new Map();
       if (operation === 'open' && !sessions.has(streamKey))
         sessions.set(streamKey, {video: el, address, jobs: new Map()});
       const session = sessions.get(streamKey);
       if (!session || session.video !== el || session.address !== address ||
           !Number.isSafeInteger(byteStart) || byteStart < 0 || byteCount < 1 || byteCount > 262144) return null;
+      // The Web K service worker answers Safari's 0-1 probe with two dummy
+      // bytes. Use the already checked file header, after revalidating access.
+      if (operation === 'range' && byteStart === 0 && byteCount <= 2 && session.header?.length >= byteCount)
+        return {size:session.size, start:0, data:btoa(session.header.slice(0, byteCount)), bound:!!binding};
       const controller = new AbortController();
       session.jobs.set(jobKey, controller);
-      const timeout = setTimeout(() => controller.abort(), 12000);
+      let timedOut = false;
+      const timeout = setTimeout(() => { timedOut = true; controller.abort(); }, 20000);
       try {
-        const response = await fetch(address, {headers: {Range: 'bytes=' + byteStart + '-' + (byteStart + byteCount - 1)},
+        const response = await fetch(transportURL, {headers: {Range: 'bytes=' + byteStart + '-' + (byteStart + byteCount - 1)},
           credentials: 'omit', cache: 'no-store', redirect: 'error', signal: controller.signal});
         const match = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(response.headers.get('Content-Range') || '');
         if (response.status !== 206 || !match || Number(match[1]) !== byteStart) return null;
@@ -295,8 +571,12 @@ import WebKit
             source(el) !== address || location.hash.slice(1) !== fragment) return null;
         let binary = '';
         for (let i = 0; i < used; i += 8192) binary += String.fromCharCode(...buffer.subarray(i, i + 8192));
-        return {size, start: byteStart, data: btoa(binary)};
-      } catch { return null; }
+        if (operation === 'open' && byteStart === 0) {
+          session.header = binary.slice(0, 2);
+          session.size = size;
+        }
+        return {size, start: byteStart, data: btoa(binary), bound:!!binding};
+      } catch { return timedOut ? {timedOut:true} : null; }
       finally {
         clearTimeout(timeout);
         controller.abort();

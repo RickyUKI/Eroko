@@ -17,6 +17,7 @@ def snippet(name, source=reader):
 
 swift = (app / "ErokoBudget.swift").read_text() + "\n" + snippet("NovelScrollStep") + "\n" + snippet("NovelScrollAnchorGate")
 swift += "\n" + snippet("DiscoveryRefresh", discovery)
+swift += "\n" + snippet("DiscoveryShelfMetrics", discovery)
 swift += """
 struct SiteWork: Equatable { let id: String }
 struct SiteWorkPage {
@@ -48,6 +49,31 @@ struct HomeFeedStart {
 """
 swift += feed[feed.index("@MainActor @Observable final class SiteFeedModel"):feed.index("@MainActor struct SourceResults:")]
 swift += """
+// Account for both 16 pt margins. Whole cards must fit during resizing as well.
+func discoveryColumns(_ viewport: CGFloat, compact: Bool, aspect: CGFloat = 0.7, large: Bool = false) -> Int {
+    let available = max(1, viewport - 32)
+    let grid = DiscoveryShelfMetrics(available: available, aspect: aspect, compact: compact, accessibility: large)
+    precondition(grid.columns >= 1 && grid.width > 0)
+    let total = grid.width * CGFloat(grid.columns) + grid.spacing * CGFloat(grid.columns - 1)
+    precondition(abs(total - available) < 0.001)
+    return grid.columns
+}
+for mode in [false, true] {
+    precondition(discoveryColumns(320, compact: mode) == 2)
+    for width: CGFloat in [360, 375, 390, 393, 414] {
+        precondition(discoveryColumns(width, compact: mode) == 3)
+    }
+    for width: CGFloat in [424, 430, 440] {
+        precondition(discoveryColumns(width, compact: mode) == (mode ? 4 : 3))
+        precondition(discoveryColumns(width, compact: mode, aspect: 1) == (mode ? 4 : 3))
+        precondition(discoveryColumns(width, compact: mode, aspect: 1.78) == 2)
+        precondition(discoveryColumns(width, compact: mode, large: true) == 2)
+    }
+    for width in stride(from: 0, through: 1400, by: 7) {
+        _ = discoveryColumns(CGFloat(width), compact: mode)
+    }
+}
+precondition(discoveryColumns(768, compact: true) > discoveryColumns(768, compact: false))
 var shelf = DiscoveryWindow()
 let firstPage = [SiteWork(id: "1"), SiteWork(id: "2")]
 shelf.accept(firstPage, page: SiteWorkPage(cursor: "p", hasNext: true), replacing: true, emptyLimit: 3)

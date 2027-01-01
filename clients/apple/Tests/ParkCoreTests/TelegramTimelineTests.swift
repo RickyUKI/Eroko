@@ -9,9 +9,9 @@ final class TelegramTimelineTests: XCTestCase {
     private let channel = TelegramWeb.JoinedChat(id: "-42", title: "News", isGroup: false, latestID: nil)
 
     private func bubble(_ id: Int, _ classes: String = "", peer: String = "-42",
-                        text: String = "", attachment: String = "") -> String {
+                        text: String = "", attachment: String = "", timestamp: String = "1710000000") -> String {
         """
-        <div class="bubble \(classes)" data-mid="\(id)" data-peer-id="\(peer)" data-timestamp="1710000000">
+        <div class="bubble \(classes)" data-mid="\(id)" data-peer-id="\(peer)" data-timestamp="\(timestamp)">
           <div class="bubble-content-wrapper"><div class="bubble-content">
             <div class="message spoilers-container">\(text)</div>\(attachment)
           </div></div>
@@ -108,6 +108,7 @@ final class TelegramTimelineTests: XCTestCase {
         XCTAssertEqual(latest.text, "One\nTwo")
         XCTAssertEqual(latest.date?.timeIntervalSince1970, 1_710_000_000)
         XCTAssertEqual(latest.media.map(\.isVideo), [false, true])
+        XCTAssertEqual(latest.media.map(\.attachmentID), ["7", "8"])
         for item in latest.media {
             let data = try XCTUnwrap(item.thumbnail)
             XCTAssertTrue(data.starts(with: [0xff, 0xd8, 0xff]))
@@ -123,6 +124,43 @@ final class TelegramTimelineTests: XCTestCase {
           """, arguments: ["expectedID": "-42", "expectedGroup": false, "fragment": "@News_1"],
           in: nil, contentWorld: .defaultClient)
         XCTAssertEqual(located as? [String], ["first", "second"])
+    }
+
+    @MainActor func testAlbumPhotoIDsSurviveReorderingAndTimeIncludesMilliseconds() async throws {
+        let photos = (7...9).map { id in
+            """
+            <div class="album-item" data-peer-id="-42" data-mid="\(id)"><div class="album-item-media">
+              <canvas class="canvas-thumbnail" width="8" height="8"></canvas>
+              <canvas id="photo\(id)" class="media-photo" width="\(id * 10)" height="20"></canvas>
+            </div></div>
+            """
+        }.joined()
+        let album = bubble(9, "is-album photo", text: "Album", attachment: "<div class='attachment'>\(photos)</div>",
+                           timestamp: "1710000000123")
+        let view = try await document(bubble(4, text: "Old", timestamp: "171000000012") + album)
+        let messages = try await TelegramWeb.timeline(in: view, chat: channel, profileID: nil)
+        let latest = try XCTUnwrap(messages.first)
+        XCTAssertEqual(try XCTUnwrap(latest.date).timeIntervalSince1970, 1_710_000_000.123, accuracy: 0.0001)
+        XCTAssertNil(messages.last?.date)
+        XCTAssertEqual(latest.media.map(\.attachmentID), ["7", "8", "9"])
+        XCTAssertTrue(latest.media.allSatisfy { !$0.isVideo && $0.thumbnail != nil })
+        let located = try await view.callAsyncJavaScript(TelegramWeb.timelineDOM + """
+
+          const album = document.querySelector('.attachment');
+          album.prepend(album.lastElementChild);
+          const select = member => mediaFor('9', 0, false, undefined, member);
+          return [mediaFor('9', 0, false)?.id, select('7')?.id, select('8')?.id, select('9')?.id,
+                  select('4') === null ? 'missing' : 'wrong'];
+          """, arguments: ["expectedID": "-42", "expectedGroup": false, "fragment": "@News_1"],
+          in: nil, contentWorld: .defaultClient)
+        XCTAssertEqual(located as? [String], ["photo9", "photo7", "photo8", "photo9", "missing"])
+        for update in ["item.dataset.mid = '7'", "item.dataset.mid = '9'; item.dataset.peerId = '-43'"] {
+            _ = try await view.callAsyncJavaScript("const item = document.querySelector('.album-item'); " + update,
+                                                   arguments: [:], in: nil, contentWorld: .page)
+            let rows = try await TelegramWeb.timeline(in: view, chat: channel, profileID: nil)
+            XCTAssertEqual(rows.first?.text, "Album")
+            XCTAssertEqual(rows.first?.media.count, 0)
+        }
     }
 
     @MainActor func testGroupSkipsOtherPeersPreviewsAndProtectedMessages() async throws {
@@ -158,6 +196,7 @@ final class TelegramTimelineTests: XCTestCase {
         XCTAssertEqual(wrongType, "[]")
         let messages = try await TelegramWeb.timeline(in: view, chat: channel, profileID: nil)
         XCTAssertEqual(messages.first?.media.first?.isVideo, true)
+        XCTAssertEqual(messages.first?.media.first?.attachmentID, "9")
         XCTAssertNil(messages.first?.media.first?.thumbnail)
         let checked = try await view.callAsyncJavaScript(TelegramWeb.timelineDOM + """
 
@@ -219,11 +258,117 @@ final class TelegramTimelineTests: XCTestCase {
         XCTAssertTrue(empty.isEmpty)
     }
 
+    @MainActor func testHistoryFollowsMessageIDsAcrossTextAndUnsupportedRows() async throws {
+        let recent = (21...35).map { bubble($0, text: "Text") }.joined()
+        let middle = (2...20).map { bubble($0, "forwarded", text: "Excluded") }.joined()
+        let photo = bubble(1, "photo", attachment: "<div class='attachment'><canvas class='media-photo'></canvas></div>")
+        let view = try await document(photo + middle + recent)
+        let first = try await TelegramWeb.olderTimeline(in: view, chat: channel, before: nil, profileID: nil)
+        XCTAssertEqual(first.messages.map(\.id), (21...35).reversed().map(String.init))
+        XCTAssertTrue(first.more)
+        XCTAssertEqual(first.cursor, "21")
+        let second = try await TelegramWeb.olderTimeline(in: view, chat: channel, before: first.cursor, profileID: nil)
+        XCTAssertEqual(second.messages.map(\.id), ["1"])
+        XCTAssertNotNil(second.messages.first?.media.first?.thumbnail)
+        XCTAssertFalse(second.more)
+        let skipped = try await TelegramWeb.locateTimeline(in: view, chat: channel, mid: "5", profileID: nil)
+        XCTAssertFalse(skipped)
+    }
+
+    @MainActor func testHistoryWaitsForLazyAlbumBeforeAdvancingCursor() async throws {
+        let view = try await document(bubble(2, "is-album photo", text: "Caption", attachment: "<div class='attachment'></div>"))
+        let pending = try await TelegramWeb.sample(in: view, chat: channel, profileID: nil, operation: "history", attempt: 2)
+        XCTAssertEqual(pending, "[]")
+        let album = (1...2).map { id in
+            """
+            <div class="album-item" data-peer-id="-42" data-mid="\(id)"><div class="album-item-media">
+              <canvas class="media-photo"></canvas>
+            </div></div>
+            """
+        }.joined()
+        _ = try await view.callAsyncJavaScript("document.querySelector('.attachment').innerHTML = html;",
+                                               arguments: ["html": album], in: nil, contentWorld: .defaultClient)
+        let page = try await TelegramWeb.olderTimeline(in: view, chat: channel, before: nil, profileID: nil)
+        XCTAssertEqual(page.messages.first?.media.compactMap(\.attachmentID), ["1", "2"])
+    }
+
+    @MainActor func testVirtualizedGroupReachesLatestLoadsOlderAndRelocatesEvictedMedia() async throws {
+        let group = TelegramWeb.JoinedChat(id: "-42", title: "News", isGroup: true, latestID: nil)
+        let album = "<div class='attachment'><canvas class='media-photo'></canvas></div>"
+        let recent = bubble(8, text: "Eight") + bubble(9, "photo", attachment: album)
+        let earlier = bubble(1, "photo", attachment: album) + bubble(8, text: "Eight")
+        let view = try await document(earlier, route: "-42", status: "35 members")
+        _ = try await view.callAsyncJavaScript("""
+          const chat = document.querySelector('.chat'), scroller = document.querySelector('.bubbles-inner');
+          scroller.classList.add('bubbles-scrollable');
+          chat.classList.add('is-go-down-visible');
+          const jump = document.createElement('button');
+          jump.className = 'bubbles-go-down bubbles-corner-button chat-secondary-button';
+          jump.textContent = 'Latest';
+          chat.prepend(jump);
+          jump.onclick = () => {
+            scroller.innerHTML = recent;
+            chat.classList.remove('is-go-down-visible');
+          };
+          Object.defineProperty(scroller, 'scrollHeight', {get: () => 500});
+          Object.defineProperty(scroller, 'scrollTop', {
+            get: () => 500,
+            set: value => { scroller.innerHTML = value === 0 ? earlier : recent; }
+          });
+          """, arguments: ["recent": recent, "earlier": earlier], in: nil, contentWorld: .defaultClient)
+        let first = try await TelegramWeb.olderTimeline(in: view, chat: group, before: nil, profileID: nil)
+        XCTAssertEqual(first.messages.map(\.id), ["9", "8"])
+        XCTAssertTrue(first.more)
+        let next = try await TelegramWeb.olderTimeline(in: view, chat: group, before: first.cursor, profileID: nil)
+        XCTAssertEqual(next.messages.map(\.id), ["1"])
+        XCTAssertFalse(next.more)
+        let found = try await TelegramWeb.locateTimeline(in: view, chat: group, mid: "9", profileID: nil)
+        XCTAssertTrue(found)
+        let previous = try await TelegramWeb.locateTimeline(in: view, chat: group, mid: "1", profileID: nil)
+        XCTAssertTrue(previous)
+    }
+
+    @MainActor func testHistoryRejectsOtherPeerAndProtectedRowsDuringPagination() async throws {
+        let view = try await document(bubble(4, text: "Old"))
+        _ = try await view.callAsyncJavaScript("""
+          const scroller = document.querySelector('.bubbles-inner');
+          scroller.classList.add('bubbles-scrollable');
+          Object.defineProperty(scroller, 'scrollTop', {
+            get: () => 0, set: () => { document.querySelector('.peer-title').dataset.peerId = '-99'; }
+          });
+          """, arguments: [:], in: nil, contentWorld: .defaultClient)
+        do {
+            _ = try await TelegramWeb.olderTimeline(in: view, chat: channel, before: "4", profileID: nil)
+            XCTFail("Expected a changed chat to abort pagination")
+        } catch SourceFailure.AccessDenied {}
+        let restricted = try await document(bubble(8, "no-forwards", text: "Protected"))
+        do {
+            _ = try await TelegramWeb.locateTimeline(in: restricted, chat: channel, mid: "8", profileID: nil)
+            XCTFail("Expected a protected chat to be rejected")
+        } catch SourceFailure.AccessDenied {}
+    }
+
+    func testHistoryRejectsNonAdvancingOrOutOfWindowCursors() throws {
+        let json = #"{"rows":[{"id":"8","text":"News","media":[]}],"cursor":"8","more":true}"#
+        XCTAssertThrowsError(try TelegramWeb.decodeHistory(json, before: "8"))
+        XCTAssertThrowsError(try TelegramWeb.decodeHistory(json, before: "009"))
+        let skipped = json.replacingOccurrences(of: #""cursor":"8""#, with: #""cursor":"9""#)
+        XCTAssertThrowsError(try TelegramWeb.decodeHistory(skipped, before: "10"))
+        let newer = json.replacingOccurrences(of: #""id":"8""#, with: #""id":"10""#)
+        XCTAssertThrowsError(try TelegramWeb.decodeHistory(newer, before: "10"))
+    }
+
     func testMalformedAndExcessiveTimelinePayloadsAreRejected() throws {
         let valid = #"{"id":"12","text":"News","media":[]}"#
         let invalid = #"[{"id":"2","text":"","media":[{"isVideo":true,"thumbnail":"invalid"}]}]"#
         XCTAssertThrowsError(try TelegramWeb.decodeTimeline("[\(valid),\(valid)]"))
         XCTAssertThrowsError(try TelegramWeb.decodeTimeline(invalid))
+        for id in ["0", "01", "-1", "9007199254740992", "2"] {
+            let duplicateOrInvalid = """
+            [{"id":"2","text":"","media":[{"isVideo":false,"attachmentID":"2"},{"isVideo":false,"attachmentID":"\(id)"}]}]
+            """
+            XCTAssertThrowsError(try TelegramWeb.decodeTimeline(duplicateOrInvalid), id)
+        }
         XCTAssertThrowsError(try TelegramWeb.decodeTimeline(String(repeating: "a", count: 2_000_001)))
         var payload = Data([0xff, 0xd8, 0xff])
         payload.append(Data(repeating: 0, count: 65_533))

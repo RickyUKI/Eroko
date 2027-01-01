@@ -171,15 +171,50 @@ private struct DiscoveryScope: Equatable {
     }
 }
 
+enum DiscoveryLayout: String, CaseIterable {
+    case standard, compact
+    static let preferenceKey = "eroko.discovery.layout"
+    var label: String { self == .compact ? "紧凑" : "标准" }
+}
+
+/// Use the actual shelf width (including in split view), never a device model.
+/// Portrait and square covers share a grid. Wide video artwork needs more space.
+struct DiscoveryShelfMetrics {
+    let columns: Int
+    let spacing: CGFloat
+    let width: CGFloat
+
+    init(available: CGFloat, aspect: CGFloat, compact: Bool, accessibility: Bool) {
+        let room = max(1, available)
+        let wide = aspect >= 1.15
+        spacing = compact ? 8 : 10
+        let minimum: CGFloat
+        if accessibility {
+            minimum = wide ? 244 : 156
+        } else if wide {
+            minimum = compact ? 148 : 156
+        } else {
+            minimum = compact ? 92 : 100
+        }
+        let capacity = max(1, Int((room + spacing) / (minimum + spacing)))
+        // Keep three balanced covers on phones, even on the largest Max.
+        let phoneLimit = wide ? 2 : (compact ? 4 : 3)
+        let target: CGFloat = wide ? (compact ? 200 : 244) : (compact ? 122 : 154)
+        let preferred = room < 600 ? phoneLimit : max(phoneLimit, Int((room / target).rounded()))
+        columns = min(capacity, preferred)
+        width = (room - CGFloat(columns - 1) * spacing) / CGFloat(columns)
+    }
+}
+
 /// Independent lazy rows keep each preview's identity stable as other categories expand.
 private enum DiscoveryRow: Identifiable {
     case heading(DiscoveryIndex.Group)
-    case shelf(InstalledSite)
+    case shelf(InstalledSite, DiscoveryIndex.Group?)
 
     var id: String {
         switch self {
         case .heading(let group): return "group/" + group.id
-        case .shelf(let site): return "site/" + site.key
+        case .shelf(let site, _): return "site/" + site.key
         }
     }
 }
@@ -377,12 +412,14 @@ struct DiscoveryRefresh {
     let revision: Int
     let refreshRequest: Int
     let tr: (String) -> String
+    let find: () -> Void
     let search: (String) -> Void
     let references: (String, [InstalledSite]) -> Void
     let open: (InstalledSite, HomeFeedStart?) -> Void
     let preview: (InstalledSite, SiteWork) -> Void
     @ViewBuilder let shortcuts: () -> Shortcuts
 
+    @AppStorage(DiscoveryLayout.preferenceKey) private var layout = DiscoveryLayout.standard
     @AppStorage(DiscoveryOrder.preferenceKey) private var discoveryOrder = DiscoveryOrder.legacyDefault()
     @State private var directory = DiscoveryDirectory()
     @State private var translation = TranslationPage()
@@ -398,52 +435,25 @@ struct DiscoveryRefresh {
         let ids = discoveryDomains(order: directory.order, dimension: selection.scope.dimension, media: selection.scope.media)
         for id in ids where active.isEmpty || active.contains(id) {
             guard let group = catalog.byID[id] else { continue }
-            rows.append(.heading(group))
-            let number = selection.expanded.contains(id) ? group.sources.count : 1
-            for site in group.sources.prefix(number) { rows.append(.shelf(site)) }
+            let expanded = selection.expanded.contains(id)
+            let combined = !expanded && !group.sources.isEmpty && textSize <= .extraLarge
+            if !combined { rows.append(.heading(group)) }
+            for site in group.sources.prefix(expanded ? group.sources.count : 1) {
+                rows.append(.shelf(site, combined ? group : nil))
+            }
         }
         return rows
     }
 
     var body: some View {
         GeometryReader { size in
-            let visible = rows, catalog = directory.catalog, problem = directory.problem
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 0) {
-                    shortcuts()
-                    filters.padding(.horizontal, ParkGap.page).padding(.vertical, 10)
-                    if !incognito && catalog != nil {
-                        DiscoverySourceUpdates(session: session, library: library, revision: directory.reload, tr: tr)
-                    }
-                    if !savingMode.showsHomeFeeds {
-                        Text(tr(savingMode.searchOnlySources ?
-                            "主页和域页仅显示站点入口；站点页不自动加载作品，只响应搜索" :
-                            "主页和域页仅显示站点入口，进入站点后再加载作品"))
-                            .font(.footnote).foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .padding(.horizontal, ParkGap.page).padding(.bottom, 12)
-                    }
-                    if let problem {
-                        Button { directory.refresh() } label: {
-                            Label(tr(problem), systemImage: "arrow.clockwise").frame(minHeight: 44)
-                        }.parkSecondary().padding(.horizontal, ParkGap.page)
-                    }
-                    if selection.failed { Text(tr("保存失败，请重试")).font(.footnote).padding(.horizontal, ParkGap.page) }
-                    if catalog == nil && problem == nil {
-                        ProgressView().frame(maxWidth: .infinity, minHeight: 120)
-                    } else if catalog != nil && visible.isEmpty {
-                        ParkEmptyState(icon: "rectangle.stack", title: tr("暂无内容"))
-                    }
-                    ForEach(visible) { row in
-                        switch row {
-                        case .heading(let group):
-                            categoryHeader(group)
-                        case .shelf(let site):
-                            shelf(site, width: size.size.width)
-                        }
-                    }
-                }.parkTargets().padding(.bottom, 26)
-            }.parkPosition($position).parkScroll().refreshable { await refreshDiscovery() }
+            let inline = layout == .compact && textSize <= .extraLarge && size.size.width >= 360
+            VStack(spacing: 0) {
+                LibraryRootHeader(tab: 0, tr: tr, find: find) {
+                    if inline { compactTools }
+                }
+                feed(width: size.size.width, inline: inline)
+            }
         }
         .onDisappear { directory.cancelRefresh() }
         .onChange(of: discoveryOrder) { directory.cancelRefresh() }
@@ -475,18 +485,62 @@ struct DiscoveryRefresh {
         }
     }
 
+    private func feed(width: CGFloat, inline: Bool) -> some View {
+        let visible = rows, catalog = directory.catalog, problem = directory.problem
+        return ScrollView {
+            LazyVStack(alignment: .leading, spacing: 0) {
+                shortcuts()
+                if !inline {
+                    filters.padding(.horizontal, ParkGap.page).padding(.top, 8).padding(.bottom, 2)
+                }
+                if !incognito && catalog != nil {
+                    DiscoverySourceUpdates(session: session, library: library, revision: directory.reload, tr: tr)
+                }
+                if !savingMode.showsHomeFeeds {
+                    Text(tr(savingMode.searchOnlySources ?
+                        "主页和域页仅显示站点入口；站点页不自动加载作品，只响应搜索" :
+                        "主页和域页仅显示站点入口，进入站点后再加载作品"))
+                        .font(.footnote).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.horizontal, ParkGap.page).padding(.bottom, 12)
+                }
+                if let problem {
+                    Button { directory.refresh() } label: {
+                        Label(tr(problem), systemImage: "arrow.clockwise").frame(minHeight: 44)
+                    }.parkSecondary().padding(.horizontal, ParkGap.page)
+                }
+                if selection.failed { Text(tr("保存失败，请重试")).font(.footnote).padding(.horizontal, ParkGap.page) }
+                if catalog == nil && problem == nil {
+                    ProgressView().frame(maxWidth: .infinity, minHeight: 120)
+                } else if catalog != nil && visible.isEmpty {
+                    ParkEmptyState(icon: "rectangle.stack", title: tr("暂无内容"))
+                }
+                ForEach(visible) { row in
+                    switch row {
+                    case .heading(let group):
+                        categoryHeader(group)
+                    case .shelf(let site, let group):
+                        shelf(site, width: width, group: group)
+                    }
+                }
+            }.parkTargets().padding(.bottom, 26)
+        }.parkPosition($position).parkScroll().refreshable { await refreshDiscovery() }
+    }
+
     private func refreshDiscovery() async {
         guard let message = await directory.userRefresh(), !Task.isCancelled else { return }
         ParkToastCenter.shared.show(tr(message))
     }
 
-    @ViewBuilder private var filters: some View {
-        let dimension = scopeMenu(title: "内容范围", key: \.dimension,
-            labels: [("all", "全部"), ("twoD", "二次元"), ("threeD", "三次元")])
-        let media = scopeMenu(title: "媒体类型", key: \.media,
-            labels: [("all", "全部"), ("image", "图片"), ("video", "视频"), ("voice", "音频"), ("other", "其他")])
-        let translate = TranslationControls(page: translation, tr: tr, compact: true).parkRoundButton()
-        let refresh = Group {
+    private let dimensions = [("all", "全部"), ("twoD", "二次元"), ("threeD", "三次元")]
+    private let mediaTypes = [("all", "全部"), ("image", "图片"), ("video", "视频"), ("voice", "音频"), ("other", "其他")]
+
+    private var translate: some View {
+        TranslationControls(page: translation, tr: tr, compact: true).parkRoundButton()
+    }
+
+    private var refresh: some View {
+        Group {
             if directory.refreshing {
                 ProgressView().tint(Color.primary).frame(width: 44, height: 44)
                     .accessibilityLabel(Text(tr("正在刷新…")))
@@ -496,7 +550,32 @@ struct DiscoveryRefresh {
                 }.accessibilityLabel(Text(tr("刷新")))
             }
         }.parkRoundButton().accessibilityIdentifier("discovery-refresh")
-        ParkGlassGroup {
+    }
+
+    private var compactTools: some View {
+        let filtered = selection.scope.dimension != "all" || selection.scope.media != "all"
+        return ParkGlassGroup {
+            HStack(spacing: 6) {
+                Menu {
+                    scopePicker("内容范围", key: \.dimension, labels: dimensions).pickerStyle(.menu)
+                    scopePicker("媒体类型", key: \.media, labels: mediaTypes).pickerStyle(.menu)
+                    orderPicker.pickerStyle(.menu)
+                    Divider()
+                    layoutPicker
+                } label: {
+                    ParkControlIcon(symbol: filtered ? "line.3.horizontal.decrease.circle.fill" : "slider.horizontal.3")
+                }.parkRoundButton().accessibilityLabel(tr("筛选"))
+                    .accessibilityIdentifier("discovery-filter")
+                translate
+                refresh
+            }
+        }
+    }
+
+    private var filters: some View {
+        let dimension = scopeMenu(title: "内容范围", key: \.dimension, labels: dimensions)
+        let media = scopeMenu(title: "媒体类型", key: \.media, labels: mediaTypes)
+        return ParkGlassGroup {
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 8) {
                     ParkAdaptiveActions(spacing: 8) { dimension; media }
@@ -511,25 +590,40 @@ struct DiscoveryRefresh {
         }
     }
 
+    private func scopePicker(_ title: String, key: WritableKeyPath<DiscoveryScope, String>,
+                             labels: [(String, String)]) -> some View {
+        Picker(tr(title), selection: Binding(get: { selection.scope[keyPath: key] },
+            set: { selection.set(key, value: $0, session: session) })) {
+            ForEach(labels, id: \.0) { item in Text(tr(item.1)).tag(item.0) }
+        }
+    }
+
+    private var orderPicker: some View {
+        Picker(tr("排序"), selection: $discoveryOrder) {
+            Text(tr("优先最新")).tag(DiscoveryOrder.latest)
+                .accessibilityIdentifier("discovery-prefer-latest")
+            Text(tr("优先热门")).tag(DiscoveryOrder.popular)
+                .accessibilityIdentifier("discovery-prefer-popular")
+            Text(tr("站点默认")).tag(DiscoveryOrder.siteDefault)
+                .accessibilityIdentifier("discovery-prefer-default")
+        }
+    }
+
+    private var layoutPicker: some View {
+        DiscoveryLayoutPicker(selection: $layout, tr: tr).pickerStyle(.menu)
+    }
+
     private func scopeMenu(title: String, key: WritableKeyPath<DiscoveryScope, String>,
                            labels: [(String, String)]) -> some View {
         let active = selection.scope[keyPath: key]
         let name = active == "all" ? title : (labels.first { $0.0 == active }?.1 ?? title)
         return Menu {
-            Picker(tr(title), selection: Binding(get: { selection.scope[keyPath: key] },
-                set: { selection.set(key, value: $0, session: session) })) {
-                ForEach(labels, id: \.0) { item in Text(tr(item.1)).tag(item.0) }
-            }
+            scopePicker(title, key: key, labels: labels)
             if key == \.dimension {
                 Divider()
-                Picker(tr("排序"), selection: $discoveryOrder) {
-                    Text(tr("优先最新")).tag(DiscoveryOrder.latest)
-                        .accessibilityIdentifier("discovery-prefer-latest")
-                    Text(tr("优先热门")).tag(DiscoveryOrder.popular)
-                        .accessibilityIdentifier("discovery-prefer-popular")
-                    Text(tr("站点默认")).tag(DiscoveryOrder.siteDefault)
-                        .accessibilityIdentifier("discovery-prefer-default")
-                }
+                orderPicker
+                Divider()
+                layoutPicker
             }
         } label: {
             HStack(spacing: 5) {
@@ -544,52 +638,55 @@ struct DiscoveryRefresh {
     }
 
     private func categoryHeader(_ group: DiscoveryIndex.Group) -> some View {
+        VStack(spacing: 5) {
+            Divider()
+            categoryLine(group)
+        }.padding(.horizontal, ParkGap.page).padding(.top, 6).padding(.bottom, 2)
+    }
+
+    private func categoryLine(_ group: DiscoveryIndex.Group) -> some View {
+        HStack(spacing: 6) {
+            categoryLabel(group)
+            if !group.sources.isEmpty { domainActions(group) }
+        }
+    }
+
+    @ViewBuilder private func categoryLabel(_ group: DiscoveryIndex.Group) -> some View {
         let category = group.category
-        let heading = HStack(spacing: 9) {
-            Image(systemName: category.symbol)
-                .font(.system(size: 20, weight: .semibold))
-                .foregroundStyle(.primary).frame(width: 26)
-                .accessibilityHidden(true)
-            Text(tr(category.label)).font(.title2.bold()).multilineTextAlignment(.leading)
+        let heading = HStack(spacing: 6) {
+            Image(systemName: category.symbol).font(.headline)
+                .foregroundStyle(.primary).accessibilityHidden(true)
+            Text(tr(category.label)).font(.headline.bold()).multilineTextAlignment(.leading)
                 .fixedSize(horizontal: false, vertical: true)
         }
-        let expanded = selection.expanded.contains(group.id)
-        return VStack(spacing: 12) {
-            Divider()
-            HStack(spacing: 6) {
-                if group.sources.count == 1 {
+        if group.sources.count == 1 {
+            heading.frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .accessibilityAddTraits(.isHeader)
+                .accessibilityIdentifier("home-domain-" + group.id)
+        } else if group.sources.isEmpty {
+            Button { references(group.id, group.catalogs) } label: {
+                HStack {
                     heading
-                        .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
-                        .accessibilityAddTraits(.isHeader)
-                        .accessibilityIdentifier("home-domain-" + group.id)
-                } else if group.sources.isEmpty {
-                    Button { references(group.id, group.catalogs) } label: {
-                        HStack {
-                            heading
-                            Spacer(minLength: 6)
-                            Image(systemName: "chevron.forward").font(.footnote.bold()).foregroundStyle(.secondary)
-                        }.frame(minHeight: 48).contentShape(Rectangle())
-                    }.buttonStyle(.plain)
-                        .accessibilityLabel(tr(category.label) + " · " + tr("搜索作品资料"))
-                        .accessibilityIdentifier("domain-references:" + group.id)
-                } else {
-                    Button { selection.toggle(group.id, session: session) } label: {
-                        HStack(spacing: 9) {
-                            heading
-                            if group.sources.count > 1 {
-                                Text(String(group.sources.count)).font(.caption.weight(.bold).monospacedDigit())
-                                    .foregroundStyle(.secondary).fixedSize()
-                                Image(systemName: expanded ? "chevron.up" : "chevron.down")
-                                    .font(.footnote.bold()).foregroundStyle(.secondary)
-                            }
-                        }.frame(maxWidth: .infinity, minHeight: 48, alignment: .leading).contentShape(Rectangle())
-                    }.buttonStyle(.plain).accessibilityLabel(tr(category.label))
-                        .accessibilityHint(tr(expanded ? "收起" : "展开"))
-                        .accessibilityIdentifier("home-domain-" + group.id)
-                }
-                if !group.sources.isEmpty { domainActions(group) }
-            }
-        }.padding(.horizontal, ParkGap.page).padding(.top, 12).padding(.bottom, 2)
+                    Spacer(minLength: 6)
+                    Image(systemName: "chevron.forward").font(.footnote.bold()).foregroundStyle(.secondary)
+                }.frame(minHeight: 44).contentShape(Rectangle())
+            }.buttonStyle(.plain)
+                .accessibilityLabel(tr(category.label) + " · " + tr("搜索作品资料"))
+                .accessibilityIdentifier("domain-references:" + group.id)
+        } else {
+            let expanded = selection.expanded.contains(group.id)
+            Button { selection.toggle(group.id, session: session) } label: {
+                HStack(spacing: 6) {
+                    heading
+                    Text(String(group.sources.count)).font(.caption.weight(.medium).monospacedDigit())
+                        .foregroundStyle(.secondary).fixedSize()
+                    Image(systemName: expanded ? "chevron.up" : "chevron.down")
+                        .font(.caption2.bold()).foregroundStyle(.secondary)
+                }.frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle())
+            }.buttonStyle(.plain).accessibilityLabel(tr(category.label))
+                .accessibilityHint(tr(expanded ? "收起" : "展开"))
+                .accessibilityIdentifier("home-domain-" + group.id)
+        }
     }
 
     private func domainActions(_ group: DiscoveryIndex.Group) -> some View {
@@ -616,14 +713,14 @@ struct DiscoveryRefresh {
         .accessibilityIdentifier("domain-actions-" + group.id)
     }
 
-    private func shelfHeader(_ site: InstalledSite, hasPreview: Bool, start: HomeFeedStart?) -> some View {
+    private func siteButton(_ site: InstalledSite, hasPreview: Bool, start: HomeFeedStart?, inline: Bool = false) -> some View {
         Button { open(site, start) } label: {
-            HStack(spacing: 9) {
-                ParkSiteAvatar(key: site.key, name: site.name ?? site.key, brandColor: site.brandColor, size: 27)
-                Text(site.name ?? site.key).font(.subheadline.weight(.semibold))
+            HStack(spacing: inline ? 5 : 9) {
+                ParkSiteAvatar(key: site.key, name: site.name ?? site.key, brandColor: site.brandColor, size: inline ? 20 : 27)
+                Text(site.name ?? site.key).font(.subheadline.weight(inline ? .medium : .semibold))
                     .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 6)
-                if hasPreview && !textSize.isAccessibilityCategory {
+                if !inline { Spacer(minLength: 6) }
+                if !inline && hasPreview && !textSize.isAccessibilityCategory {
                     Text(tr("查看全部")).font(.footnote.weight(.medium)).foregroundStyle(.secondary)
                 }
                 Image(systemName: "chevron.forward").font(.caption.bold()).foregroundStyle(.secondary)
@@ -634,23 +731,46 @@ struct DiscoveryRefresh {
                 Toggle(isOn: Binding(get: { !directory.hidden.contains(site.key) }, set: { value in
                     directory.setVisible(site.key, visible: value, session: session)
                 })) { Label(tr("显示该站点的作品并自动加载"), systemImage: "photo.on.rectangle") }
-            }.padding(.horizontal, ParkGap.page)
+            }
     }
 
-    private func shelf(_ site: InstalledSite, width: CGFloat) -> some View {
+    @ViewBuilder private func shelfHeader(_ site: InstalledSite, group: DiscoveryIndex.Group?,
+                                          hasPreview: Bool, start: HomeFeedStart?) -> some View {
+        if let group {
+            VStack(spacing: 4) {
+                Divider()
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 5) {
+                        categoryLabel(group).fixedSize()
+                        Spacer(minLength: 0)
+                        siteButton(site, hasPreview: hasPreview, start: start, inline: true).fixedSize()
+                        domainActions(group)
+                    }
+                    VStack(spacing: 0) {
+                        categoryLine(group)
+                        siteButton(site, hasPreview: hasPreview, start: start)
+                    }
+                }
+            }.padding(.horizontal, ParkGap.page).padding(.top, 6)
+        } else {
+            siteButton(site, hasPreview: hasPreview, start: start).padding(.horizontal, ParkGap.page)
+        }
+    }
+
+    private func shelf(_ site: InstalledSite, width: CGFloat, group: DiscoveryIndex.Group?) -> some View {
         let hasPreview = savingMode.showsHomeFeeds && site.entryFeed != nil && !directory.hidden.contains(site.key)
-        return VStack(alignment: .leading, spacing: 8) {
+        return VStack(alignment: .leading, spacing: group == nil ? 8 : 4) {
             if hasPreview {
                 HomeFeedPreview(session: session, library: library, site: site, locale: locale,
                                 incognito: incognito, discoveryOrder: discoveryOrder, tr: tr, translation: translation,
-                                directory: directory, visibility: visibility, viewport: width,
+                                directory: directory, visibility: visibility, viewport: width, layout: layout,
                                 open: { open(site, nil) }, preview: { preview(site, $0) }) { start in
-                    shelfHeader(site, hasPreview: true, start: start)
+                    shelfHeader(site, group: group, hasPreview: true, start: start)
                 }
             } else {
-                shelfHeader(site, hasPreview: false, start: nil)
+                shelfHeader(site, group: group, hasPreview: false, start: nil)
             }
-        }.padding(.bottom, hasPreview ? 14 : 4)
+        }.padding(.bottom, hasPreview ? 8 : 4)
     }
 }
 
@@ -823,6 +943,7 @@ struct HomeFeedStart {
     let directory: DiscoveryDirectory
     let visibility: Int
     let viewport: CGFloat
+    let layout: DiscoveryLayout
     let open: () -> Void
     let preview: (SiteWork) -> Void
     @ViewBuilder let header: (HomeFeedStart?) -> Header
@@ -881,11 +1002,11 @@ struct HomeFeedStart {
     private var aspect: CGFloat {
         site.mediaType == "voice" ? 1 : ParkAspect.defaultAspect(mediaType: site.mediaType, category: site.category)
     }
-    private var width: CGFloat {
-        let suggested = ParkAspect.shelfCardWidth(viewportWidth: viewport, aspect: aspect,
-                                                 accessibility: size.isAccessibilityCategory)
-        return min(max(110, viewport - 46), suggested * (aspect > 1 ? 1.23 : 1.10))
+    private var metrics: DiscoveryShelfMetrics {
+        DiscoveryShelfMetrics(available: viewport - ParkGap.page * 2, aspect: aspect,
+                              compact: layout == .compact, accessibility: size.isAccessibilityCategory)
     }
+    private var width: CGFloat { metrics.width }
 
     private var start: HomeFeedStart? {
         guard site.key == "konachan", let cachedIdentity, source == key.source,
@@ -902,7 +1023,7 @@ struct HomeFeedStart {
                 placeholder
             } else if !window.works.isEmpty || window.hasNext {
                 ScrollView(.horizontal, showsIndicators: false) {
-                    LazyHStack(alignment: .top, spacing: 12) {
+                    LazyHStack(alignment: .top, spacing: metrics.spacing) {
                         ForEach(window.works) { item in
                             tile(item)
                         }
@@ -915,8 +1036,10 @@ struct HomeFeedStart {
                                 request &+= 1
                             }.frame(width: 120, height: width / aspect)
                         }
-                    }.padding(.horizontal, ParkGap.page)
-                }.fixedSize(horizontal: false, vertical: true)
+                    }.scrollTargetLayout()
+                }.scrollTargetBehavior(.viewAligned)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, ParkGap.page)
             } else if problem == nil {
                 Label(tr("暂无内容"), systemImage: "tray")
                     .font(.subheadline).foregroundStyle(.secondary).padding(.horizontal, ParkGap.page)
@@ -985,8 +1108,8 @@ struct HomeFeedStart {
     }
 
     private var placeholder: some View {
-        HStack(spacing: 12) {
-            ForEach(0..<max(1, min(9, Int(viewport / width) + 1)), id: \.self) { _ in
+        HStack(spacing: metrics.spacing) {
+            ForEach(0..<metrics.columns, id: \.self) { _ in
                 VStack(alignment: .leading, spacing: 10) {
                     RoundedRectangle(cornerRadius: 15, style: .continuous)
                         .frame(width: width, height: width / aspect)
@@ -995,8 +1118,7 @@ struct HomeFeedStart {
                 }
             }
         }.foregroundStyle(NextTheme.muted(scheme).opacity(0.12))
-            .frame(width: max(1, viewport), alignment: .leading).padding(.leading, ParkGap.page)
-            .frame(width: max(1, viewport), alignment: .leading).clipped()
+            .padding(.horizontal, ParkGap.page)
             .accessibilityElement(children: .ignore).accessibilityLabel(tr("加载中…")).allowsHitTesting(false)
     }
 
@@ -1004,7 +1126,7 @@ struct HomeFeedStart {
         ParkWorkCard(session: session, library: library, site: site, work: item, aspect: aspect,
                      locale: locale, tr: tr, translationPage: translation,
                      status: incognito ? nil : badges[item.id], isLive: site.category == "live",
-                     framed: site.category == "live", onOpen: {
+                     framed: site.category == "live", fitMetadata: true, onOpen: {
                          if site.detail || item.isListingPost { preview(item) } else { open() }
                      }, onBlocked: { window.remove(item.id) })
             .frame(width: width, alignment: .topLeading)

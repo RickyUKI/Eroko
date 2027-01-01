@@ -329,21 +329,6 @@ enum ParkAspect {
         return Array(repeating: GridItem(.flexible(minimum: 60), spacing: ParkGap.m, alignment: .top), count: count)
     }
 
-    static func shelfCardWidth(viewportWidth: CGFloat, aspect: CGFloat, accessibility: Bool) -> CGFloat {
-        let isLandscape = aspect >= 1.15
-        let visibleCount: CGFloat
-        if viewportWidth >= 1040 {
-            visibleCount = isLandscape ? 4.2 : 6.2
-        } else if viewportWidth >= 680 {
-            visibleCount = isLandscape ? 3.15 : 4.4
-        } else {
-            visibleCount = accessibility ? (isLandscape ? 1.55 : 2.15) : (isLandscape ? 2.15 : 3.1)
-        }
-        let usable = max(260, viewportWidth - ParkGap.page * 2)
-        let raw = (usable - (visibleCount - 1) * ParkGap.m) / visibleCount
-        return max(96, min(isLandscape ? 280 : 190, raw.rounded(.down)))
-    }
-
     static func formatDuration(_ raw: String?) -> String? {
         guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else { return nil }
         if trimmed.allSatisfy({ $0.isASCII && $0.isNumber }), let seconds = Int64(trimmed), seconds > 0 {
@@ -1070,6 +1055,7 @@ private func workAccessibilityValue(_ work: SiteWork, rank: Int?, favorite: Bool
     var rank: Int? = nil
     var isLive: Bool = false
     var framed: Bool = false
+    var fitMetadata = false
     var onOpen: () -> Void
     var onFavoriteChanged: ((Bool) -> Void)? = nil
     var onBlocked: (() -> Void)? = nil
@@ -1127,8 +1113,17 @@ private func workAccessibilityValue(_ work: SiteWork, rank: Int?, favorite: Bool
 
                         let meta = ParkWorkMetadata.items(for: work, mediaType: work.mediaKind ?? site.mediaType, tr: tr)
                         if !meta.isEmpty {
-                            Text(meta.joined(separator: " · "))
-                                .font(.caption)
+                            let summary = meta.joined(separator: " · ")
+                            Group {
+                                if fitMetadata && meta.count > 1 {
+                                    ViewThatFits(in: .horizontal) {
+                                        Text(summary).fixedSize()
+                                        Text(meta[0])
+                                    }
+                                } else {
+                                    Text(summary)
+                                }
+                            }.font(.caption)
                                 .foregroundStyle(ParkPalette.onSurfaceVariant(scheme))
                                 .lineLimit(1)
                         }

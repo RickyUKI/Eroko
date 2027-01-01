@@ -89,8 +89,9 @@ for (const [key, name] of [['x', 'X'], ['reddit', 'Reddit']]) {
 // Model the first-party responses after the web login, including a new
 // CSRF cookie on every /home read. All requests terminate in this fixture.
 async function xWebFixture({early, viewer, homeStatus=200, body, switchUser=false, viewerStatus=200}={}) {
-  const {account} = (await loadSource('x.js')).def;
+  const {account, subscription, updateSubscriptions} = (await loadSource('x.js')).def;
   const {source, values, events} = loginFixture(account);
+  Object.assign(source, {subscription, updateSubscriptions});
   const shell = [
     'https://abs.twimg.com/x-web/entry-client-logged-out-demo.js',
     'https://abs.twimg.com/x-web/entry-client-demo.js', 'A'.repeat(72),
@@ -116,8 +117,247 @@ async function xWebFixture({early, viewer, homeStatus=200, body, switchUser=fals
     assert.equal(options.headers['X-CSRF-Token'], cookies.ct0);
     return {status: viewerStatus, ok: viewerStatus === 200, json: () => ({data: full ? viewer : early})};
   };
-  return {account, source, requests, events, login: () => account.login.call(source, values)};
+  return {account, subscription, source, requests, events, login: () => account.login.call(source, values)};
 }
+
+async function xTargetsFixture({early, viewer, lazyReposts = false}={}) {
+  const body = [
+    'https://abs.twimg.com/x-web/entry-client-demo.js', 'A'.repeat(72),
+    '/graphql/early_demo/earlyActiveUserRequestQuery',
+    'id:"full_demo",metadata:{},name:"viewerQuery",operationKind:"query"',
+    ...['followingQuery', 'UserByScreenName', 'communitiesMembershipsQuery', 'UserOriginalsTimeline',
+      ...(lazyReposts ? [] : ['UserRepostsTimeline'])].map(name =>
+      'id:"' + name + '_demo",metadata:{},name:"' + name + '",operationKind:"query"')
+  ].join(' ');
+  const fixture = await xWebFixture({body, viewer, early: early ?? {activeUser: {rest_id: '1', screen_name: 'viewer'}}});
+  const {source, subscription} = fixture;
+  await fixture.login();
+  const get = source.http.get, operations = [], replies = [];
+  source.http.get = async (url, options) => {
+    if (url === 'https://x.com/home' || url.endsWith('/earlyActiveUserRequestQuery') || url.endsWith('/viewerQuery'))
+      return get(url, options);
+    const name = url.split('/').at(-1);
+    assert.equal(url, 'https://api.x.com/graphql/' + name + '_demo/' + name);
+    operations.push({name, variables: JSON.parse(options.params.variables)});
+    assert.ok(replies.length, 'unexpected request for ' + name);
+    const data = replies.shift();
+    if (data instanceof Error) throw data;
+    return {ok: true, status: 200, json: () => ({data})};
+  };
+  source.http.post = () => assert.fail('subscribing must not change the account on X');
+  const targets = options => subscription.targets.call(source, {mode: 'page', ...options});
+  return {...fixture, operations, replies, targets};
+}
+
+function followingReply(entries, cursor) {
+  const rows = [...entries];
+  if (cursor) rows.push({content: {cursorType: 'Bottom', value: cursor}});
+  return {user: {result: {
+    __typename: 'User', rest_id: '1', screen_name: 'viewer',
+    timeline_v2: {timeline: {instructions: [{type: 'TimelineAddEntries', entries: rows}]}}
+  }}};
+}
+
+test('X searches Following pages by handle and display name, retaining cursors across empty matches', async () => {
+  const {targets, replies, operations} = await xTargetsFixture();
+  const user = {__typename: 'User', rest_id: '2', core: {name: '示例昵称', screen_name: 'Artist_1'}};
+  const entry = {entryId: 'user-2', content: {content: {user_result: {result: user}}}};
+  const other = {__typename: 'User', rest_id: '3', legacy: {screen_name: 'Other'}, mentions: [user]};
+  const legacy = {content: {itemContent: {user_results: {result: other}}}};
+  const reply = followingReply([
+    legacy, {...entry, entryId: 'who-to-follow-2'},
+    {content: {itemContent: {user_results: {result: {...user, relationship_perspectives: {following: false}}}}}}
+  ], 'next');
+  replies.push(reply, followingReply([entry, entry], 'next'), followingReply([entry]), reply);
+  const first = await targets({query: '@ARTIST_1'});
+  assert.deepEqual(first, {targets: [], queryApplied: false, hasNext: true, cursor: 'next'});
+  const second = await targets({query: '@ARTIST_1', cursor: first.cursor});
+  const expected = [{id: 'artist_1', label: '示例昵称 · @artist_1', kind: 'creator'}];
+  assert.deepEqual(second.targets, expected);
+  assert.equal(second.hasNext, false);
+  assert.equal(second.cursor, null);
+  assert.deepEqual((await targets({query: '昵称'})).targets, expected);
+  assert.deepEqual((await targets()).targets, [{id: 'other', label: '@other', kind: 'creator'}]);
+  assert.deepEqual(operations, [null, 'next', null, null].map(cursor => ({
+    name: 'followingQuery', variables: {screenName: 'viewer', count: 100, cursor}
+  })));
+});
+
+test('X uses the matching full viewer identity for Following and keeps communities separate', async () => {
+  const early = {activeUser: {rest_id: '1'}};
+  const viewer = {viewer: {user: {result: {rest_id: '1', screen_name: 'member'}}}};
+  const {targets, replies, operations, source} = await xTargetsFixture({early, viewer});
+  replies.push(followingReply([]), {items: [{__typename: 'Community', rest_id: '23', name: 'Club'}]}, {unexpected: 1});
+  assert.equal((await targets()).targets.length, 0);
+  assert.equal(operations[0].variables.screenName, 'member');
+  const community = await targets({kind: 'community', query: 'Club'});
+  assert.equal(community.targets[0].id, 'community:23');
+  assert.equal(operations[1].name, 'communitiesMembershipsQuery');
+  await assert.rejects(targets(), errorCode('PARSE'));
+  source.store.delete('account');
+  await assert.rejects(targets(), errorCode('LOGIN_REQUIRED'));
+  assert.equal(operations.length, 3);
+});
+
+test('X manual subscriptions normalize a handle or profile and never follow the account remotely', async () => {
+  const {source, subscription, replies, operations} = await xTargetsFixture();
+  const resolve = input => subscription.resolve.call(source, input);
+  const {call} = await loadSource('x.js');
+  for (const input of ['@Artist_1', ' ＠ARTIST_1 ', 'https://x.com/Artist_1/media', 'https://twitter.com/artist_1']) {
+    assert.deepEqual(await call('updateSubscriptions.normalize', 'posts', input), {id: 'artist_1', label: '@artist_1'});
+  }
+  for (const input of ['https://x.com.example/artist_1', 'https://x.com:9090/artist_1', 'https://[', 'https://x.com/home']) {
+    assert.throws(() => subscription.normalize(input), errorCode('CONFIG'));
+  }
+  replies.push({user_result_by_screen_name: {result: {rest_id: '42', core: {name: 'Artist', screen_name: 'Artist_1'}}}});
+  assert.equal((await resolve('@Artist_1')).label, 'Artist · @artist_1');
+  source.store.delete('account');
+  assert.equal((await resolve('@Other')).id, 'other');
+  assert.deepEqual(operations, [{name: 'UserByScreenName', variables: {screenName: 'artist_1', withIdentity: false}}]);
+});
+
+const xProfile = {user: {result: {rest_id: '42', core: {screen_name: 'demo'}}}};
+function xPost(id, day, author = '42', extra = {}) {
+  const screen_name = author === '42' ? 'demo' : 'artist';
+  return {__typename: 'Tweet', rest_id: id, core: {user_results: {result: {rest_id: author, core: {screen_name}}}},
+    legacy: {full_text: 'post ' + id, created_at: new Date(Date.UTC(2026, 0, day)).toISOString(), ...extra}};
+}
+function xTimeline(tweets, cursor, end = false) {
+  const entries = tweets.map(result => ({entryId: 'tweet-' + result.rest_id,
+    content: {itemContent: {tweet_results: {result}}}}));
+  if (cursor) entries.push({entryId: 'cursor-bottom', content: {cursorType: 'Bottom', value: cursor}});
+  const instructions = [{type: 'TimelineAddEntries', entries}];
+  if (end) instructions.push({type: 'TimelineTerminateTimeline', direction: 'Bottom'});
+  return {user: {result: {timeline: {timeline: {instructions}}}}};
+}
+
+test('X merges originals and reposts by share time, keeping quotes, original authors, IDs and media', async () => {
+  const {source, subscription, replies, operations} = await xTargetsFixture();
+  const original = xPost('12', 1, '7', {extended_entities: {media: [
+    {type: 'photo', id_str: '55', media_url_https: 'https://pbs.twimg.com/p.jpg'},
+    {type: 'video', id_str: '56', media_url_https: 'https://pbs.twimg.com/v.jpg',
+      video_info: {variants: [{content_type: 'video/mp4', url: 'https://video.twimg.com/v.mp4'}]}}
+  ]}});
+  const repost = xPost('95', 9, '42', {retweeted_status_result: {result: {tweet: original}}});
+  const quote = {...xPost('76', 7), quoted_status_result: {result: original}};
+  const single = xTimeline([quote, xPost('87', 8), xPost('64', 6, '7')], 'own');
+  const shared = xTimeline([repost, xPost('94', 4, '42', {retweeted_status_result: {result: original}}),
+    xPost('93', 3, '42', {retweeted_status_result: {result: {__typename: 'TweetTombstone'}}}),
+    xPost('92', 2, '42', {retweeted_status_result: {}}), xPost('91', 1),
+    xPost('90', 1, '7', {retweeted_status_result: {result: xPost('88', 1)}})], 'shared');
+  replies.push(xProfile, single, shared);
+  const page = await subscription.posts.call(source, 'https://x.com/demo/reposts', {});
+  assert.deepEqual(Array.from(page.items, p => p.id), ['12', '87', '76']);
+  const [first, , last] = page.items;
+  assert.equal(first.repostedBy, 'demo');
+  assert.equal(first.uploader, 'artist');
+  assert.equal(first.text, 'post 12');
+  assert.equal(first.date, repost.legacy.created_at);
+  assert.equal(first.url, 'https://x.com/i/status/12');
+  assert.equal(first.media[1].url, 'https://video.twimg.com/v.mp4');
+  assert.equal(last.text, 'post 76');
+  assert.equal(last.repostedBy, undefined);
+  assert.equal(page.hasNext, true);
+  assert.deepEqual(operations[2], {name: 'UserRepostsTimeline', variables: {screenName: 'demo', count: 20, cursor: null}});
+
+  replies.push(xProfile, xTimeline([], 'own'), xTimeline([], 'more'));
+  const next = await subscription.posts.call(source, 'demo', {cursor: page.cursor});
+  assert.deepEqual(operations.slice(-2).map(o => o.variables.cursor), ['own', 'shared']);
+  assert.equal(next.hasNext, true);
+  replies.push(xProfile, xTimeline([repost], 'ignored', true));
+  const tail = await subscription.posts.call(source, 'demo', {cursor: next.cursor});
+  assert.equal(operations.at(-1).variables.cursor, 'more');
+  assert.equal(operations.filter(o => o.name === 'UserOriginalsTimeline').length, 2);
+  assert.equal(tail.items[0].id, '12');
+  assert.equal(tail.hasNext, false);
+
+  replies.push(xProfile, single, shared);
+  const updates = await source.updateSubscriptions.check.call(source, {dimension: 'posts', target: 'demo'});
+  assert.equal(updates.items[0].id, '12');
+  assert.equal(updates.items[0].title, '↻ @demo · @artist');
+  replies.push(xProfile, single, shared);
+  const album = await subscription.media.call(source, {target: 'demo', options: {mediaType: 'image'}});
+  assert.equal(album.items.length, 1);
+  assert.equal(album.items[0].media.length, 1);
+  assert.equal(album.items[0].media[0].id, '55');
+});
+
+test('X preserves originals on repost errors, propagates cancellation and avoids restarting exhausted streams', async () => {
+  const {source, subscription, replies, operations} = await xTargetsFixture();
+  const posts = cursor => subscription.posts.call(source, 'demo', {cursor});
+  const own = xTimeline([xPost('87', 8)], 'own');
+  replies.push(xProfile, own, new Error('network'));
+  const first = await posts();
+  assert.equal(first.items[0].id, '87');
+  assert.equal(first.repostsUnavailable, true);
+  replies.push(xProfile, xTimeline([]));
+  assert.equal((await posts(first.cursor)).hasNext, false);
+  assert.equal(operations.at(-1).name, 'UserOriginalsTimeline');
+  for (const code of ['LOGIN_REQUIRED', 'CANCELLED']) {
+    replies.push(xProfile, own, Object.assign(new Error(code), {code}));
+    await assert.rejects(posts(), errorCode(code));
+  }
+  replies.push(xProfile, xTimeline([]), xTimeline([], 'only'));
+  const pending = await posts();
+  replies.push(xProfile, new Error('retry'));
+  await assert.rejects(posts(pending.cursor), /retry/);
+  replies.push(xProfile);
+  await assert.rejects(posts('xr1:[{},null]'), errorCode('PARSE'));
+});
+
+test('X discovers the separate repost operation from the profile route and handles a repost-only account', async () => {
+  const {source, subscription, replies} = await xTargetsFixture({lazyReposts: true});
+  const requests = [];
+  source.http.text = async url => {
+    requests.push(url);
+    if (url.endsWith('/entry-client-demo.js'))
+      return 'r("/search");function load(){import("./shares.js")}r("/$username/_profile/reposts")';
+    assert.equal(url, 'https://abs.twimg.com/x-web/shares.js');
+    return 'id:"UserRepostsTimeline_demo",metadata:{},name:"UserRepostsTimeline",operationKind:"query"';
+  };
+  const post = xPost('123', 3, '42', {retweeted_status_result: {result: xPost('111', 1, '7')}});
+  replies.push(xProfile, xTimeline([]), xTimeline([post]));
+  const page = await subscription.posts.call(source, 'demo', {});
+  assert.deepEqual(Array.from(page.items, p => p.id), ['111']);
+  assert.equal(requests.length, 2);
+  assert.equal(page.hasNext, false);
+});
+
+test('X signed-out profiles stay on the anonymous media path without sending login data', async () => {
+  const {def: {account, subscription}} = await loadSource('x.js');
+  const {source} = loginFixture(account);
+  await source.cookies.clear(account.cookieUrl);
+  const calls = [];
+  source.http.get = async (url, options) => {
+    calls.push(url);
+    assert.equal(options.headers.Cookie, '');
+    assert.equal(options.headers.Authorization, '');
+    return {ok: true, json: () => ({code: 200, results: []})};
+  };
+  const page = await subscription.posts.call(source, 'demo', {});
+  assert.deepEqual(calls, ['https://api.fxtwitter.com/2/profile/demo/media']);
+  assert.equal(page.hasNext, false);
+});
+
+test('X legacy mixed timelines accept plural reposts and keep sensitive status without a second request', async () => {
+  const {def: {account, subscription}} = await loadSource('x.js');
+  const {source} = loginFixture(account);
+  const calls = [];
+  source.http.text = async () => ['"' + 'A'.repeat(72) + '"',
+    ...['UserTweets', 'UserByScreenName'].map(name => 'queryId:"demo",operationName:"' + name + '",featureSwitches:[]')].join(' ');
+  source.http.get = async url => {
+    if (url === 'https://x.com/home') return {ok: true, status: 200, body:
+      '<script src="https://abs.twimg.com/main.demo.js"></script><script>window.__INITIAL_STATE__={}</script>'};
+    calls.push(url.split('/').at(-1));
+    const rt = xPost('33', 3, '42', {possibly_sensitive: true, retweeted_status_results: {result: xPost('11', 1, '7')}});
+    return {ok: true, status: 200, json: () => ({data: calls.length === 1 ? xProfile : xTimeline([rt, xPost('22', 2)], 'legacy')})};
+  };
+  const page = await subscription.posts.call(source, 'demo', {});
+  assert.deepEqual(calls, ['UserByScreenName', 'UserTweets']);
+  assert.equal(page.cursor, 'legacy');
+  assert.deepEqual(Array.from(page.items, p => p.id), ['11', '22']);
+  assert.equal(page.items[0].sensitive, true);
+});
 
 test('X web login and subsequent account check use the current session and the signed-in user', async () => {
   const user = {rest_id: '1482', core: {screen_name: 'fixture_user'}};

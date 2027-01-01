@@ -1,7 +1,83 @@
 import Foundation
 
+/// Short-lived list metadata. Detail continues to use the original post and attachment data.
+public struct SubscriptionPostPreview: Sendable {
+  public let excerpt: String
+  public let mediaCount: Int
+  public let thumbnail: String?
+  public let date: Date?
+  public let repostAuthor: String?
+  fileprivate let redacted: Bool
+
+  init(_ post: [String: Any], locked: Bool, coverBlurred: Bool, onlyPreview: Bool) {
+    let media = post["media"] as? [[String: Any]] ?? []
+    let attachments = media.filter { item in
+      let type = item["type"] as? String
+      return type == "image" || type == "video"
+    }
+    mediaCount = attachments.count
+    date = Self.timestamp(post["date"]) ?? Self.timestamp(post["uploaded"])
+    // A caption can describe a masked attachment. Do not expose it via the
+    // excerpt or the title synthesized from the first line of the post.
+    redacted = locked || coverBlurred || onlyPreview || Self.restricted(post)
+      || media.contains(where: Self.restricted)
+    guard !redacted else {
+      excerpt = ""
+      thumbnail = nil
+      repostAuthor = nil
+      return
+    }
+    repostAuthor = Self.handle(post["repostedBy"]) == nil ? nil : Self.handle(post["uploader"])
+    thumbnail = attachments.lazy.compactMap { Self.httpsPreview($0["preview"]) }.first
+    var words = (post["text"] as? String ?? "").split(whereSeparator: \.isWhitespace)
+    // X appends a short link for media. Preserve ordinary links and text-only posts.
+    if !attachments.isEmpty {
+      let links = Set(attachments.flatMap { [$0["url"] as? String, $0["preview"] as? String] }.compactMap { $0 })
+      while let last = words.last, last.hasPrefix("https://t.co/") || last.hasPrefix("http://t.co/")
+              || links.contains(String(last)) {
+        words.removeLast()
+      }
+    }
+    excerpt = String(words.joined(separator: " ").prefix(220))
+  }
+
+  private static func restricted(_ item: [String: Any]) -> Bool {
+    ["locked", "blurred", "coverBlurred", "previewOnly", "sensitive", "possibly_sensitive"]
+      .contains { item[$0] as? Bool == true }
+  }
+
+  private static func handle(_ value: Any?) -> String? {
+    guard let value = value as? String, (1...15).contains(value.utf8.count),
+          value.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_") }) else { return nil }
+    return value
+  }
+
+  private static func httpsPreview(_ value: Any?) -> String? {
+    guard let address = value as? String, address.utf8.count <= 16_384,
+          !address.contains("\\"), !address.unicodeScalars.contains(where: {
+            CharacterSet.controlCharacters.contains($0) || CharacterSet.whitespacesAndNewlines.contains($0)
+          }),
+          let url = URLComponents(string: address), url.scheme?.lowercased() == "https",
+          url.host?.isEmpty == false, url.user == nil, url.password == nil else { return nil }
+    return address
+  }
+
+  private static func timestamp(_ value: Any?) -> Date? {
+    if let raw = value as? String {
+      if raw.count == 10 { return try? Date(raw, strategy: .iso8601.year().month().day()) }
+      let iso = Date.ISO8601FormatStyle(includingFractionalSeconds: raw.contains("."))
+      return try? iso.parse(raw)
+    }
+    guard !(value is Bool), let n = (value as? NSNumber)?.doubleValue else { return nil }
+    let seconds = n > 99_999_999_999 ? n / 1000 : n
+    guard (1...9_999_999_999).contains(seconds) else { return nil }
+    return Date(timeIntervalSince1970: seconds)
+  }
+}
+
 public struct SubscriptionPostSummary:Identifiable,Sendable {
   public let id,title:String
+  public let preview: SubscriptionPostPreview
   public let mediaKinds:Set<String>
   public let videoIDs:[String]
   public let videoAttachments: [String: Data]
@@ -15,10 +91,11 @@ public struct SubscriptionPostSummary:Identifiable,Sendable {
 public struct SubscriptionPostBatch:Sendable {
   public let rows:[SubscriptionPostSummary]
   public let next:String?
+  public let repostsUnavailable: Bool
 }
 public struct SubscriptionJoinedSource:Identifiable,Sendable {
   public let id,name:String
-  public let communities:Bool
+  public let creators, communities: Bool
 }
 public struct SubscriptionJoinedRow:Identifiable,Decodable,Sendable{
   public let id:String
@@ -27,6 +104,36 @@ public struct SubscriptionJoinedRow:Identifiable,Decodable,Sendable{
 public struct SubscriptionJoinedPage:Sendable{
   public let rows:[SubscriptionJoinedRow]
   public let next:String?
+
+  static func decode(_ raw: String, query: String, cursor: String?) throws -> Self {
+    struct Page: Decodable {
+      let targets: [SubscriptionJoinedRow]
+      let cursor: String?
+      let hasNext, queryApplied: Bool?
+    }
+    let data = Data(raw.utf8)
+    let decoder = JSONDecoder()
+    let page: Page
+    if let rows = try? decoder.decode([SubscriptionJoinedRow].self, from: data) {
+      page = Page(targets: rows, cursor: nil, hasNext: false, queryApplied: false)
+    } else {
+      page = try decoder.decode(Page.self, from: data)
+    }
+    let token = page.hasNext == false ? nil : page.cursor.flatMap { $0.isEmpty ? nil : $0 }
+    guard page.targets.count <= 2000, page.hasNext != true || token != nil,
+          token == nil || token != cursor else { throw SiteReadError.malformed }
+    var needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
+    if needle.first == "@" || needle.first == "＠" { needle.removeFirst() }
+    let options: String.CompareOptions = [.caseInsensitive, .diacriticInsensitive, .widthInsensitive]
+    var seen = Set<String>()
+    let rows = page.targets.filter { row in
+      guard !row.id.isEmpty, seen.insert(row.id).inserted else { return false }
+      return page.queryApplied == true || needle.isEmpty || row.id.range(of: needle, options: options) != nil
+        || row.label?.range(of: needle, options: options) != nil
+    }
+    // The cursor advances through the source list, including pages with zero matches.
+    return Self(rows: rows, next: token)
+  }
 }
 extension ProgressSession{
   public func hasSubscriptionShorts(_ library:SourceLibrary,source:String)async throws->Bool{
@@ -49,7 +156,9 @@ extension ProgressSession{
         guard let k=entry["key"] as? String else{continue}
         let raw=try svc.sourceManifest(source:k,request:request)
         guard let manifest=try JSONSerialization.jsonObject(with:Data(raw.utf8)) as? [String:Any],let spec=manifest["subscription"] as? [String:Any],spec["joinedTargets"] as? Bool==true else{continue}
-        out.append(.init(id:k,name:entry["name"] as? String ?? k,communities:spec["communities"] as? Bool==true))
+        out.append(.init(id: k, name: entry["name"] as? String ?? k,
+                         creators: spec["joinedCreators"] as? Bool == true,
+                         communities: spec["communities"] as? Bool == true))
       }
       return out
     }
@@ -61,13 +170,7 @@ extension ProgressSession{
     if !query.isEmpty{options["query"]=query}
     if let cursor{options["cursor"]=cursor}
     let raw=try await siteRead(library,site:site.id,method:.subscriptionTargets,arguments:String(decoding:try JSONEncoder().encode([options]),as:UTF8.self),confirmation:confirmation)
-    struct Output:Decodable{let targets:[SubscriptionJoinedRow];let cursor:String?;let hasNext:Bool?}
-    let value=try JSONDecoder().decode(Output.self,from:Data(raw.utf8))
-    guard value.targets.count<=2000 else{throw SiteReadError.malformed}
-    let token=value.cursor.flatMap{$0.isEmpty ? nil:$0}
-    guard value.hasNext != true || token != nil,token==nil || (token != cursor) else{throw SiteReadError.malformed}
-    var seen=Set<String>()
-    return .init(rows:value.targets.filter{!$0.id.isEmpty && seen.insert($0.id).inserted},next:value.hasNext==false ? nil:token)
+    return try SubscriptionJoinedPage.decode(raw, query: query, cursor: cursor)
   }
   public func subscriptionSearch(_ library:SourceLibrary,site:InstalledSite,dimension:String,target:String,confirmation:ManualRead?)async throws->DetailSearchTag{
     struct Answer:Decodable{let keyword:String;let filters:[String:PluginOptionValue]}
@@ -102,9 +205,17 @@ extension ProgressSession{
         if case .video(let id, _) = block { return id }
         return nil
       }
-      return SubscriptionPostSummary(id:work.id,title:work.title,mediaKinds:Set(media.compactMap{$0["type"] as? String}),videoIDs:ids,videoAttachments:content.videos,hasText:!(obj["text"] as? String ?? "").trimmingCharacters(in:.whitespacesAndNewlines).isEmpty,onlyPreview:work.onlyPreviews,hasMedia:!media.isEmpty,origin:site.key,raw:try JSONSerialization.data(withJSONObject:obj))
+      let preview = SubscriptionPostPreview(obj, locked: content.locked, coverBlurred: work.coverBlurred == true,
+                                            onlyPreview: work.onlyPreviews)
+      return SubscriptionPostSummary(
+        id: work.id, title: preview.redacted ? "" : work.title, preview: preview,
+        mediaKinds: Set(media.compactMap { $0["type"] as? String }), videoIDs: ids, videoAttachments: content.videos,
+        hasText: !(obj["text"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+        onlyPreview: work.onlyPreviews, hasMedia: !media.isEmpty, origin: site.key,
+        raw: try JSONSerialization.data(withJSONObject: obj))
     }
-    return SubscriptionPostBatch(rows:rows,next:more ? next:nil)
+    return SubscriptionPostBatch(rows: rows, next: more ? next : nil,
+                                 repostsUnavailable: site.key == "x" && batch["repostsUnavailable"] as? Bool == true)
   }
   public func openSubscriptionPost(_ row:SubscriptionPostSummary,site:String)async throws->SiteWork{
     guard row.origin==site,let obj=try JSONSerialization.jsonObject(with:row.raw) as? [String:Any],obj["id"] as? String == row.id else{throw SiteReadError.malformed}

@@ -696,11 +696,11 @@
     {
       "key": "x",
       "name": "X",
-      "version": "0.0.33",
+      "version": "0.0.35",
       "type": "video",
       "category": "other",
       "file": "x.js",
-      "description": "登录后浏览推荐、关注博主与查看已关注列表",
+      "description": "浏览推荐、查找已关注账号与订阅帖子",
       "minAppVersion": "0.13.6"
     },
     {

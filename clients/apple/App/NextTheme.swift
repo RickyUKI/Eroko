@@ -95,8 +95,30 @@ private struct AppearanceSample: View {
     }
 }
 
+struct DiscoveryLayoutPicker: View {
+    @Binding var selection: DiscoveryLayout
+    let tr: (String) -> String
+    var inSettings = false
+
+    var body: some View {
+        let picker = Picker(selection: $selection) {
+            ForEach(DiscoveryLayout.allCases, id: \.self) { layout in
+                Text(tr(layout.label)).tag(layout)
+            }
+        } label: {
+            Text(tr("发现页布局")).fixedSize(horizontal: false, vertical: true)
+        }
+        if inSettings {
+            picker.parkSettingPicker()
+        } else {
+            picker
+        }
+    }
+}
+
 struct AppearanceSettings: View {
     let access: LibraryAccess
+    @AppStorage(DiscoveryLayout.preferenceKey) private var discoveryLayout = DiscoveryLayout.standard
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.colorScheme) private var scheme
 
@@ -149,6 +171,11 @@ struct AppearanceSettings: View {
                         .accessibilityLabel(Text(verbatim: String(format: "#%06X", seed & 0xFFFFFF)))
                 }
             }
+        }
+
+        Section {
+            DiscoveryLayoutPicker(selection: $discoveryLayout, tr: access.tr, inSettings: true)
+                .accessibilityIdentifier("settings-discovery-layout")
         }
     }
 

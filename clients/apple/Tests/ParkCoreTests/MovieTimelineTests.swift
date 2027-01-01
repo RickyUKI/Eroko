@@ -2,6 +2,19 @@ import XCTest
 import ParkCore
 
 final class MovieTimelineTests: XCTestCase {
+  func testAttachmentDragsSeekOnPictureAndPageInMargins() {
+    func action(_ region: MovieTimeline.PanRegion, full: Bool = false, x: Double = 195) -> MovieTimeline.PanAction? {
+      MovieTimeline.horizontalPan(startX: x, width: 390, fullscreen: full, region: region)
+    }
+    XCTAssertEqual(action(.attachment(insidePicture: true)), .seek)
+    XCTAssertEqual(action(.attachment(insidePicture: false)), .page)
+    XCTAssertNil(action(.attachment(insidePicture: true), x: 5))
+    XCTAssertEqual(action(.attachment(insidePicture: false), full: true), .seek)
+    XCTAssertEqual(action(.standalone), .seek)
+    XCTAssertNil(action(.gallery))
+    XCTAssertEqual(action(.gallery, full: true), .seek)
+  }
+
   func testInlineSwipeLeavesEdgesAndGalleryPagingAlone() {
     for x in [5.0, 385.0] {
       XCTAssertFalse(MovieTimeline.acceptsPan(startX: x, width: 390, fullscreen: false, inMediaPager: false))

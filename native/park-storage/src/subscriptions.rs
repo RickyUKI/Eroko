@@ -14,7 +14,7 @@ mod targets;
 #[cfg(test)]
 mod tests;
 pub(crate) use targets::target_identity;
-pub use targets::{save_target, set_target_option};
+pub use targets::{insert_target, save_target, set_target_option};
 
 type Result<T> = std::result::Result<T, Error>;
 

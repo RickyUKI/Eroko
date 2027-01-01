@@ -703,7 +703,8 @@ struct AppleSettingsForm<Content: View>: View {
 
     private func searchLabels(_ topic: Topic) -> [String] {
         let labels: [String] = switch topic {
-        case .appearance: ["强调色", "主题", "跟随系统", "浅色", "深色"] + ParkAccent.choices.map(\.name)
+        case .appearance: ["强调色", "主题", "跟随系统", "浅色", "深色", "发现页布局"]
+            + DiscoveryLayout.allCases.map(\.label) + ParkAccent.choices.map(\.name)
         case .privacy: ["模糊封面", "屏幕隐私保护", "仅隐藏内容", "隐藏内容并锁定", "安全屏幕", "应用锁",
                         "离开多久后重新锁定", "订阅与通知设置", "自动检查订阅",
                         "订阅系统通知", "订阅通知", "通知显示预览", "通知中显示内容标题"]

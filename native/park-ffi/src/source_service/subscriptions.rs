@@ -366,19 +366,18 @@ impl SourceService {
         };
         let mut db = store.lock().map_err(storage)?;
         request.check().map_err(|_| SourceFailure::Cancelled)?;
-        sub::save_target(
-            &mut db,
-            original.as_deref(),
-            &source,
-            &dimension,
-            &target,
-            if label.is_empty() {
-                &default_label
-            } else {
-                label
-            },
-            now_ms()?,
-        )
+        let label = if label.is_empty() {
+            default_label.as_str()
+        } else {
+            label
+        };
+        let now = now_ms()?;
+        match original.as_deref() {
+            Some(id) => {
+                sub::save_target(&mut db, Some(id), &source, &dimension, &target, label, now)
+            }
+            None => sub::insert_target(&mut db, &source, &dimension, &target, label, now),
+        }
         .map_err(storage)
     }
 

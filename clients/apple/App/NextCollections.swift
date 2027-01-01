@@ -9,6 +9,7 @@ struct CollectionCommand: View {
     let icon: String
     var tint: Color? = nil
     var inline = false
+    var compactHeight = false
 
     var body: some View {
         let horizontal = inline || typeSize.isAccessibilitySize
@@ -24,8 +25,8 @@ struct CollectionCommand: View {
                 .fixedSize(horizontal: false, vertical: true)
         }
         .padding(.horizontal, horizontal ? 8 : 4)
-        .padding(.vertical, horizontal ? 7 : 10)
-        .frame(maxWidth: .infinity, minHeight: horizontal ? 54 : 68,
+        .padding(.vertical, horizontal ? 7 : (compactHeight ? 6 : 10))
+        .frame(maxWidth: .infinity, minHeight: horizontal ? 54 : (compactHeight ? 60 : 68),
                alignment: typeSize.isAccessibilitySize ? .leading : (inline ? .center : .top))
         .contentShape(Rectangle())
     }

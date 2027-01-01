@@ -5,7 +5,6 @@ import WebKit
 /// Telegram owns the sign-in flow, including second factor and QR renewal.
 /// Dismissing this window never authenticates a plugin or exports website data.
 @MainActor struct TelegramWebPanel: View {
-  static let subscriptionAdded = Notification.Name("Eroko.telegramSubscriptionAdded")
   private struct ChannelDraft: Identifiable {
     let id = UUID()
     let username: String?
@@ -59,7 +58,7 @@ import WebKit
                          telegramOnly: true, telegramUsername: item.username) {
         draft = nil
         saved = true
-        NotificationCenter.default.post(name: Self.subscriptionAdded, object: nil)
+        NotificationCenter.default.post(name: .erokoSubscriptionAdded, object: nil)
       }
     }
     .alert(tr("已添加订阅"), isPresented: $saved) { Button(tr("完成")) {} }
@@ -71,7 +70,7 @@ import WebKit
         do {
           if try TelegramChatSubscriptions.shared.add(chat) {
             saved = true
-            NotificationCenter.default.post(name: Self.subscriptionAdded, object: nil)
+            NotificationCenter.default.post(name: .erokoSubscriptionAdded, object: nil)
           } else { notice = .duplicate }
         } catch { notice = .failure }
       }
@@ -335,6 +334,24 @@ import WebKit
   }
 }
 
+struct TelegramSubscriptionDetail: View {
+  let kind: String
+  let symbol: String
+  let details: String?
+  let updated: Bool
+
+  var body: some View {
+    HStack(alignment: .firstTextBaseline, spacing: 5) {
+      Image(systemName: symbol).accessibilityHidden(true)
+      Text(verbatim: kind + (details.map { " · " + $0 } ?? ""))
+        .multilineTextAlignment(.leading)
+      if updated {
+        Circle().fill(.tint).frame(width: 7, height: 7).accessibilityHidden(true)
+      }
+    }.font(.footnote).foregroundStyle(.secondary)
+  }
+}
+
 @MainActor struct TelegramLocalSubscriptionRow: View {
   typealias Target = TelegramChatSubscriptions.Target
   let target: Target
@@ -352,24 +369,20 @@ import WebKit
           ParkSiteAvatar(key: "telegram", name: "Telegram", brandColor: nil, size: 32)
           VStack(alignment: .leading, spacing: 5) {
             Text(verbatim: target.title).lineLimit(2).fontWeight(target.updated ? .semibold : .regular)
-            HStack(spacing: 5) {
-              Image(systemName: target.isGroup ? "person.2.fill" : "megaphone.fill")
-                .accessibilityLabel(tr(target.isGroup ? "讨论群" : "频道"))
-              if target.updated { Text(tr("有新消息")) }
-              if issue { Text(tr("暂时无法检查")) }
-              else if !target.updated { Text(tr("查看近期消息")) }
-            }.font(.footnote).foregroundStyle(target.updated ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
+            TelegramSubscriptionDetail(kind: tr(target.isGroup ? "讨论群" : "频道") + " · " + tr("本机订阅"),
+              symbol: target.isGroup ? "person.2.fill" : "megaphone.fill",
+              details: target.updated ? tr("有新消息") : issue ? tr("暂时无法检查") : nil, updated: target.updated)
           }.multilineTextAlignment(.leading)
           Spacer(minLength: 0)
           Image(systemName: "chevron.forward").font(.footnote.bold()).foregroundStyle(.secondary)
         }.frame(minHeight: 52).contentShape(Rectangle())
-      }.buttonStyle(.plain).disabled(reading)
+      }.buttonStyle(.plain).disabled(reading).accessibilityHint(tr("媒体与消息"))
       Menu {
         Button(role: .destructive) { removing = true } label: {
           Label(tr("移除订阅"), systemImage: "trash")
         }
       } label: { ParkControlIcon(symbol: "ellipsis") }
-        .parkRoundButton().accessibilityLabel(tr("管理") + " · " + target.title)
+        .parkRoundButton().accessibilityLabel(tr("管理") + " · " + target.title).disabled(reading)
     }.parkListRow(.large).privacySensitive()
       .alert(tr("移除订阅"), isPresented: $removing) {
         Button(tr("取消"), role: .cancel) {}

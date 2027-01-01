@@ -94,7 +94,7 @@ import ParkCore
     switch blocks[index] {
     case .image(let address):
       ArticlePicture(session: session, library: library, site: site, address: address,
-        title: work.title, maximum: 4096, tr: tr).id(index)
+        title: work.title, maximum: 4096, tr: tr, active: index == selection).id(index)
     case .video(let id, _):
       MovieReader(key: ChapterKey(source: site, workId: work.id, chapterId: id),
         title: work.title, incognito: true, showBack: false, tr: tr, back: { select(nil) },
@@ -116,6 +116,7 @@ import ParkCore
   var openFailedImage: (() -> Void)? = nil
   var video = false
   var previewOnly = false
+  var active = true
   @State private var pixels: CGImage?
   @State private var failed = false
   @State private var retry = 0
@@ -143,7 +144,8 @@ import ParkCore
         } else if open == nil && maximum < 4096 {
           ErokoInlinePicture(pixels: pixels, title: title.isEmpty ? tr("预览图") : title, tr: tr).id(address)
         } else {
-          ErokoPicture(pixels: pixels, title: title, open: open).id(address)
+          // Keep the decoded image, but reset the viewport on page changes.
+          ErokoPicture(pixels: pixels, title: title, open: open).id(address).id(active)
         }
       } else if failed {
         ParkAdaptiveActions {

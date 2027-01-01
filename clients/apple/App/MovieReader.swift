@@ -747,6 +747,7 @@ enum ShortCachePlan {
   let registered: Bool
   let topInset: CGFloat
   let bottomInset: CGFloat
+  let zoomChanged: (Bool) -> Void
   @Binding var autoPrompted: Bool
   let tr:(String)->String
   let retry:()->Void
@@ -754,7 +755,7 @@ enum ShortCachePlan {
   @Environment(\.privacyObscured) private var obscured
   @ViewBuilder private func surface(_ player: AVPlayer) -> some View {
     MovieTouchPlayer(player: player, enabled: phase == .active && !obscured,
-                     automaticNowPlaying: false, chat: nil, tr: tr, short: true,
+                     automaticNowPlaying: false, chat: nil, tr: tr, short: true, zoomChanged: zoomChanged,
                      inlineInsets: UIEdgeInsets(top: topInset, left: 0, bottom: bottomInset, right: 0),
                      fullScreenChanged: { [weak playback] in playback?.presentingFullScreen = $0 })
   }
@@ -834,6 +835,7 @@ enum ShortCachePlan {
   private var active:Bool {visible && phase == .active && !obscured}
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @GestureState(resetTransaction: Transaction(animation: .easeOut(duration: 0.18))) private var pull: CGFloat = 0
+  @State private var zoomed = false
   @State private var topHeight: CGFloat = 56
   @State private var bottomHeight: CGFloat = 100
 
@@ -892,7 +894,7 @@ enum ShortCachePlan {
   private func shortDrag(_ panes: MoviePaneLayout, bottom: CGFloat) -> some Gesture {
     func canMove(_ drag: DragGesture.Value) -> Bool {
       let delta = drag.translation
-      return panes.picture.contains(drag.startLocation)
+      return !zoomed && panes.picture.contains(drag.startLocation)
         && (panes.isSeparated || drag.startLocation.y < panes.picture.maxY - 112 - bottom)
         && abs(delta.height) > 1.6 * abs(delta.width)
     }
@@ -926,11 +928,12 @@ enum ShortCachePlan {
         }
         ShortMovieSurface(playback: slot, registered: deck.registered,
                           topInset: topHeight, bottomInset: bottom,
+                          zoomChanged: { zoomed = $0 },
                           autoPrompted: $autoPrompted, tr: tr, retry: { updateDeck(force: true) })
           .id(focus)
           .frame(maxWidth: .infinity, maxHeight: .infinity)
           .ignoresSafeArea()
-          .offset(y: pull)
+          .offset(y: zoomed ? 0 : pull)
           .contentShape(Rectangle())
           .simultaneousGesture(shortDrag(panes, bottom: bottom))
           .accessibilityAction(named: Text(tr("下一集"))) { move(1) }
@@ -963,6 +966,9 @@ enum ShortCachePlan {
 
   var body:some View {
     GeometryReader { area in shortContent(area) }
+      .interactiveDismissDisabled(zoomed)
+      .onChange(of: focus) { zoomed = false }
+      .onChange(of: deck.current?.player) { zoomed = false }
       .background(Color.black.ignoresSafeArea())
       .background {
         HStack {
@@ -1420,6 +1426,7 @@ struct MovieReader: View {
   @State private var retry = 0
   @State private var line: MovieLines.Choice?
   @State private var changing = false
+  @State private var movieZoomed = false
   @State private var resumeAfterSwitch: Bool?
   @State private var switchOffset: Int64?
   @State private var webReady = false
@@ -2149,8 +2156,11 @@ struct MovieReader: View {
   @ViewBuilder private func movieSurface(_ player: AVPlayer) -> some View {
       MovieTouchPlayer(player: player, enabled: phase == .active && !obscured && !changing && !transitioned && !showingOriginalPlayer,
         automaticNowPlaying: !voiceAudio && !incognito && !obscured && !showingOriginalPlayer,
-        chat: chatActive ? chat : nil, tr: tr, inMediaPager: inMediaPager, startup: playback.start91,
+        chat: chatActive ? chat : nil, tr: tr, inMediaPager: inMediaPager, zoomChanged: { movieZoomed = $0 },
+        startup: playback.start91,
         fullScreenChanged: { [weak playback] in playback?.presentingFullScreen = $0 })
+        .interactiveDismissDisabled(movieZoomed)
+        .onDisappear { movieZoomed = false }
         .accessibilityIdentifier("movie-player")
   }
 
@@ -2188,6 +2198,7 @@ struct MovieReader: View {
   var tr: (String) -> String = { $0 }
   var short = false
   var inMediaPager = false
+  var zoomChanged: ((Bool) -> Void)?
   var startup: MovieStart91? = nil
   var inlineInsets: UIEdgeInsets = .zero
   let fullScreenChanged: (Bool) -> Void
@@ -2197,6 +2208,7 @@ struct MovieReader: View {
   }
 
   func updateUIViewController(_ controller: MoviePlayerController, context: Context) {
+    controller.zoomChanged = zoomChanged
     controller.configure(player: player, enabled: enabled, short: short, inMediaPager: inMediaPager, tr: tr,
                          nowPlaying: automaticNowPlaying, startup: startup, inlineInsets: inlineInsets, fullScreenChanged: fullScreenChanged)
     if let chat {

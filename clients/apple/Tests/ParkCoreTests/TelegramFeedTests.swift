@@ -35,7 +35,12 @@ final class TelegramFeedTests: XCTestCase {
         XCTAssertTrue(local.matches(group, at: address))
         XCTAssertFalse(local.matches(channel, at: address))
         XCTAssertFalse(local.matches(.init(id: "-39", title: "Group", isGroup: false, latestID: nil), at: address))
-        XCTAssertFalse(local.matches(group, at: TelegramWeb.page(channel: "demo_channel")))
+        let canonical = TelegramWeb.page(channel: "demo_channel")
+        XCTAssertTrue(local.matches(group, at: canonical))
+        XCTAssertFalse(local.matches(channel, at: canonical))
+        XCTAssertFalse(local.matches(.init(id: "-38", title: "Group", isGroup: true, latestID: nil), at: canonical))
+        XCTAssertFalse(local.matches(group, at: try XCTUnwrap(TelegramWeb.chatURL(id: "-38"))))
+        XCTAssertFalse(local.matches(group, at: try XCTUnwrap(URL(string: "https://web.telegram.org/k/#@joinchat"))))
     }
 
     func testMergeByPeerAndMessageInsteadOfIDAlone() {

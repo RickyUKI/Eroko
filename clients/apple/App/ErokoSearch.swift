@@ -227,6 +227,7 @@ private struct CompactSheetHeight: ViewModifier {
     let close: () -> Void
     var closeID: String = "sheet-close"
     var edgeBack: (() -> Void)? = nil
+    var edgeBackEnabled = true
     var utilityActions = false
     @ViewBuilder let actions: () -> Actions
     @ViewBuilder let content: () -> Content
@@ -236,7 +237,7 @@ private struct CompactSheetHeight: ViewModifier {
             content()
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 .nextCanvas().navigationTitle(title)
-                .parkEdgeBack(edgeBack ?? close)
+                .parkEdgeBack(enabled: edgeBackEnabled, edgeBack ?? close)
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {
