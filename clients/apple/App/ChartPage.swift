@@ -361,7 +361,7 @@ private struct RankingFeed {
         Button(action: refresh) { ParkControlIcon(symbol: "arrow.clockwise") }
           .parkRoundButton().disabled(loading || committing).accessibilityLabel(tr("刷新"))
           .accessibilityIdentifier("chart-refresh-current")
-        Menu {
+        SitePluginMenu(session: session, library: library, key: chart.site.key, incognito: incognito, tr: tr) {
           Button { configuring = true } label: { Label(tr("排行榜配置"), systemImage: "gearshape") }
             .accessibilityIdentifier("chart-settings")
           Button {
@@ -369,15 +369,12 @@ private struct RankingFeed {
           } label: {
             Label(tr(revealBlocked ? "隐藏已屏蔽内容" : "显示已屏蔽内容"), systemImage: revealBlocked ? "eye.slash" : "eye")
           }.disabled(committing).accessibilityIdentifier("chart-reveal-this-board")
-        } label: { ParkControlIcon(symbol: "ellipsis") }
-          .parkRoundButton().accessibilityLabel(tr("更多")).accessibilityIdentifier("chart-more")
+        }.id(chart.site.key).accessibilityIdentifier("chart-more")
       }.parkHeader()
+        .onChange(of: library.siteUpdater.revision(chart.site.key)) { reloadCatalog() }
       ScrollView {
         LazyVStack(spacing: 12) {
           selectors()
-          BundledSiteUpdateButton(session: session, library: library, key: chart.site.key, tr: tr) {
-            reloadCatalog()
-          }
           if !feed.entries.isEmpty {
             ErokoHeading(title: kindName, icon: "chart.bar", count: feed.entries.count)
           }

@@ -613,6 +613,63 @@ mod tests {
     }
 
     #[test]
+    fn online_install_obeys_activation_and_only_newer_compatible_bundles_replace_it() {
+        park_storage::privacy::install(vec![7; 32]).unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let catalog = test_catalog(root);
+        let source = |version: &str| {
+            script("demo", "Demo").replace("version:'0.0.1'", &format!(
+                "version:'{version}',minAppVersion:'0.9.0',async init(){{throw Error('unexpected setup')}}"
+            )).into_bytes()
+        };
+        let sync = |version: &str, host: &str| {
+            let index = serde_json::json!({"sources":[{
+                "key":"demo","version":version,"file":"demo.js","minAppVersion":"0.9.0"
+            }]});
+            catalog
+                .sync_bundled(&index, |_| Some(source(version)), 2, host, &call())
+                .unwrap();
+        };
+        sync("0.0.8", "0.9.0");
+        let install = || {
+            let preview = catalog
+                .preview(
+                    source("0.0.9"),
+                    "https://example.org/demo.js".into(),
+                    None,
+                    2,
+                    "0.9.0",
+                    call(),
+                )
+                .unwrap();
+            catalog.install(&preview, "official", None, call())
+        };
+        // This fixture throws in init. It must fail when active and pass when disabled.
+        assert!(install().is_err());
+        park_storage::plugins::set_enabled(root, "demo", false).unwrap();
+        install().unwrap();
+        let installed = catalog.management(&call()).unwrap();
+        assert_eq!(installed["sources"][0]["origin"], "official");
+        for (version, host) in [("0.0.8", "0.9.0"), ("0.0.9", "0.9.0"), ("0.0.10", "0.8.0")] {
+            sync(version, host);
+            assert_eq!(catalog.management(&call()).unwrap(), installed);
+        }
+        sync("0.0.10", "0.9.0");
+        let after = catalog.management(&call()).unwrap();
+        let row = &after["sources"][0];
+        assert_eq!(row["version"], "0.0.10");
+        assert_eq!(row["origin"], "builtin");
+        assert_eq!(row["url"], "");
+        assert_eq!(row["enabled"], false);
+        assert_eq!(
+            fs::read(root.join("sources/demo.js")).unwrap(),
+            source("0.0.10")
+        );
+        assert!(install().is_err());
+    }
+
+    #[test]
     fn discovery_enforces_registry_order_enabled_flags_and_file_identity() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();

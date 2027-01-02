@@ -128,6 +128,9 @@ enum LibraryDestination {
                 .nextCanvas()
         }
         .environment(siteDisplayOrder)
+        .onReceive(NotificationCenter.default.publisher(for: .parkHomeSiteVisibilityChanged)) { event in
+            if event.object is [String] { siteDisplayOrder.clear() }
+        }
         .sheet(isPresented: $showingComicExports) {
             if let session = model.session {
                 ComicExportShelf(jobs: downloads.exports, session: session, tr: access.tr)

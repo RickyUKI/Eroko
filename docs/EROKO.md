@@ -1,6 +1,6 @@
 # Eroko 工程与验证说明
 
-2027 年 1 月 1 日。Eroko 基于 [twobirdsfly/Hentai-Park](https://github.com/twobirdsfly/Hentai-Park) 重构，沿用 [AGPL-3.0-only](../LICENSE)。功能按模块重构，保留原项目协议与数据兼容层。详见[修改和署名](../NOTICE.md)。
+2027 年 1 月 2 日。Eroko 基于 [twobirdsfly/Hentai-Park](https://github.com/twobirdsfly/Hentai-Park) 重构，沿用 [AGPL-3.0-only](../LICENSE)。功能按模块重构，保留原项目协议与数据兼容层。详见[修改和署名](../NOTICE.md)。
 
 ## 站点账号
 
@@ -73,6 +73,15 @@
 - [公共契约](../assets/public-contract.json) 中的 `officialRepositories.sourcesBase` 指定站点仓库。常规站点、反搜和资料分别读取 `sources`、`reverse-search`、`metadata` 分支的 `index.json`。官方站点只接受该仓库中以完整提交号固定的脚本，并校验插件标识、版本、兼容性和 SHA-256。用户添加的来源和标签翻译仍沿用各自的地址。
 - 维护者可[选择性合并并发布站点](UPSTREAM.md)。只推送 `main` 不会替换已发布的插件。发布兼容插件时无需提高客户端版本或制作 IPA。
 - yande.re 在站内和发现预览默认按编号降序展示最新上传，保留官网排序和最高评分。MyFans 默认打开日榜，仍可选择周榜或精选。
+
+## 0.12.6 · 构建 126
+
+[下载 0.12.6](https://github.com/RickyUKI/Eroko/releases/tag/v0.12.6)。内置 86 个常规站点、8 个独立反搜和 9 个资料插件，插件版本与 0.12.5 一致，宿主兼容版本保持 0.17.3。
+
+- 在站点管理中批量更新插件，或从站点的「更多」菜单单独更新。两个入口同步显示待更新版本和安装进度。
+- 覆盖安装时保留较新的官方在线插件、个人安装和本地修改。可在站点设置中确认恢复内置版本。
+- 发现页、站点栏目和搜索结果刷新成功后统一提示「已刷新」。
+- Telegram 订阅复用缩略图和已验证的媒体数据，缩短大图与视频首帧的等待时间。
 
 ## 0.12.5 · 构建 125
 

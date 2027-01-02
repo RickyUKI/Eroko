@@ -31,7 +31,7 @@ final class TelegramTimelineMediaTests: XCTestCase {
         let view = WKWebView(frame: CGRect(x: 0, y: 0, width: 390, height: 720), configuration: config)
         let url = TelegramWeb.home
         view.loadHTMLString("""
-          <!doctype html><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:">
+          <!doctype html><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data: blob:">
           <body><div id="column-center"><div class="chat" data-peer-id="-42">
           <div class="topbar"><div class="chat-info">
           <div class="user-title"><span class="peer-title" data-peer-id="-42">News</span></div>
@@ -55,7 +55,7 @@ final class TelegramTimelineMediaTests: XCTestCase {
 
     @MainActor private func read(_ view: WKWebView, operation: String = "open", setup: String = "",
                                  address: String = "https://web.telegram.org/k/stream/example",
-                                 transport: String? = nil, viewer: Bool = false, byteCount: Int = 4,
+                                 transport: String? = nil, viewer: Bool = false, start: Int = 0, byteCount: Int = 4,
                                  status: Int = 206, range: String = "bytes 0-3/10") async throws -> [String: Any]? {
         // Both URL resolution and transport are local fixtures. CSP disallows all network access.
         let script = TelegramWeb.timelineDOM + "\n" + #"""
@@ -65,13 +65,18 @@ final class TelegramTimelineMediaTests: XCTestCase {
             if (movie) Object.defineProperty(movie, 'currentSrc', {configurable:true, value: address});
             const fetch = async (url, opts) => {
               if (url !== transport || opts.credentials !== 'omit' || opts.redirect !== 'error' ||
-                  opts.headers.Range !== 'bytes=0-3') throw Error();
+                  opts.headers.Range !== 'bytes=' + byteStart + '-' + (byteStart + byteCount - 1)) throw Error();
+              globalThis.fetches = (globalThis.fetches || 0) + 1;
+              if (byteCount === 65536) {
+                const bytes = Uint8Array.from({length:65536}, (_,i) => i % 256);
+                return new Response(bytes, {status, headers: {'Content-Range': 'bytes 0-65535/70000'}});
+              }
               return new Response(new Uint8Array([1,2,3,4]), {status, headers: {'Content-Range': range}});
             };
             """# + "\n" + setup + "\n" + TelegramTimelineMedia.mediaScript
         return try await view.callAsyncJavaScript(script, arguments: [
             "expectedID": "-42", "expectedGroup": false, "fragment": "-42", "mediaMid": "25", "mediaIndex": 0,
-            "operation": operation, "allowPlay": true, "byteStart": 0, "byteCount": byteCount, "streamKey": "demo",
+            "operation": operation, "allowPlay": true, "byteStart": start, "byteCount": byteCount, "streamKey": "demo",
             "transport": transport ?? address, "viewerApproved": viewer, "requestedViewer": viewer && operation != "image",
             "jobKey": "job", "address": address, "status": status, "range": range
         ], in: nil, contentWorld: .defaultClient) as? [String: Any]
@@ -153,6 +158,25 @@ final class TelegramTimelineMediaTests: XCTestCase {
         XCTAssertNil(blocked?["data"])
     }
 
+    @MainActor func testOpeningRangeServesProbeAndOverlappingPlayerReadsOnlyForBoundMovie() async throws {
+        let view = try await document()
+        let probe = try await read(view, byteCount: 65536)
+        XCTAssertEqual(probe?["data"] as? String, Data(0..<32).base64EncodedString())
+        for (offset, count) in [(0, 2), (0, 1024), (65534, 10)] {
+            let chunk = try await read(view, operation: "range", start: offset, byteCount: count)
+            let expected = Data((offset..<min(offset + count, 65536)).map { UInt8(truncatingIfNeeded: $0) })
+            XCTAssertEqual(chunk?["data"] as? String, expected.base64EncodedString())
+            XCTAssertEqual(chunk?["start"] as? Int, offset)
+        }
+        let next = try await read(view, operation: "range", start: 65536, range: "bytes 65536-65539/70000")
+        XCTAssertEqual(next?["data"] as? String, "AQIDBA==")
+        let calls = try await view.callAsyncJavaScript("return globalThis.fetches", arguments: [:], in: nil,
+                                                      contentWorld: .defaultClient)
+        XCTAssertEqual(calls as? Int, 2)
+        let blocked = try await read(view, operation: "range", setup: "bubble.classList.add('no-forwards')", start: 32)
+        XCTAssertNil(blocked?["data"])
+    }
+
     @MainActor func testRangeBoundToOneMediaElementAndPermittedChat() async throws {
         let view = try await document()
         let media = TelegramTimelineMedia(view: view, chat: .init(id: "-42", title: "News", isGroup: false, latestID: nil),
@@ -167,9 +191,9 @@ final class TelegramTimelineMediaTests: XCTestCase {
         let valid = try await read(view)
         XCTAssertEqual(valid?["data"] as? String, "AQIDBA==")
         XCTAssertNil(valid?["address"])
-        let full = try await read(view, operation: "range", status: 200)
+        let full = try await read(view, operation: "range", start: 4, status: 200, range: "bytes 4-7/10")
         XCTAssertNil(full)
-        let wrongOffset = try await read(view, operation: "range", range: "bytes 1-4/10")
+        let wrongOffset = try await read(view, operation: "range", start: 4, range: "bytes 1-4/10")
         XCTAssertNil(wrongOffset)
         let changed = try await read(view, operation: "range", address: "https://web.telegram.org/k/stream/replaced")
         XCTAssertNil(changed)
@@ -272,13 +296,62 @@ final class TelegramTimelineMediaTests: XCTestCase {
     }
 
     @MainActor private func photo(_ view: WKWebView, prepare: Bool = false, allowPlay: Bool = true,
-                                  approved: Bool = false, bound: Bool = false, setup: String = "") async throws -> [String: Any]? {
+                                  approved: Bool = false, bound: Bool = false, setup: String = "",
+                                  stream: String = "album", token: String = "") async throws -> [String: Any]? {
         let script = TelegramWeb.timelineDOM + "\n" + setup + "\n" + TelegramTimelineMedia.mediaScript
         return try await view.callAsyncJavaScript(script, arguments: [
             "expectedID": "-42", "expectedGroup": false, "fragment": "-42", "mediaMid": "25", "mediaIndex": 0,
             "operation": prepare ? "preparePhoto" : "image", "selectedMember": "24", "allowPlay": allowPlay,
-            "requestedViewer": !prepare, "viewerApproved": approved, "viewerBound": bound, "streamKey": "album"
+            "requestedViewer": !prepare, "viewerApproved": approved, "viewerBound": bound, "streamKey": stream,
+            "photoToken": token
         ], in: nil, contentWorld: .defaultClient) as? [String: Any]
+    }
+
+    @MainActor func testReopeningPhotoRevalidatesViewerAndExactBlobBeforeReuse() async throws {
+        let view = try await photoAlbum()
+        let request = try await photo(view, prepare: true)
+        XCTAssertEqual(request?["requested"] as? Bool, true)
+        let state = try await viewer(view, setup: "await window.appMediaViewer.wholeDiv.querySelector('.center img').decode()")
+        XCTAssertEqual(state, "matched")
+        let tiny = try await photo(view, allowPlay: false, approved: true)
+        XCTAssertNil(tiny?["data"])
+        let load = """
+            const canvas = document.createElement('canvas')
+            canvas.width = 960; canvas.height = 540;
+            const image = document.querySelector('.center img');
+            image.src = URL.createObjectURL(await new Promise(resolve => canvas.toBlob(resolve)));
+            await image.decode();
+            """
+        let medium = try await photo(view, allowPlay: false, approved: true, bound: true, setup: load)
+        XCTAssertNotNil(medium?["data"])
+        XCTAssertEqual(medium?["cacheable"] as? Bool, true)
+        let pending = try await photo(view, stream: "again", token: "album")
+        XCTAssertNil(pending?["reuse"])
+        let hit = try await photo(view, approved: true, stream: "again", token: "album")
+        XCTAssertEqual(hit?["reuse"] as? Bool, true)
+        XCTAssertNil(hit?["data"])
+        let blocked = try await photo(view, approved: true, setup: "document.querySelector('.bubble').classList.add('no-forwards')",
+                                      stream: "locked", token: "album")
+        XCTAssertNil(blocked?["reuse"])
+        XCTAssertEqual(blocked?["restricted"] as? Bool, true)
+        let replaced = try await photo(view, approved: true, setup: "document.querySelector('.bubble').classList.remove('no-forwards');\n" + load,
+                                       stream: "edited", token: "album")
+        XCTAssertNil(replaced?["reuse"])
+        XCTAssertNotNil(replaced?["data"])
+    }
+
+    @MainActor func testPhotoPreloaderCanOpenViewerWithoutSecondTap() async throws {
+        let view = try await photoAlbum()
+        let loading = try await photo(view, prepare: true, setup: """
+            const button = document.createElement('span')
+            button.className = 'preloader-container manual'
+            document.querySelector('.album-item:last-child .album-item-media').append(button)
+            """)
+        XCTAssertEqual(loading?["preloading"] as? Bool, true)
+        let opened = try await photo(view, prepare: true)
+        XCTAssertEqual(opened?["requested"] as? Bool, true)
+        let matched = try await viewer(view)
+        XCTAssertEqual(matched, "matched")
     }
 
     @MainActor func testPhotoRequestWaitsForFullSizePixelsFromTheSelectedAlbumMember() async throws {

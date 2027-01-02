@@ -156,10 +156,19 @@ class ReleaseFlow(unittest.TestCase):
     def test_draft_promotion_runs_verification_then_cleanup(self):
         self.remote.versions.side_effect = [self.order[1:], self.order, self.order]
         self.execute("publish")
+        self.remote.verify_bundled_sources.assert_called_once_with(self.root, self.packages[self.cur.name])
         self.remote.publish.assert_called_once_with(self.cur.name, expected=self.digests[self.cur.name],
                                                     expected_commit="a" * 40)
         self.remote.verify.assert_any_call(self.cur.name)
         self.assertFalse(self.stage.exists())
+
+    def test_stale_bundled_plugins_stop_draft_promotion(self):
+        self.remote.versions.return_value = self.order[1:]
+        self.remote.verify_bundled_sources.side_effect = RuntimeError("outdated")
+        with self.assertRaisesRegex(RuntimeError, "outdated"):
+            self.execute("publish")
+        self.remote.publish.assert_not_called()
+        self.assertTrue(self.stage.exists())
 
     def test_publish_hashes_upgrade_files_at_each_boundary_only(self):
         self.remote.versions.side_effect = [self.order[1:], self.order, self.order]

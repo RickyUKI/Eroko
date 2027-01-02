@@ -22,15 +22,17 @@ import SwiftUI
           locale: locale, incognito: incognito, tr: tr, close: back)
       } else {
         VStack(spacing: 8) {
-          ParkTitleBar(backTitle: tr("返回"), title: title, back: back)
+          HStack(spacing: 10) {
+            ParkBack(tr("返回"), action: back)
+            Text(title).font(.headline).lineLimit(2)
+            Spacer(minLength: 0)
+            if failed, let library = InstalledSources.library {
+              SitePluginMenu(session: session, library: library, key: source, incognito: incognito, tr: tr) { EmptyView() }
+                .onChange(of: library.siteUpdater.revision(source)) { retry += 1 }
+            }
+          }.parkHeader()
           if failed {
             ParkEmptyState(icon: "arrow.clockwise", title: tr("站点加载失败，请重试"), actionTitle: tr("重试"), action: { retry += 1 })
-            if let library = InstalledSources.library {
-              BundledSiteUpdateButton(session: session, library: library, key: source, tr: tr) {
-                failed = false
-                retry += 1
-              }
-            }
           } else { ProgressView().frame(maxHeight: .infinity) }
         }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
       }

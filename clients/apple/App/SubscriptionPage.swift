@@ -213,6 +213,10 @@ extension Notification.Name {
           .disabled(inbox.waiting || feed.current != nil)
         }
         if data != nil { addMenu }
+        if telegramOnly, let library = InstalledSources.library {
+          SitePluginMenu(session: session, library: library, key: "telegram", incognito: incognito, tr: tr) { EmptyView() }
+            .onChange(of: library.siteUpdater.revision("telegram")) { Task { await inbox.load(session) } }
+        }
       }.parkHeader()
       if !telegramOnly {
         Picker(tr("订阅"), selection: $tab) {

@@ -22,6 +22,20 @@ import WebKit
     private var length: Int64 = 0
     private var type: String?
     nonisolated static let chunkSize = 256 * 1024
+    // Only the current, user-approved page window owns these JPEGs. A hit
+    // still needs a live, unrestricted viewer of exactly the same blob.
+    @MainActor public final class PhotoCache {
+        fileprivate final class Photo {
+            let token: String
+            let bytes: Data
+            init(token: String, bytes: Data) { self.token = token; self.bytes = bytes }
+        }
+        fileprivate let entries = NSCache<NSString, Photo>()
+        public init() {
+            entries.countLimit = 8
+            entries.totalCostLimit = 8 * 1024 * 1024
+        }
+    }
 
     public init(view: WKWebView, chat: TelegramWeb.JoinedChat, mid: String, index: Int, attachmentID: String? = nil,
                 sharedMedia: Bool = false) {
@@ -70,32 +84,44 @@ import WebKit
             completionHandler: nil)
     }
 
+    // Most state changes arrive in the first few frames. Back off when Web K
+    // is downloading a file, without shortening the slow-network deadlines.
+    private func wait(since start: ContinuousClock.Instant, downloading: Bool = false) async throws {
+        let elapsed = start.duration(to: .now)
+        let delay = elapsed < .milliseconds(300) ? 50 : elapsed < .seconds(1) ? 100 :
+            downloading && elapsed >= .seconds(3) ? 500 : 200
+        try await Task.sleep(for: .milliseconds(delay))
+    }
+
     // Resolve the exact member before requesting its viewer. A web album
     // can change order while a new message is added or an older one removed.
     private func prepare(movie: Bool) async throws {
         let started = ContinuousClock.now
         var deadline = started.advanced(by: .seconds(5))
-        var scrolled = false
         while ContinuousClock.now < deadline {
-            let result = try await read(operation: movie ? "prepareMovie" : "preparePhoto", allowPlay: scrolled)
-            scrolled = true
+            let result = try await read(operation: movie ? "prepareMovie" : "preparePhoto", allowPlay: true)
             if result["waiting"] as? Bool != true { return }
             let downloading = movie && result["preloading"] as? Bool == true
             if downloading { deadline = started.advanced(by: .seconds(30)) }
-            try await Task.sleep(for: .milliseconds(downloading ? 500 : 200))
+            try await wait(since: started, downloading: downloading)
         }
         throw URLError(.resourceUnavailable)
     }
 
-    public func image() async throws -> Data {
+    public func image(cache: PhotoCache? = nil) async throws -> Data {
         try await prepare(movie: false)
+        let identity = "\(chat.id)/\(mid)/\(attachmentID ?? String(index))" as NSString
+        let cached = cache?.entries.object(forKey: identity)
         // Web K often inserts the attachment before its image finishes decoding.
-        for attempt in 0..<40 {
-            let result = try await read(operation: "image", allowPlay: attempt >= 7)
+        let started = ContinuousClock.now
+        while started.duration(to: .now) < .seconds(8) {
+            let result = try await read(operation: "image", allowPlay: started.duration(to: .now) >= .milliseconds(1400),
+                                        photoToken: cached?.token ?? "")
             if result["waiting"] as? Bool == true {
-                try await Task.sleep(for: .milliseconds(200))
+                try await wait(since: started)
                 continue
             }
+            if let cached, viewerBound, result["reuse"] as? Bool == true { return cached.bytes }
             guard let encoded = result["data"] as? String else { throw URLError(.cannotDecodeContentData) }
             let data = try await Task.detached {
                 guard encoded.utf8.count <= 6_000_000, let data = Data(base64Encoded: encoded),
@@ -104,6 +130,9 @@ import WebKit
             }.value
             try Task.checkCancellation()
             guard !stopped else { throw CancellationError() }
+            if viewerBound, result["cacheable"] as? Bool == true {
+                cache?.entries.setObject(.init(token: key, bytes: data), forKey: identity, cost: data.count)
+            }
             return data
         }
         throw URLError(.timedOut)
@@ -122,14 +151,15 @@ import WebKit
             var deadline = started.advanced(by: .seconds(10))
             var firstAttempt = true
             while ContinuousClock.now < deadline {
-                let info = try await read(operation: "open", allowPlay: firstAttempt, count: 32)
+                // Fetch one useful startup block. Only the 32-byte format
+                // probe crosses into Swift before AVPlayer asks for data.
+                let info = try await read(operation: "open", allowPlay: firstAttempt, count: 64 * 1024)
                 firstAttempt = false
                 if info["waiting"] as? Bool == true {
                     if info["awaitingSource"] as? Bool == true && viewerBound {
                         deadline = started.advanced(by: .seconds(60))
                     }
-                    let delay = started.duration(to: .now) < .seconds(3) ? 200 : 500
-                    try await Task.sleep(for: .milliseconds(delay))
+                    try await wait(since: started, downloading: true)
                     continue
                 }
                 guard let size = info["size"] as? Int64, size > 0, size <= 4_294_967_296,
@@ -140,7 +170,7 @@ import WebKit
                 let asset = AVURLAsset(url: URL(string: "eroko-telegram://media/" + key + "/item.mp4")!)
                 asset.resourceLoader.setDelegate(self, queue: .main)
                 let item = AVPlayerItem(asset: asset)
-                item.preferredForwardBufferDuration = 5
+                item.preferredForwardBufferDuration = 3
                 let player = AVPlayer(playerItem: item)
                 player.allowsExternalPlayback = false
                 activePlayer = player
@@ -313,7 +343,8 @@ import WebKit
         jobs.removeValue(forKey: ObjectIdentifier(request))?.cancel()
     }
 
-    private func read(operation: String, allowPlay: Bool = false, start: Int64 = 0, count: Int = 0)
+    private func read(operation: String, allowPlay: Bool = false, start: Int64 = 0, count: Int = 0,
+                      photoToken: String = "")
         async throws -> [String: Any] {
         try Task.checkCancellation()
         guard !stopped, let view, !view.isLoading,
@@ -352,7 +383,7 @@ import WebKit
                             "mediaMid": mid, "mediaIndex": index, "operation": operation, "isGrid": sharedMedia,
                             "selectedMember": attachmentID ?? "", "viewerApproved": viewerApproved,
                             "requestedViewer": requestedViewer, "viewerBound": viewerBound,
-                            "allowPlay": allowPlay, "byteStart": start, "byteCount": count,
+                            "allowPlay": allowPlay, "byteStart": start, "byteCount": count, "photoToken": photoToken,
                             "streamKey": key, "jobKey": job], in: nil, contentWorld: .defaultClient)
             // A swipe may have stopped this item while Web K handled the tap.
             if (result as? [String: Any])?["requested"] as? Bool == true {
@@ -402,9 +433,12 @@ import WebKit
       const item = locate();
       if (!item) {
         if (shared) return {restricted:true};
-        if (!preparing) return null;
+        // A photo can become protected while its viewer is still loading.
+        // Signal denial so the native view clears its preview as well.
+        if (!preparing && !(operation === 'image' && typeof requestedViewer !== 'undefined' && requestedViewer)) return null;
         const page = timelineRows(mediaMid);
-        return !page || page.blocked ? {restricted:true} : {waiting:true};
+        if (!page || page.blocked) return {restricted:true};
+        return preparing ? {waiting:true} : null;
       }
       const excluded = '.no-forwards,.is-ephemeral,.is-buy,.is-paid-media,.extended-media-buy,.is-blurred,.media-spoiler,.media-spoiler-container,.is-spoiler-pending,.spoiler-overlay,.is-protected,.is-restricted';
       const active = () => Array.from(document.querySelectorAll('.media-viewer-whole.active'));
@@ -418,7 +452,7 @@ import WebKit
         const pressed = globalThis.eroTimelinePressed ??= new WeakMap();
         if (active().length) {
           // A manual preloader may open the viewer before the next poll.
-          return isMovie && pressed.get(target)?.key === streamKey ? {requested:true} : {waiting:true};
+          return pressed.get(target)?.key === streamKey ? {requested:true} : {waiting:true};
         }
         if (!shared && isMovie && (item.video?.currentSrc || item.video?.getAttribute('src') ||
                          target.querySelector('video.media-video > source[src],button.inline-video-play'))) return {};
@@ -470,10 +504,25 @@ import WebKit
         if (!(el instanceof HTMLImageElement) || !el.complete || !el.naturalWidth || !el.naturalHeight)
           return {waiting:true, bound:!!binding};
         if (!binding && (!el.matches('img.media-photo') || el.matches('.thumbnail,.media-poster,.document-thumb,.audio-thumb'))) return null;
+        const src = el.currentSrc || el.src;
+        const cacheable = !!binding && /^blob:https:\/\/web\.telegram\.org\/[0-9a-f-]{36}$/i.test(src);
+        const photos = globalThis.eroTimelinePhotos ??= new WeakMap();
+        if (cacheable && typeof photoToken === 'string' && photoToken) {
+          const known = photos.get(target);
+          if (known?.token === photoToken && known.src === src && known.mid === item.id && known.peer === expectedID)
+            return {reuse:true, bound:true};
+        }
         if (typeof requestedViewer !== 'undefined' && requestedViewer) {
-          // Do not export the initial tiny viewer clone as a full-size photo.
+          // Accept a resolved medium photo when the viewer replaces its
+          // tiny clone. Keep the conservative delay for ambiguous sources.
           const edge = Math.max(el.naturalWidth, el.naturalHeight);
-          if (edge <= 360 || (!allowPlay && (!binding || edge < 1200))) return {waiting:true, bound:!!binding};
+          if (edge <= 360) {
+            if (binding) binding.previewEdge = edge;
+            return {waiting:true, bound:!!binding};
+          }
+          const replaced = binding?.previewEdge && edge >= Math.max(720, 2 * binding.previewEdge) &&
+            !binding.mover.querySelector('.preloader-container');
+          if (!allowPlay && (!binding || (edge < 1200 && !replaced))) return {waiting:true, bound:!!binding};
         }
         const canvas = document.createElement('canvas');
         try {
@@ -483,8 +532,10 @@ import WebKit
             canvas.height = Math.max(1, Math.round(el.naturalHeight * scale));
             canvas.getContext('2d').drawImage(el, 0, 0, canvas.width, canvas.height);
             const data = canvas.toDataURL('image/jpeg', 0.92);
-            if (data.startsWith('data:image/jpeg;base64,') && data.length <= 6000023 && pick() === el)
-              return {data: data.slice(23), bound:!!binding};
+            if (data.startsWith('data:image/jpeg;base64,') && data.length <= 6000023 && pick() === el) {
+              if (cacheable) photos.set(target, {token:streamKey, src, mid:item.id, peer:expectedID});
+              return {data: data.slice(23), bound:!!binding, cacheable};
+            }
           }
           return null;
         } catch { return null; }
@@ -542,10 +593,12 @@ import WebKit
       const session = sessions.get(streamKey);
       if (!session || session.video !== el || session.address !== address ||
           !Number.isSafeInteger(byteStart) || byteStart < 0 || byteCount < 1 || byteCount > 262144) return null;
-      // The Web K service worker answers Safari's 0-1 probe with two dummy
-      // bytes. Use the already checked file header, after revalidating access.
-      if (operation === 'range' && byteStart === 0 && byteCount <= 2 && session.header?.length >= byteCount)
-        return {size:session.size, start:0, data:btoa(session.header.slice(0, byteCount)), bound:!!binding};
+      // Keep the opening range in this viewer only. AVPlayer's probe and
+      // first reads still pass the same access and source checks as a seek.
+      if (operation === 'range' && byteStart < session.prefix?.length) {
+        const part = session.prefix.slice(byteStart, byteStart + byteCount);
+        return {size:session.size, start:byteStart, data:btoa(part), bound:!!binding};
+      }
       const controller = new AbortController();
       session.jobs.set(jobKey, controller);
       let timedOut = false;
@@ -572,8 +625,9 @@ import WebKit
         let binary = '';
         for (let i = 0; i < used; i += 8192) binary += String.fromCharCode(...buffer.subarray(i, i + 8192));
         if (operation === 'open' && byteStart === 0) {
-          session.header = binary.slice(0, 2);
+          session.prefix = binary;
           session.size = size;
+          binary = binary.slice(0, 32);
         }
         return {size, start: byteStart, data: btoa(binary), bound:!!binding};
       } catch { return timedOut ? {timedOut:true} : null; }

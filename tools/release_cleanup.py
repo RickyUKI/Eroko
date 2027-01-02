@@ -133,10 +133,15 @@ def ipa_identity(ipa, version):
                 == (feed.BUNDLE, version.name, version.build), "安装包身份或构建号不符")
 
 
-def package(root, version):
+def package_path(root, version):
     ipa = version.folder(root) / "dist" / f"Eroko-{version.name}.ipa"
     if not ipa.parent.exists() and not ipa.parent.is_symlink():
         ipa = root / "test/distribution" / f"Eroko-{version.name}-{version.build}-ios-arm64-unsigned.ipa"
+    return ipa
+
+
+def package(root, version):
+    ipa = package_path(root, version)
     sidecar = ipa.with_suffix(".sha256")
     for p in (ipa, sidecar):
         clean_path(p)

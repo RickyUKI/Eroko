@@ -81,6 +81,27 @@ pub struct PluginUpdates {
     items: Vec<Arc<PluginChange>>,
     incomplete: bool,
 }
+
+impl PluginUpdates {
+    // Filter after matching the complete repository. An incompatible release
+    // still exists in the catalog and must never be treated as a withdrawal.
+    fn compatible_official(&self, app: &str) -> Result<Self> {
+        let host = release(app)?;
+        let mut items = Vec::new();
+        for change in &self.items {
+            if let Some(entry) = &change.entry {
+                if entry["apiVersion"] != api() || release(value(entry, "minAppVersion")?)? > host {
+                    continue;
+                }
+            }
+            items.push(change.clone());
+        }
+        Ok(Self {
+            items,
+            incomplete: self.incomplete,
+        })
+    }
+}
 #[uniffi::export]
 impl PluginUpdates {
     pub fn items(&self) -> Vec<Arc<PluginChange>> {
@@ -153,6 +174,20 @@ fn valid_entry(row: &Value, channel: &str) -> bool {
         && (row["metadataOnly"] == true) == (channel == "metadata")
 }
 impl SourceService {
+    fn official_entries(&self, channel: &str, request: &Request) -> Result<Vec<Value>> {
+        let bytes = self.repository_bytes(
+            &format!("{}/{channel}/index.json", sources_base()),
+            true,
+            request,
+        )?;
+        let mut index: Value =
+            serde_json::from_slice(&bytes).map_err(|_| SourceFailure::Unsupported)?;
+        match index.get_mut("sources").map(Value::take) {
+            Some(Value::Array(rows)) if index["apiVersion"] == api() => Ok(rows),
+            _ => Err(SourceFailure::Unsupported),
+        }
+    }
+
     fn repository_bytes(
         &self,
         address: &str,
@@ -477,25 +512,13 @@ impl SourceService {
             .iter()
             .filter_map(Value::as_str)
         {
-            let bytes = match self.repository_bytes(
-                &format!("{}/{channel}/index.json", sources_base()),
-                true,
-                &request,
-            ) {
+            let rows = match self.official_entries(channel, &request) {
                 Ok(v) => v,
                 Err(SourceFailure::Cancelled) => return Err(SourceFailure::Cancelled),
                 Err(_) => {
                     incomplete = true;
                     continue;
                 }
-            };
-            let index: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
-            let Some(rows) = index["sources"]
-                .as_array()
-                .filter(|_| index["apiVersion"] == api())
-            else {
-                incomplete = true;
-                continue;
             };
             for row in rows {
                 let key = row["key"].as_str().unwrap_or("");
@@ -504,11 +527,11 @@ impl SourceService {
                     incomplete = true;
                     continue;
                 }
-                if !valid_entry(row, channel) {
+                if !valid_entry(&row, channel) {
                     incomplete = true;
                     continue;
                 }
-                entries.insert(key.to_owned(), row.clone());
+                entries.insert(key.to_owned(), row);
             }
         }
         let list = self.catalog.management(&budget(&request))?;
@@ -541,13 +564,59 @@ impl SourceService {
         app: String,
         request: Arc<Request>,
     ) -> Result<Arc<PluginUpdates>> {
-        let official = self.check_plugin_updates(request.clone())?;
-        let mut items = official.items();
-        let mut incomplete = official.incomplete();
+        self.check_updates(None, app, request)
+    }
+    pub fn check_site_plugin_updates(
+        &self,
+        key: String,
+        app: String,
+        request: Arc<Request>,
+    ) -> Result<Arc<PluginUpdates>> {
+        self.check_updates(Some(&key), app, request)
+    }
+}
+impl SourceService {
+    fn check_updates(
+        &self,
+        key: Option<&str>,
+        app: String,
+        request: Arc<Request>,
+    ) -> Result<Arc<PluginUpdates>> {
+        let mut items = Vec::new();
+        let mut incomplete = false;
+        if key.is_none() {
+            let official = self
+                .check_plugin_updates(request.clone())?
+                .compatible_official(&app)?;
+            items = official.items;
+            incomplete = official.incomplete;
+        }
         let registry = self.catalog.management(&budget(&request))?;
+        let mut sources = registry["sources"].as_array().unwrap().as_slice();
+        if let Some(key) = key {
+            // Restrict the registry before consulting any third-party URL or repository.
+            let old = sources
+                .iter()
+                .find(|row| row["key"] == key)
+                .ok_or(SourceFailure::Unavailable)?;
+            if park_storage::plugins::is_official(old) {
+                let manifest = self.catalog.management_manifest(key, budget(&request))?;
+                let channel = official_channel(&manifest);
+                let rows = self.official_entries(channel, &request)?;
+                if request.cancelled.is_cancelled() {
+                    return Err(SourceFailure::Cancelled);
+                }
+                let updates = single_official_updates(old, channel, &rows)?;
+                return Ok(Arc::new(updates.compatible_official(&app)?));
+            }
+            if old["url"].as_str().is_none_or(str::is_empty) {
+                return Err(SourceFailure::Unavailable);
+            }
+            sources = std::slice::from_ref(old);
+        }
         let mut repositories = HashMap::new();
         let mut remaining = PREVIEW_BATCH_BYTES;
-        for old in registry["sources"].as_array().unwrap() {
+        for old in sources {
             if park_storage::plugins::is_official(old)
                 || old["url"].as_str().is_none_or(str::is_empty)
             {
@@ -584,6 +653,9 @@ impl SourceService {
         }
         Ok(Arc::new(PluginUpdates { items, incomplete }))
     }
+}
+#[uniffi::export]
+impl SourceService {
     pub fn preview_plugin_change(
         &self,
         change: Arc<PluginChange>,
@@ -790,12 +862,48 @@ fn can_link_repository(old: &Value, entry: &Value) -> bool {
             .is_some_and(|(from, to)| to >= from)
 }
 
-fn repository_update(old: &Value, rows: &[Value]) -> Result<Option<Value>> {
+fn official_channel(manifest: &Value) -> &'static str {
+    if manifest["metadataOnly"] == true {
+        "metadata"
+    } else if manifest["reverseSearchOnly"] == true {
+        "reverse-search"
+    } else {
+        "sources"
+    }
+}
+
+// Only a complete, cross-channel check may offer withdrawals. An absent or
+// ambiguous key in one channel is neither a verified update nor "up to date".
+fn single_official_updates(old: &Value, channel: &str, rows: &[Value]) -> Result<PluginUpdates> {
+    let row = repository_entry(old, rows)?;
+    if !valid_entry(row, channel) {
+        return Err(SourceFailure::Unsupported);
+    }
+    let mut items = Vec::new();
+    if release(value(row, "version")?)? > release(old["version"].as_str().unwrap_or("0.0.0"))? {
+        items.push(Arc::new(PluginChange {
+            old: old.clone(),
+            entry: Some(row.clone()),
+            checked_script: None,
+        }));
+    }
+    Ok(PluginUpdates {
+        items,
+        incomplete: false,
+    })
+}
+
+fn repository_entry<'a>(old: &Value, rows: &'a [Value]) -> Result<&'a Value> {
     let mut candidates = rows.iter().filter(|row| row["key"] == old["key"]);
     let row = candidates.next().ok_or(SourceFailure::Unavailable)?;
     if candidates.next().is_some() {
         return Err(SourceFailure::Unsupported);
     }
+    Ok(row)
+}
+
+fn repository_update(old: &Value, rows: &[Value]) -> Result<Option<Value>> {
+    let row = repository_entry(old, rows)?;
     let newer = release(value(row, "version")?)? > release(value(old, "version")?)?;
     Ok(newer.then(|| row.clone()))
 }
@@ -877,6 +985,95 @@ mod tests {
             .management(&budget(&Request::new()))
             .unwrap();
         assert_eq!(unchanged, registry);
+    }
+
+    #[test]
+    fn single_official_check_is_scoped_and_never_offers_removal() {
+        let old = json!({"key":"demo","origin":"builtin","version":"1.0.0"});
+        let mut row = json!({
+            "key":"demo", "name":"Demo", "version":"1.0.1", "minAppVersion":"0.10.5",
+            "apiVersion":api(), "sha256":"a".repeat(64),
+            "url":format!("{}/{}/assets/sources/demo.js", sources_base(), "b".repeat(40))
+        });
+        let check = |rows: &[Value]| single_official_updates(&old, "sources", rows);
+        assert_eq!(official_channel(&row), "sources");
+        let update = check(&[json!({"key":"other"}), row.clone()]).unwrap();
+        assert!(!update.incomplete());
+        assert_eq!(update.items.len(), 1);
+        assert_eq!(update.items[0].entry.as_ref(), Some(&row));
+        assert_eq!(update.items[0].old, old);
+        assert!(update
+            .compatible_official("0.9.9")
+            .unwrap()
+            .items
+            .is_empty());
+        assert_eq!(update.compatible_official("0.10.5").unwrap().items.len(), 1);
+        let mut incompatible = row.clone();
+        incompatible["apiVersion"] = json!(api() + 1);
+        let rejected = check(&[incompatible])
+            .unwrap()
+            .compatible_official("0.17.3")
+            .unwrap();
+        assert!(rejected.items.is_empty());
+        assert!(!rejected.incomplete);
+        assert!(check(&[]).is_err());
+        assert!(check(&[row.clone(), row.clone()]).is_err());
+        row["version"] = json!("1.0.0");
+        assert!(check(&[row.clone()]).unwrap().items.is_empty());
+        row["version"] = json!("0.9.0");
+        assert!(check(&[row.clone()]).unwrap().items.is_empty());
+        row["version"] = json!("1.0.1");
+        for (flag, channel) in [
+            ("metadataOnly", "metadata"),
+            ("reverseSearchOnly", "reverse-search"),
+        ] {
+            let mut special = row.clone();
+            special[flag] = json!(true);
+            assert_eq!(official_channel(&special), channel);
+            assert!(check(&[special.clone()]).is_err());
+            assert_eq!(
+                single_official_updates(&old, channel, &[special])
+                    .unwrap()
+                    .items
+                    .len(),
+                1
+            );
+        }
+        row["sha256"] = json!("invalid");
+        assert!(check(&[row]).is_err());
+    }
+
+    #[test]
+    fn single_custom_check_never_treats_an_invalid_source_as_current() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("park");
+        std::fs::create_dir(&root).unwrap();
+        let registry = json!({"sources":[
+            {"key":"direct","origin":"url","url":"bad-url","version":"1.0.0"},
+            {"key":"linked","origin":"url","url":"https://example.org/site.js",
+             "repositoryUrl":"bad-url","version":"1.0.0"},
+            {"key":"empty","origin":"url","url":"","version":"1.0.0"}
+        ],"removedOfficial":[]});
+        std::fs::write(root.join("sources.json"), registry.to_string()).unwrap();
+        let service = SourceService::new(
+            dir.path().display().to_string(),
+            dir.path().display().to_string(),
+            String::new(),
+            String::new(),
+            vec![],
+        )
+        .unwrap();
+        let check = |key: &str| {
+            service.check_site_plugin_updates(key.into(), "1.0.0".into(), Request::new())
+        };
+        for key in ["direct", "linked"] {
+            let updates = check(key).unwrap();
+            assert!(updates.items.is_empty());
+            assert!(updates.incomplete());
+        }
+        for key in ["empty", "missing"] {
+            assert!(matches!(check(key), Err(SourceFailure::Unavailable)));
+        }
     }
 
     #[test]

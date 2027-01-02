@@ -13,6 +13,10 @@ private let listingFilter = VersionedFileCache<ContentFilter> { data in
 
 /// 同一应用的窗口共用站点服务。资源文件与脚本均来自当前安装包。
 public final class SourceLibrary: BundledScripts, @unchecked Sendable {
+  @MainActor public private(set) lazy var siteUpdater = SiteUpdateModel<ProgressSession.SiteUpdate> {
+    $0.identity == $1.identity
+  }
+
   // Only bounded cover data and discovery metadata survive OS cache eviction.
   // Resolve once so the service and storage settings always use the same root.
   public static let persistentCache: URL? = {
@@ -978,9 +982,11 @@ extension ProgressSession {
   }
 
   public struct SiteUpdate: Identifiable, @unchecked Sendable {
-    public let id, name, version, host: String
+    public let identity = UUID()
+    public let id, name, existingVersion, version, host: String
     public let thirdParty: Bool
     fileprivate let change: PluginChange
+    fileprivate let root: URL
   }
 
   public struct RepositorySite: Identifiable, Decodable, Sendable {
@@ -989,19 +995,26 @@ extension ProgressSession {
     public let key, version, sha256, linkVersion: String?
   }
 
-  public func siteUpdates(_ library: SourceLibrary) async throws -> ([SiteUpdate], Bool) {
+  public func siteUpdates(_ library: SourceLibrary, key: String? = nil) async throws -> ([SiteUpdate], Bool) {
     let root = directory, app = SourceLibrary.pluginHostVersion
     return try await run { _, request in
       let service = try library.service(directory: root, request: request)
-      let changes = try service.checkAllPluginUpdates(app: app, request: request)
+      let changes: PluginUpdates
+      if let key {
+        changes = try service.checkSitePluginUpdates(key: key, app: app, request: request)
+      } else {
+        changes = try service.checkAllPluginUpdates(app: app, request: request)
+      }
       let items = try changes.items().compactMap { change -> SiteUpdate? in
         struct Entry: Decodable { let key, version, url: String; let name: String? }
-        struct Existing: Decodable { let origin: String? }
+        struct Existing: Decodable { let origin, version: String? }
         struct Change: Decodable { let entry: Entry?; let existing: Existing }
         let info = try JSONDecoder().decode(Change.self, from: Data(change.description().utf8))
         guard let entry = info.entry else { return nil }
-        return SiteUpdate(id: entry.key, name: entry.name ?? entry.key, version: entry.version,
-                          host: URL(string: entry.url)?.host ?? "", thirdParty: info.existing.origin == "url", change: change)
+        return SiteUpdate(id: entry.key, name: entry.name ?? entry.key,
+                          existingVersion: info.existing.version ?? "0.0.0", version: entry.version,
+                          host: URL(string: entry.url)?.host ?? "", thirdParty: info.existing.origin == "url",
+                          change: change, root: root)
       }
       return (items, changes.incomplete())
     }
@@ -1009,6 +1022,7 @@ extension ProgressSession {
 
   public func installUpdate(_ library: SourceLibrary, update: SiteUpdate) async throws {
     let root = directory, app = SourceLibrary.pluginHostVersion
+    guard update.root == root else { throw SiteReadError.malformed }
     try await run { _, request in
       let service = try library.service(directory: root, request: request)
       let offer = try service.previewPluginChange(change: update.change, app: app, request: request)
@@ -1035,12 +1049,31 @@ extension ProgressSession {
 
   public struct SiteReview: Identifiable, @unchecked Sendable {
     public let id, name, version, host: String
+    public let existingVersion: String?
+    public let replacesPersonalSite: Bool
+    public var isRollback: Bool {
+      existingVersion?.compare(version, options: .numeric) == .orderedDescending
+    }
     public let domains: [String]
     fileprivate let offer: PluginOffer
     fileprivate let root: URL
   }
 
-  /// Fallback for eligible updates that remain after automatic synchronization.
+  // Match the numeric major.minor.patch accepted by the source runtime.
+  static func bundledChange(from installed: String, to bundled: String,
+                            allowRollback: Bool) -> Bool {
+    func valid(_ version: String) -> Bool {
+      let parts = version.split(separator: ".", omittingEmptySubsequences: false)
+      return parts.count == 3 && parts.allSatisfy {
+        guard let number = UInt64($0) else { return false }
+        return String(number) == $0
+      }
+    }
+    guard installed != bundled, valid(installed), valid(bundled) else { return false }
+    return allowRollback || installed.compare(bundled, options: .numeric) == .orderedAscending
+  }
+
+  /// Only upgrades belong in an update list. Rollback is a separate, explicit action.
   public func bundledUpdateKeys(_ library: SourceLibrary) async throws -> [String] {
     let root = directory
     return try await run { _, request in
@@ -1055,29 +1088,28 @@ extension ProgressSession {
     struct List: Decodable {
       struct Row: Decodable {
         let key, version: String
-        let file, origin: String?
-        let enabled: Bool?
+        let file, origin, url, repositoryUrl: String?
       }
       let sources: [Row]
+      let removedOfficial: [String]?
     }
     let decoder = JSONDecoder()
     let bundled = try decoder.decode(List.self, from: index)
     let installed = try decoder.decode(List.self, from: registry)
     var versions = [String: String]()
-    for row in installed.sources where row.origin == "builtin" && row.enabled != false {
+    let removed = Set(installed.removedOfficial ?? [])
+    for row in installed.sources where !removed.contains(row.key) && row.repositoryUrl == nil &&
+        (row.origin == "official" || (row.origin == "builtin" && (row.url ?? "").isEmpty)) {
       versions[row.key] = row.version
     }
-    let release = #"^[0-9]+\.[0-9]+\.[0-9]+$"#
     return bundled.sources.compactMap { row in
       guard row.file == row.key + ".js", let current = versions[row.key],
-            current != row.version, current.range(of: release, options: .regularExpression) != nil,
-            row.version.range(of: release, options: .regularExpression) != nil,
-            current.compare(row.version, options: .numeric) == .orderedAscending else { return nil }
+            bundledChange(from: current, to: row.version, allowRollback: false) else { return nil }
       return row.key
     }
   }
 
-  /// A manual retry previews the local copy before asking for confirmation.
+  /// A manual restore can revert an official plugin, never a linked personal source.
   public func bundledSiteUpdate(_ library: SourceLibrary, key: String, builtinOnly: Bool = false,
                                 allowPersonalKonachan: Bool = false) async throws -> SiteReview? {
     let root = directory, app = SourceLibrary.pluginHostVersion
@@ -1093,16 +1125,15 @@ extension ProgressSession {
       let raw = try service.pluginRegistry(request: request)
       let registry = try JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any]
       let rows = registry?["sources"] as? [[String: Any]]
-      let release = #"^[0-9]+\.[0-9]+\.[0-9]+$"#
       guard let row = rows?.first(where: { $0["key"] as? String == key }),
             let origin = row["origin"] as? String,
-            origin == "builtin" || (!builtinOnly && (origin == "official" ||
-              (allowPersonalKonachan && key == "konachan" && origin == "url"))),
-            !builtinOnly || row["enabled"] as? Bool != false,
+            (registry?["removedOfficial"] as? [String])?.contains(key) != true,
+            row["repositoryUrl"] == nil,
+            (origin == "builtin" && (row["url"] as? String ?? "").isEmpty) ||
+              (!builtinOnly && (origin == "official" ||
+                (allowPersonalKonachan && key == "konachan" && origin == "url"))),
             let installed = row["version"] as? String,
-            installed.range(of: release, options: .regularExpression) != nil,
-            entry.version.range(of: release, options: .regularExpression) != nil,
-            installed.compare(entry.version, options: .numeric) == .orderedAscending,
+            Self.bundledChange(from: installed, to: entry.version, allowRollback: !builtinOnly && origin != "url"),
             let bytes = library.asset(name: entry.file) else { return nil }
 
       let expected = try JSONSerialization.data(withJSONObject: row)
@@ -1113,6 +1144,7 @@ extension ProgressSession {
       let manifest = try JSONDecoder().decode(Detail.self, from: Data(offer.description().utf8)).manifest
       guard manifest.key == key, manifest.version == entry.version else { throw SiteReadError.malformed }
       return SiteReview(id: key, name: manifest.name, version: manifest.version, host: "",
+                        existingVersion: installed, replacesPersonalSite: origin == "url",
                         domains: manifest.domains, offer: offer, root: root)
     }
   }
@@ -1128,7 +1160,8 @@ extension ProgressSession {
       let manifest = try JSONDecoder().decode(Detail.self, from: Data(offer.description().utf8)).manifest
       guard site.version == nil || site.version == manifest.version else { throw SiteReadError.malformed }
       return SiteReview(id: manifest.key, name: manifest.name, version: manifest.version,
-                        host: URL(string: site.url)?.host ?? "", domains: manifest.domains ?? [], offer: offer, root: root)
+                        host: URL(string: site.url)?.host ?? "", existingVersion: nil, replacesPersonalSite: false,
+                        domains: manifest.domains ?? [], offer: offer, root: root)
     }
   }
 

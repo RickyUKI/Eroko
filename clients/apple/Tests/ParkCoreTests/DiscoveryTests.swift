@@ -61,7 +61,17 @@ final class DiscoveryTests: XCTestCase {
     }
     let index = try JSONSerialization.data(withJSONObject: ["sources": files])
     let registry = try JSONSerialization.data(withJSONObject: ["sources": installed])
-    XCTAssertEqual(try ProgressSession.bundledUpdateKeys(index: index, registry: registry), ["older"])
+    XCTAssertEqual(try ProgressSession.bundledUpdateKeys(index: index, registry: registry), ["older", "remote", "disabled"])
+  }
+
+  func testBundledRollbackRequiresExplicitPermissionAndValidVersions() {
+    for allow in [true, false] {
+      XCTAssertEqual(ProgressSession.bundledChange(from: "0.0.10", to: "0.0.9", allowRollback: allow), allow)
+      XCTAssertTrue(ProgressSession.bundledChange(from: "0.0.9", to: "0.0.10", allowRollback: allow))
+      for invalid in ["0.0.9", "0.0.09", "0.9", "dev", "0.-1.2", "1..2"] {
+        XCTAssertFalse(ProgressSession.bundledChange(from: invalid, to: "0.0.9", allowRollback: allow))
+      }
+    }
   }
 
   private func selection(_ manifest: String, from key: String = "popular") throws -> DiscoveryFeedSelection? {

@@ -1,23 +1,10 @@
 import ParkCore
 import SwiftUI
 
-extension SiteWork {
-    static func sameCard(_ lhs: SiteWork, _ rhs: SiteWork) -> Bool {
-        lhs.id == rhs.id && lhs.title == rhs.title && lhs.subtitle == rhs.subtitle &&
-        lhs.cover == rhs.cover && lhs.coverBlurred == rhs.coverBlurred &&
-        lhs.badge == rhs.badge && lhs.badgeColor == rhs.badgeColor &&
-        lhs.duration == rhs.duration && lhs.pageCount == rhs.pageCount &&
-        lhs.uploaded == rhs.uploaded && lhs.rating == rhs.rating && lhs.views == rhs.views
-    }
-}
-
 /// One committed page window. A failed request never advances the cursor; a retry
 /// therefore asks for the same page. Repeated opaque cursors cannot loop forever.
 struct DiscoveryWindow {
     private(set) var works: [SiteWork] = []
-    // Compare first pages even after the user has scrolled through later pages.
-    private var firstPageCount = 0
-    var firstPage: ArraySlice<SiteWork> { works.prefix(firstPageCount) }
     private(set) var hasNext = false
     private(set) var nextPage = 1
     private(set) var cursor: String?
@@ -30,13 +17,11 @@ struct DiscoveryWindow {
     mutating func useSnapshot(_ items: [SiteWork]) {
         self = DiscoveryWindow()
         for item in items where identities.insert(item.id).inserted { works.append(item) }
-        firstPageCount = works.count
     }
 
     mutating func remove(_ id: String) {
         // Keep the identity reserved to avoid resurrecting a blocked work on a later page.
         guard let index = works.firstIndex(where: { $0.id == id }) else { return }
-        if index < firstPageCount { firstPageCount -= 1 }
         works.remove(at: index)
     }
 
@@ -71,7 +56,6 @@ struct DiscoveryWindow {
             identities.removeAll()
             retainingSnapshot = false
         }
-        if nextPage == 1 { firstPageCount = works.count }
         paused = hasNext && consecutiveEmpty >= emptyLimit
         nextPage += 1
     }
@@ -222,11 +206,10 @@ private enum DiscoveryRow: Identifiable {
 /// A user refresh waits for the catalog and only the shelves on screen at
 /// the time of the gesture. Scrolling can remove work but never adds to it.
 struct DiscoveryRefresh {
-    enum Result { case changed, unchanged, failed, cancelled }
+    enum Result { case success, failed, cancelled }
     let revision: Int
     private var pending: Set<String>
     private var catalogOK: Bool?
-    private var changed = false
     private var succeeded = false
     private var failed = false
 
@@ -240,8 +223,7 @@ struct DiscoveryRefresh {
     mutating func settle(_ site: String, revision: Int, result: Result) {
         guard revision == self.revision, pending.remove(site) != nil else { return }
         switch result {
-        case .changed: changed = true; succeeded = true
-        case .unchanged: succeeded = true
+        case .success: succeeded = true
         case .failed: failed = true
         case .cancelled: break
         }
@@ -251,8 +233,7 @@ struct DiscoveryRefresh {
         guard let catalogOK, pending.isEmpty else { return nil }
         if !catalogOK { return "刷新失败，请重试" }
         if failed { return succeeded ? "部分站点未能刷新" : "刷新失败，请重试" }
-        if !succeeded { return "站点列表已刷新" }
-        return changed ? "发现页已刷新" : "已刷新，暂无变化"
+        return "已刷新"
     }
 }
 
@@ -492,9 +473,6 @@ struct DiscoveryRefresh {
                 shortcuts()
                 if !inline {
                     filters.padding(.horizontal, ParkGap.page).padding(.top, 8).padding(.bottom, 2)
-                }
-                if !incognito && catalog != nil {
-                    DiscoverySourceUpdates(session: session, library: library, revision: directory.reload, tr: tr)
                 }
                 if !savingMode.showsHomeFeeds {
                     Text(tr(savingMode.searchOnlySources ?
@@ -771,88 +749,6 @@ struct DiscoveryRefresh {
                 shelfHeader(site, group: group, hasPreview: false, start: nil)
             }
         }.padding(.bottom, hasPreview ? 8 : 4)
-    }
-}
-
-/// Existing installations keep their scripts until the user reviews an update.
-/// Do not check remote repositories or load individual scripts on first paint.
-@MainActor private struct DiscoverySourceUpdates: View {
-    let session: ProgressSession
-    let library: SourceLibrary
-    let revision: Int
-    let tr: (String) -> String
-    @State private var keys: [String] = []
-    @State private var reviews: [ProgressSession.SiteReview] = []
-    @State private var reviewing = false
-    @State private var busy = false
-    @State private var failed = false
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            if !keys.isEmpty {
-                Button {
-                    busy = true
-                    failed = false
-                    Task { await prepare() }
-                } label: {
-                    HStack {
-                        Label(tr("内置站点") + " · " + tr("更新") + " (\(keys.count))",
-                              systemImage: "arrow.down.circle")
-                        Spacer()
-                        if busy { ProgressView() }
-                        else { Image(systemName: "chevron.right").font(.caption) }
-                    }.frame(minHeight: 44).contentShape(Rectangle())
-                }
-                .parkSecondary().disabled(busy)
-                .accessibilityIdentifier("discovery-bundled-updates")
-                if failed { Text(tr("部分站点更新失败")).font(.footnote).foregroundStyle(.secondary) }
-            }
-        }
-        .padding(.horizontal, ParkGap.page)
-        .task(id: revision) {
-            guard !busy, let available = try? await session.bundledUpdateKeys(library),
-                  !Task.isCancelled else { return }
-            keys = available
-        }
-        .alert(tr("内置站点"), isPresented: $reviewing) {
-            Button(tr("取消"), role: .cancel) { reviews = [] }
-            Button(tr("更新全部")) {
-                busy = true
-                Task { await install() }
-            }.accessibilityIdentifier("discovery-confirm-updates")
-        } message: {
-            Text(reviews.map { $0.name + " " + $0.version + " · " + $0.domains.joined(separator: ", ") }
-                .joined(separator: "\n"))
-        }
-    }
-
-    private func prepare() async {
-        defer { busy = false }
-        var available = [ProgressSession.SiteReview]()
-        for key in keys {
-            do {
-                if let review = try await session.bundledSiteUpdate(library, key: key, builtinOnly: true) {
-                    available.append(review)
-                }
-            } catch { failed = true }
-        }
-        reviews = available
-        if !available.isEmpty { reviewing = true }
-        else if !failed { keys = [] }
-    }
-
-    private func install() async {
-        var changed = [String]()
-        for review in reviews {
-            do {
-                try await session.installSite(library, review: review)
-                keys.removeAll { $0 == review.id }
-                changed.append(review.id)
-            } catch { failed = true }
-        }
-        reviews = []
-        busy = false
-        if !changed.isEmpty { NotificationCenter.default.post(name: .parkHomeSiteVisibilityChanged, object: changed) }
     }
 }
 
@@ -1216,10 +1112,9 @@ struct HomeFeedStart {
             }
             try Task.checkCancellation()
             guard key == current else { return }
-            let previous = append ? nil : window.firstPage
             window.accept(page.items, page: page, replacing: !append, emptyLimit: 3)
-            if let previous {
-                result = previous.elementsEqual(window.firstPage, by: SiteWork.sameCard) ? .unchanged : .changed
+            if !append {
+                result = .success
                 loadedAt = .now
             }
             delivered = current

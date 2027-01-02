@@ -78,27 +78,25 @@ var shelf = DiscoveryWindow()
 let firstPage = [SiteWork(id: "1"), SiteWork(id: "2")]
 shelf.accept(firstPage, page: SiteWorkPage(cursor: "p", hasNext: true), replacing: true, emptyLimit: 3)
 shelf.accept([SiteWork(id: "2"), SiteWork(id: "3")], page: SiteWorkPage(cursor: nil, hasNext: false), replacing: false, emptyLimit: 3)
-precondition(shelf.firstPage.elementsEqual(firstPage) && shelf.works.count == 3)
-let previous = shelf.firstPage
+precondition(shelf.works == firstPage + [SiteWork(id: "3")])
 shelf.accept([SiteWork(id: "1")], page: SiteWorkPage(cursor: nil, hasNext: false), replacing: true, emptyLimit: 3)
-precondition(!previous.elementsEqual(shelf.firstPage))
-precondition(shelf.firstPage.count == 1)
+precondition(shelf.works == [SiteWork(id: "1")])
 shelf.remove("1")
-precondition(shelf.firstPage.isEmpty)
+precondition(shelf.works.isEmpty)
 var refresh = DiscoveryRefresh(revision: 3, visible: ["a", "b"])
 refresh.catalog(true)
 refresh.settle("a", revision: 2, result: .failed)
-refresh.settle("b", revision: 3, result: .unchanged)
+refresh.settle("b", revision: 3, result: .success)
 refresh.settle("b", revision: 3, result: .failed)
 precondition(refresh.message == nil)
-refresh.settle("a", revision: 3, result: .unchanged)
-precondition(refresh.message == "已刷新，暂无变化")
+refresh.settle("a", revision: 3, result: .success)
+precondition(refresh.message == "已刷新")
 for (first, second, message): (DiscoveryRefresh.Result, DiscoveryRefresh.Result, String) in [
-    (.changed, .unchanged, "发现页已刷新"),
-    (.failed, .changed, "部分站点未能刷新"),
+    (.success, .success, "已刷新"),
+    (.failed, .success, "部分站点未能刷新"),
     (.failed, .failed, "刷新失败，请重试"),
-    (.cancelled, .unchanged, "已刷新，暂无变化"),
-    (.cancelled, .cancelled, "站点列表已刷新")
+    (.cancelled, .success, "已刷新"),
+    (.cancelled, .cancelled, "已刷新")
 ] {
     var result = DiscoveryRefresh(revision: 5, visible: ["a", "b"])
     result.settle("a", revision: 5, result: first)

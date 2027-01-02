@@ -126,7 +126,9 @@ enum InstalledSources {
                          back: closeSite, telegramOnly: true)
       } else if let chosen, let library = InstalledSources.library {
         SourceResults(session: session, library: library, site: chosen, locale: locale, incognito: incognito,
-                      tr: tr, startInSearch: searchOnly, close: closeSite).id(chosen.id)
+                      tr: tr, startInSearch: searchOnly, replaceSite: { updated in
+                        if self.chosen?.key == updated.key { self.chosen = updated }
+                      }, close: closeSite).id(chosen.id)
       }
     }
   }
@@ -796,15 +798,15 @@ struct DiscoveryTab: View {
   @State private var selected = Set<String>()
   @State private var removing = false
   private typealias Updates = SiteUpdateModel<ProgressSession.SiteUpdate>
-  @State private var updater = Updates()
+  private var updater: Updates { library.siteUpdater }
   private var updates: [ProgressSession.SiteUpdate] { updater.updates }
   private var checking: Bool { updater.checking }
   @State private var adding = false
   @State private var address = ""
   @State private var repository: [ProgressSession.RepositorySite] = []
   @State private var review: ProgressSession.SiteReview?
-  @State private var applyingUpdates = false
-  @State private var batchProgress: (current: Int, total: Int)?
+  @State private var pendingBatch: [ProgressSession.SiteUpdate]?
+  private var batchProgress: (current: Int, total: Int)? { updater.progress }
   @State private var autoCheck = false
   @State private var pendingUpdate: ProgressSession.SiteUpdate?
 
@@ -917,6 +919,7 @@ struct DiscoveryTab: View {
         Toggle(tr("启用"), isOn: Binding(get: { row.enabled }, set: { enabled in
           Task { await update {
             try await session.setSiteEnabled(library, key: row.id, enabled: enabled)
+            updater.invalidate()
             displayOrder.clear()
             NotificationCenter.default.post(name: .parkSiteOrderChanged, object: nil)
           } }
@@ -991,7 +994,7 @@ struct DiscoveryTab: View {
       .font(.subheadline.weight(.semibold)).frame(minWidth: 100, maxWidth: .infinity, minHeight: 50)
       .accessibilityIdentifier("sites-update-progress")
     } else {
-      Button { applyingUpdates = true } label: {
+      Button { pendingBatch = updates } label: {
         Text(tr("更新全部")).frame(maxWidth: .infinity).fixedSize(horizontal: false, vertical: true)
       }
       .parkPrimary().buttonBorderShape(.capsule)
@@ -1016,7 +1019,7 @@ struct DiscoveryTab: View {
     ForEach(updates) { item in
       Button { pendingUpdate = item } label: {
         VStack(alignment: .leading) {
-          Text(item.name + " · " + item.version).foregroundStyle(.primary)
+          Text(item.name + " · " + item.versionChange).foregroundStyle(.primary)
           Text(tr(item.thirdParty ? "第三方站点" : "官方站点仓库") + " · " + item.host)
             .font(.footnote).foregroundStyle(.secondary)
         }
@@ -1104,6 +1107,7 @@ struct DiscoveryTab: View {
                   Task {
                     await update {
                       try await session.linkSites(library, address: url, keys: linkKeys)
+                      updater.invalidate()
                       repository = []
                     }
                     if !failed { checkUpdates() }
@@ -1139,9 +1143,11 @@ struct DiscoveryTab: View {
           checkUpdates()
           await updater.waitForCheck()
         }
-    }.nextCanvas().disabled(busy)
-    .onDisappear { updater.cancel() }
-    .sheet(item: $editingSite) { site in
+    }.nextCanvas().disabled(busy || !updater.installing.isEmpty)
+    .onChange(of: updater.installing.isEmpty) { _, ready in
+      if ready, !busy { Task { await update {} } }
+    }
+    .sheet(item: $editingSite, onDismiss: { Task { await update {} } }) { site in
       SiteSettingsPage(session: session, library: library, managed: site, locale: locale, tr: tr)
         .id(site.id)
     }
@@ -1208,15 +1214,16 @@ struct DiscoveryTab: View {
         } }
       }
     } message: { site in Text(site.name) }
-    .alert(tr("更新全部"), isPresented: $applyingUpdates) {
+    .alert(tr("更新全部"), isPresented: Binding(get: { pendingBatch != nil }, set: { if !$0 { pendingBatch = nil } }),
+           presenting: pendingBatch) { snapshot in
       Button(tr("取消"), role: .cancel) {}
-      Button(tr("更新全部")) { Task { await install(updates, batch: true) } }
-    } message: { Text(updates.map { $0.name + " " + $0.version + " · " + $0.host }.joined(separator: "\n")) }
+      Button(tr("更新全部")) { Task { await install(snapshot) } }
+    } message: { snapshot in Text(snapshot.map { $0.summary(tr) }.joined(separator: "\n\n")) }
     .alert(tr("更新"), isPresented: Binding(get: { pendingUpdate != nil }, set: { if !$0 { pendingUpdate = nil } }),
            presenting: pendingUpdate) { item in
       Button(tr("取消"), role: .cancel) {}
       Button(tr("更新")) { Task { await install([item]) } }
-    } message: { item in Text(item.name + " " + item.version + " · " + item.host) }
+    } message: { item in Text(item.summary(tr)) }
     .task(id: measuring) {
       guard measuring else { return }
       do { try await displayOrder.measure(session, library: library) }
@@ -1227,6 +1234,7 @@ struct DiscoveryTab: View {
       Button(tr("取消"), role: .cancel) {}
       Button(tr("恢复")) { Task { await update {
         try await session.restoreSiteOrder(library)
+        updater.invalidate()
         displayOrder.clear()
         NotificationCenter.default.post(name: .parkSiteOrderChanged, object: nil)
       } } }
@@ -1258,18 +1266,14 @@ struct DiscoveryTab: View {
     updater.check(load: { [session, library] in try await session.siteUpdates(library) }, message: siteMessage)
   }
 
-  private func install(_ items: [ProgressSession.SiteUpdate], batch: Bool = false) async {
-    guard !busy, !checking else { return }
-    defer { batchProgress = nil }
+  private func install(_ items: [ProgressSession.SiteUpdate]) async {
+    guard !busy else { return }
     await update {
-      try await updater.install(items) { item in
-        if batch {
-          batchProgress = ((batchProgress?.current ?? 0) + 1, items.count)
-        }
-        try await session.installUpdate(library, update: item)
-      } changed: { ids in
+      do {
+        _ = try await installSiteUpdates(items, session: session, library: library)
         displayOrder.clear()
-        NotificationCenter.default.post(name: .parkHomeSiteVisibilityChanged, object: ids)
+      } catch Updates.InstallError.changed {
+        ParkToastCenter.shared.show(tr("站点已变化，请重新检查更新"))
       }
     }
   }
@@ -1279,13 +1283,14 @@ struct DiscoveryTab: View {
     let key = rows[index].id, anchor = rows[index + offset].id
     Task { await update {
       try await session.moveSite(library, key: key, anchor: anchor, after: offset > 0)
+      updater.invalidate()
       displayOrder.clear()
       NotificationCenter.default.post(name: .parkSiteOrderChanged, object: nil)
     } }
   }
 
   private func update(_ change: () async throws -> Void) async {
-    guard !busy, !checking else { return }
+    guard !busy else { return }
     busy = true
     defer { busy = false }
     do {
@@ -1396,50 +1401,24 @@ enum SourceResultsMerge {
   }
 }
 
-@MainActor struct BundledSiteUpdateButton: View {
-  let session: ProgressSession
-  let library: SourceLibrary
-  let key: String
-  let tr: (String) -> String
-  var offerSwitch = false
-  let updated: () -> Void
-  @State private var offer: ProgressSession.SiteReview?
-
-  var body: some View {
-    VStack {
-      if let offer, offer.id == key {
-        BundledSiteUpdateAction(session: session, library: library, offer: offer, tr: tr, offerSwitch: offerSwitch) {
-          self.offer = nil
-          updated()
-        }
-      }
-    }.task(id: key) {
-      let update = try? await session.bundledSiteUpdate(library, key: key, allowPersonalKonachan: offerSwitch)
-      guard !Task.isCancelled else { return }
-      offer = update
-    }
-  }
-}
-
 /// A list row must only exist when a concrete update is available.
 @MainActor struct BundledSiteUpdateAction: View {
   let session: ProgressSession
   let library: SourceLibrary
   let offer: ProgressSession.SiteReview
   let tr: (String) -> String
-  let offerSwitch: Bool
-  let updated: () -> Void
   @State private var confirming = false
   @State private var installing = false
   @State private var failed = false
 
   var body: some View {
     VStack(spacing: 8) {
-      let action = tr(offerSwitch ? "改用内置版本" : "更新")
+      let action = tr(offer.replacesPersonalSite ? "改用内置版本" : "恢复内置版本")
       Button { confirming = true } label: {
-        Label(action + " · " + offer.name + " " + offer.version, systemImage: "arrow.down.circle")
+        Label(action + " · " + offer.version, systemImage: "arrow.counterclockwise")
           .multilineTextAlignment(.center)
-      }.parkPrimary().disabled(installing).accessibilityIdentifier("site-bundled-update")
+      }.parkNeutralRow().disabled(installing || !library.siteUpdater.installing.isEmpty || library.siteUpdater.checking(offer.id))
+      .accessibilityIdentifier("site-bundled-update")
       .alert(action, isPresented: $confirming) {
         Button(tr("取消"), role: .cancel) {}
         Button(action) {
@@ -1448,19 +1427,140 @@ enum SourceResultsMerge {
           Task {
             defer { installing = false }
             do {
-              try await session.installSite(library, review: offer)
-              HomePreviewCache.clear(site: offer.id)
-              NotificationCenter.default.post(name: .parkHomeSiteVisibilityChanged, object: offer.id)
-              updated()
+              try await library.siteUpdater.installBundled(offer.id) {
+                try await session.installSite(library, review: offer)
+              }
+              notifySiteUpdates([offer.id])
+              ParkToastCenter.shared.show(tr("已恢复"))
             } catch { failed = true }
           }
         }.accessibilityIdentifier("confirm-bundled-update")
       } message: {
-        let note = offerSwitch ? [tr("将替换当前插件，并改用内置站点的更新来源。")] : []
-        Text((note + [tr("内置站点") + " · " + offer.name + " " + offer.version] + offer.domains).joined(separator: "\n"))
+        let versions = (offer.existingVersion.map { $0 + " → " } ?? "") + offer.version
+        let note = offer.replacesPersonalSite ? [tr("将替换当前插件，并改用内置站点的更新来源。")] :
+          offer.isRollback ? [tr("将回退到内置的旧版插件。恢复后仍可检查在线更新。")] : []
+        Text(([offer.name + " · " + versions] + note + offer.domains).joined(separator: "\n"))
       }
       if installing { ProgressView() }
       if failed { Text(tr("官方站点更新失败")).font(.callout).foregroundStyle(.secondary) }
+    }
+  }
+}
+
+
+private extension ProgressSession.SiteUpdate {
+  var versionChange: String { existingVersion + " → " + version }
+  func summary(_ tr: (String) -> String) -> String {
+    name + " · " + versionChange + "\n" + tr(thirdParty ? "第三方站点" : "官方站点仓库") + " · " + host
+  }
+}
+
+@MainActor private func notifySiteUpdates(_ keys: [String]) {
+  keys.forEach { HomePreviewCache.clear(site: $0) }
+  NotificationCenter.default.post(name: .parkHomeSiteVisibilityChanged, object: keys)
+}
+
+@MainActor private func installSiteUpdates(_ items: [ProgressSession.SiteUpdate], session: ProgressSession,
+                                           library: SourceLibrary) async throws -> Set<String> {
+  try await library.siteUpdater.install(items, apply: { item in
+    try await session.installUpdate(library, update: item)
+  }, changed: notifySiteUpdates)
+}
+
+/// Keep the menu reachable even when the site can't load its catalog.
+@MainActor struct SitePluginMenu<Actions: View>: View {
+  let session: ProgressSession
+  let library: SourceLibrary
+  let key: String
+  let incognito: Bool
+  let tr: (String) -> String
+  @ViewBuilder let actions: () -> Actions
+  @State private var pending: ProgressSession.SiteUpdate?
+  @State private var visible = false
+
+  private var updater: SiteUpdateModel<ProgressSession.SiteUpdate> { library.siteUpdater }
+  private var offer: ProgressSession.SiteUpdate? { updater.offer(key) }
+  private var installing: Bool { updater.installing.contains(key) }
+  private var checking: Bool { updater.checking(key) }
+  private var action: String {
+    if installing { return tr("正在更新站点插件") }
+    if checking { return tr("正在检查更新…") }
+    if let offer { return tr("更新插件") + " · " + offer.version }
+    return tr("检查插件更新")
+  }
+
+  var body: some View {
+    Menu {
+      if Actions.self != EmptyView.self {
+        actions()
+        Divider()
+      }
+      Button {
+        if let offer { pending = offer } else { check(automatic: false) }
+      } label: {
+        Label(action, systemImage: offer == nil ? "arrow.triangle.2.circlepath" : "arrow.down.circle")
+      }
+      .accessibilityIdentifier("site-plugin-update")
+      .disabled(checking || !updater.installing.isEmpty)
+      if offer != nil, updater.failed(key), !installing, !checking {
+        Button { check(automatic: false) } label: {
+          Label(tr("重新检查插件更新"), systemImage: "arrow.triangle.2.circlepath")
+        }.disabled(!updater.installing.isEmpty)
+      }
+    } label: {
+      if checking || installing {
+        ProgressView().controlSize(.small).tint(.primary)
+      } else {
+        ParkControlIcon(symbol: "ellipsis")
+          .overlay(alignment: .topTrailing) {
+            if offer != nil {
+              Circle().fill(.tint).frame(width: 7, height: 7).padding(6)
+                .accessibilityHidden(true).allowsHitTesting(false)
+            }
+          }
+      }
+    }
+    .parkRoundButton()
+    .accessibilityLabel(tr("更多"))
+    .accessibilityValue(offer != nil || checking || installing ? action : "")
+    .accessibilityHint(offer == nil ? "" : tr("有可用的插件更新"))
+    .accessibilityIdentifier("site-more")
+    .onAppear { visible = true }
+    .onDisappear { visible = false; pending = nil }
+    .task(id: key) {
+      guard !incognito, updater.shouldCheck(key),
+            let preferences = try? await session.privacySettings(), preferences.autoSourceUpdates == true,
+            !Task.isCancelled, updater.shouldCheck(key) else { return }
+      check(automatic: true)
+    }
+    .alert(tr("更新插件"), isPresented: Binding(get: { pending != nil }, set: { if !$0 { pending = nil } }),
+           presenting: pending) { item in
+      Button(tr("取消"), role: .cancel) {}
+      Button(tr("更新")) { Task { await install(item) } }
+    } message: { item in Text(item.summary(tr)) }
+  }
+
+  private func check(automatic: Bool) {
+    updater.checkSite(key, load: { [session, library, key] in
+      try await session.siteUpdates(library, key: key)
+    }, message: { _ in "无法检查插件更新，请重试" }) { outcome in
+      guard !automatic, visible else { return }
+      switch outcome {
+      case .available(let item): pending = item
+      case .current: ParkToastCenter.shared.show(tr("站点已是最新版本"))
+      case .failed(let message): ParkToastCenter.shared.show(tr(message))
+      }
+    }
+  }
+
+  private func install(_ item: ProgressSession.SiteUpdate) async {
+    do {
+      let changed = try await installSiteUpdates([item], session: session, library: library)
+      ParkToastCenter.shared.show(tr(changed.contains(item.id) ? "已更新" : "插件更新失败，请重试"))
+    } catch SiteUpdateModel<ProgressSession.SiteUpdate>.InstallError.changed {
+      ParkToastCenter.shared.show(tr("站点已变化，请重新检查更新"))
+    } catch {
+      if !Task.isCancelled { ParkToastCenter.shared.show(tr("插件更新失败，请重试")) }
     }
   }
 }

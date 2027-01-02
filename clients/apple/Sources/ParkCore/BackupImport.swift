@@ -94,6 +94,7 @@ extension ProgressSession {
         library.refreshAfterRestoreInstall(directory: directory)
         RestoredReviewScope.shared.publish(directory,reviewGeneration,missing.map(\.key))
         await MainActor.run {
+            library.siteUpdater.invalidate()
             let center = NotificationCenter.default
             center.post(name: .parkReaderModeChanged, object: nil)
             center.post(name: .parkHistoryChanged, object: nil)
@@ -150,6 +151,9 @@ extension ProgressSession {
         guard directory==review.candidate.root else{throw SiteReadError.malformed}
         try await run {_,request in try RestoredReviewScope.shared.commit(review,browser:browser,request:request)}
         review.candidate.library.refreshAfterRestoreInstall(directory:directory)
-        await MainActor.run{NotificationCenter.default.post(name:.parkHomeSiteVisibilityChanged,object:nil)}
+        await MainActor.run {
+            review.candidate.library.siteUpdater.invalidate()
+            NotificationCenter.default.post(name: .parkHomeSiteVisibilityChanged, object: nil)
+        }
     }
 }

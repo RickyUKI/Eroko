@@ -544,6 +544,9 @@ import UIKit
   private var pip: AVPictureInPictureController?
   private var nowPlaying: MPNowPlayingSession?
   private var subscriptions = Set<AnyCancellable>()
+  private weak var posterItem: AVPlayerItem?
+  private var startupPoster: UIImageView?
+  private var posterObservation: AnyCancellable?
   private var attachmentSize: AnyCancellable?
   private var itemStatus: AnyCancellable?
   private var timeToken: Any?
@@ -676,6 +679,7 @@ import UIKit
 
     if !enabled {
       self.startup?.cancel()
+      clearStartupPoster()
       cancelInteraction()
       if pip?.isPictureInPictureActive == true { pip?.stopPictureInPicture() }
     }
@@ -687,6 +691,36 @@ import UIKit
       refreshStatus()
       setShown(true)
     }
+  }
+
+  // Only show the preview before the first frame, never again during a seek.
+  func setStartupPoster(_ image: CGImage?) {
+    guard enabled, let image, let item = player?.currentItem else {
+      clearStartupPoster()
+      return
+    }
+    guard item !== posterItem else { return }
+    clearStartupPoster()
+    posterItem = item
+    guard !picture.video.isReadyForDisplay else { return }
+    let poster = UIImageView(frame: feedback.bounds)
+    poster.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+    poster.contentMode = .scaleAspectFit
+    poster.image = UIImage(cgImage: image)
+    feedback.insertSubview(poster, at: 0)
+    startupPoster = poster
+    posterObservation = picture.video.publisher(for: \.isReadyForDisplay)
+      .first(where: { $0 }).receive(on: DispatchQueue.main)
+      .sink { [weak self, weak poster] _ in
+        guard let self, let poster, self.startupPoster === poster else { return }
+        self.clearStartupPoster()
+      }
+  }
+
+  private func clearStartupPoster() {
+    posterObservation = nil
+    startupPoster?.removeFromSuperview()
+    startupPoster = nil
   }
 
   private func observe(_ player: AVPlayer) {
@@ -703,6 +737,7 @@ import UIKit
     player.publisher(for: \.currentItem).receive(on: DispatchQueue.main)
       .sink { [weak self, weak player] item in
         guard let self, let player, self.player === player, player.currentItem === item else { return }
+        if item == nil || self.posterItem !== item { self.clearStartupPoster() }
         self.cancelInteraction()
         self.loadTracks(item)
         let zoom = self.viewport.zoom
@@ -746,6 +781,8 @@ import UIKit
   private func unbind() {
     startup?.cancel()
     startup = nil
+    clearStartupPoster()
+    posterItem = nil
     subscriptions.removeAll()
     itemStatus = nil
     attachmentSize = nil

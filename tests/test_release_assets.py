@@ -1,6 +1,7 @@
 import copy
 import hashlib
 import io
+import json
 import plistlib
 import subprocess
 import tempfile
@@ -37,6 +38,35 @@ class ReleaseChecks(unittest.TestCase):
                         "browser_download_url": f"{assets.feed.PROJECT}/releases/download/v0.12.0/{n}"}
                        for index, (n, data) in enumerate(self.files.items(), 1)],
         }
+
+    def test_bundled_plugins_match_main_and_latest_compatible_release(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        directory = root / "assets/sources"
+        directory.mkdir(parents=True)
+        (root / "pubspec.yaml").write_text("plugin_host_version: 0.17.3\n")
+        (root / "assets/public-contract.json").write_text(json.dumps({
+            "sourceProtocol": {"apiVersion": 2}, "officialRepositories": {"channels": ["sources"]}
+        }))
+        row = dict(key="demo", version="0.0.10", minAppVersion="0.17.3", file="demo.js")
+        script = b"fixture"
+        (directory / "demo.js").write_bytes(script)
+        (directory / "index.json").write_text(json.dumps(dict(apiVersion=2, sources=[row])))
+        ipa = root / "test.ipa"
+        with ZipFile(ipa, "w") as archive:
+            for file in directory.iterdir():
+                archive.write(file, "Payload/Eroko.app/ParkSources/" + file.name)
+        offer = dict(row, apiVersion=2, sha256=hashlib.sha256(script).hexdigest())
+        for updates in [{}, {"version": "0.0.9"}, {"version": "0.0.11", "minAppVersion": "0.17.4"}]:
+            self.api.return_value = dict(apiVersion=2, sources=[offer | updates])
+            self.github.verify_bundled_sources(root, ipa)
+        for updates in [{"key": "missing"}, {"version": "0.0.11"}, {"sha256": "0" * 64}]:
+            self.api.return_value = dict(apiVersion=2, sources=[offer | updates])
+            with self.assertRaises(RuntimeError):
+                self.github.verify_bundled_sources(root, ipa)
+        self.api.return_value = dict(apiVersion=2, sources=[offer])
+        (directory / "demo.js").write_bytes(b"changed")
+        with self.assertRaisesRegex(RuntimeError, "发布源码"):
+            self.github.verify_bundled_sources(root, ipa)
 
     def test_versions_by_publication_date_across_pages(self):
         older = dict(self.release, tag_name="v0.11.3", id=8, published_at="2026-11-30T00:00:00Z")

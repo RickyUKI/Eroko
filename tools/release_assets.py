@@ -167,6 +167,48 @@ def _verify(item, version, *, draft=False):
 
 class GitHub:
     @_guard
+    def verify_bundled_sources(self, root: Path, ipa: Path):
+        """Check the release candidate without downloading or executing remote scripts."""
+        contract = json.loads((root / "assets/public-contract.json").read_bytes())
+        host = feed.version_key(re.search(r"^plugin_host_version:\s*([0-9.]+)\s*$",
+                                         (root / "pubspec.yaml").read_text(), re.M)[1])
+        directory = root / "assets/sources"
+        prefix = "Payload/Eroko.app/ParkSources/"
+        bundled = {}
+        with zipfile.ZipFile(ipa) as archive:
+            raw = archive.read(prefix + "index.json")
+            _check(raw == (directory / "index.json").read_bytes(), "IPA 内置站点清单与发布源码不一致")
+            index = json.loads(raw)
+            api = contract["sourceProtocol"]["apiVersion"]
+            _check(index["apiVersion"] == api and index["sources"], "IPA 内置站点清单无效")
+            for row in index["sources"]:
+                key, name = row["key"], row["file"]
+                _check(re.fullmatch(r"[\w-]+", key, re.ASCII) and name == key + ".js" and key not in bundled,
+                       "内置插件路径或标识无效")
+                data = archive.read(prefix + name)
+                _check(data and data == (directory / name).read_bytes(), f"{key} 内置脚本与发布源码不一致")
+                _check(feed.version_key(row["minAppVersion"]) <= host, f"{key} 需要更高版本的插件宿主")
+                bundled[key] = feed.version_key(row["version"]), hashlib.sha256(data).hexdigest()
+
+        # The current app may contain an approved new plugin or a higher version
+        # that is about to ship. Do not replace it with bytes from the network.
+        seen = set()
+        for channel in contract["officialRepositories"]["channels"]:
+            remote = _api(f"contents/index.json?ref={channel}", "-H", "Accept: application/vnd.github.raw+json")
+            _check(remote["apiVersion"] == api and remote["sources"], f"{channel} 更新索引无效")
+            for row in remote["sources"]:
+                key = row["key"]
+                _check(key not in seen, f"官方更新索引重复列出 {key}")
+                seen.add(key)
+                if row["apiVersion"] != api or feed.version_key(row["minAppVersion"]) > host:
+                    continue
+                _check(key in bundled, f"IPA 缺少兼容的官方插件 {key}")
+                local, digest = bundled[key]
+                latest = feed.version_key(row["version"])
+                _check(local >= latest, f"IPA 内置的 {key} 低于官方更新源版本")
+                _check(local != latest or digest == row["sha256"].lower(), f"{key} 同版本脚本校验值不一致")
+
+    @_guard
     def versions(self) -> list[str]:
         return _versions(_releases())
 

@@ -396,7 +396,7 @@ import ParkCore
         }
         Spacer(minLength: 0)
         TranslationControls(page: translationPage, tr: tr, compact: true).parkRoundButton()
-        Menu {
+        SitePluginMenu(session: session, library: library, key: site.key, incognito: incognito, tr: tr) {
           if model.manualRefresh && model.loading {
             Button { model.stop() } label: { Label(tr("取消"), systemImage: "xmark") }
           } else {
@@ -407,8 +407,7 @@ import ParkCore
           if catalog?.hasSettings == true {
             Button { settingsPanel = .settings } label: { Label(tr("站点设置"), systemImage: "gearshape") }
           }
-        } label: { ParkControlIcon(symbol: "ellipsis") }
-          .parkRoundButton().accessibilityLabel(tr("更多"))
+        }.id(site.key)
       }.parkHeader()
     }
   }
@@ -505,27 +504,6 @@ import ParkCore
         Label(tr(randomError), systemImage: "exclamationmark.circle")
           .font(.footnote).foregroundStyle(.secondary).padding(.horizontal, ParkGap.page)
       }
-      BundledSiteUpdateButton(session: session, library: library, key: site.key, tr: tr,
-                              offerSwitch: site.key == "konachan") { [attempt = model.ticket] in
-        if site.key == "konachan", let replaceSite {
-          model.stop()
-          Task {
-            if let updated = try? await session.sites(library).first(where: { $0.key == site.key }) {
-              replaceSite(updated)
-            } else { close() }
-          }
-          return
-        }
-        guard model.ticket == attempt else { return }
-        catalog = nil
-        preferredFeed = nil
-        chosenFeed = nil
-        filters = [:]
-        limits = [:]
-        dateRanges = [:]
-        remembered = []
-        restartResults()
-      }.frame(maxWidth: .infinity)
       if model.waitingForRefresh {
         HStack(spacing: 12) {
           Text(tr("站点需要在浏览器中确认后访问")).font(.footnote).foregroundStyle(.secondary)
@@ -718,6 +696,23 @@ import ParkCore
         }
       }
     }
+    .onChange(of: library.siteUpdater.revision(site.key)) { _, _ in
+      catalog = nil
+      preferredFeed = nil
+      chosenFeed = nil
+      filters = [:]
+      limits = [:]
+      dateRanges = [:]
+      remembered = []
+      restartResults()
+      if let replaceSite {
+        Task {
+          if let updated = try? await session.sites(library).first(where: { $0.key == site.key }), updated != site {
+            replaceSite(updated)
+          }
+        }
+      }
+    }
     .onChange(of:scope){ voiceForm="all";voiceLanguage="all"}
     .onChange(of: showsResults) { if !showsResults { randomRequest = nil } }
     .task(id: showsResults ? model.ticket : nil) { [attempt = model.ticket] in
@@ -826,12 +821,10 @@ import ParkCore
         try Task.checkCancellation()
         guard model.ticket == attempt, scope == requestedScope else { return }
         let matching = SiteWork.withinDays(result.items, dateRanges[requestedScope])
-        let previous = refreshing ? model.window.firstPage : nil
         await model.commit(result, matches: matching, token: attempt, session: session,
                            source: site.key, incognito: incognito)
-        if let previous, !Task.isCancelled, model.ticket == attempt, scope == requestedScope, showsResults {
-          let unchanged = previous.elementsEqual(model.window.firstPage, by: SiteWork.sameCard)
-          ParkToastCenter.shared.show(tr(unchanged ? "已刷新，暂无变化" : "已更新"))
+        if refreshing, !Task.isCancelled, model.ticket == attempt, scope == requestedScope, showsResults {
+          ParkToastCenter.shared.show(tr("已刷新"))
         }
       } catch {
         guard !Task.isCancelled, model.ticket == attempt else { return }

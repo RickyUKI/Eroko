@@ -51,6 +51,8 @@ def workflow(action, root, remote, report, *, outputs=False):
         expected = local.evidence(root, current, previous, digest)
         local.require(all(proof.get(k) == v for k, v in expected.items()), "升级验证记录已失效")
         local.dependencies(root)
+        remote.verify_bundled_sources(root, local.package_path(root, current))
+        report.checks["内置插件与官方更新源"] = "通过"
         remote.publish(current.name, expected=(digest, current.build), expected_commit=commit)
         report.current = current.name
         report.kept = [current.name, previous.name]

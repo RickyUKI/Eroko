@@ -344,7 +344,7 @@ enum TelegramBatch {
         TelegramWebPanel(mode: mode, channel: nil, session: session, tr: tr) { feed.loginMode = nil }
       }
       .sheet(item: $model.selected) { item in
-        TelegramMediaSheet(item: item, reader: feed.reader, session: session, tr: tr)
+        TelegramMediaSheet(item: item, reader: feed.reader, previews: feed.previews, session: session, tr: tr)
       }
       .onReceive(NotificationCenter.default.publisher(for: TelegramWeb.willClear)) { _ in feed.clear() }
       .onChange(of: scene) { _, next in
@@ -491,6 +491,7 @@ private func telegramImage(_ data: Data, limit: Int) async -> CGImage? {
 
 @MainActor final class TelegramPreviews {
   private let cache = NSCache<NSData, CGImage>()
+  let photos = TelegramTimelineMedia.PhotoCache()
   init() {
     cache.countLimit = 48
     cache.totalCostLimit = 12 * 1024 * 1024
@@ -528,6 +529,7 @@ private func telegramImage(_ data: Data, limit: Int) async -> CGImage? {
 @MainActor private struct TelegramMediaSheet: View {
   let item: TelegramFeed.Selection
   let reader: TelegramReader
+  let previews: TelegramPreviews
   let session: ProgressSession
   let tr: (String) -> String
   @Environment(\.dismiss) private var dismiss
@@ -545,8 +547,8 @@ private func telegramImage(_ data: Data, limit: Int) async -> CGImage? {
       VStack(spacing: 0) {
         // Each attachment owns its loader and player. An outgoing web task
         // must never publish media into the newly selected attachment.
-        TelegramAttachment(item: .init(entry: current.entry, index: current.index), reader: reader, session: session,
-                           tr: tr, zoomed: $zoomed) { next in
+        TelegramAttachment(item: .init(entry: current.entry, index: current.index), reader: reader, previews: previews,
+                           session: session, tr: tr, zoomed: $zoomed) { next in
           let position = index + next - current.index
           if (0..<count).contains(position) { selectedIndex = position }
         }.id(index).frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -566,6 +568,7 @@ private func telegramImage(_ data: Data, limit: Int) async -> CGImage? {
 
 @MainActor private struct TelegramMovie: UIViewControllerRepresentable {
   let player: AVPlayer
+  let poster: CGImage?
   let tr: (String) -> String
   let swipe: (CGFloat) -> Void
   let zoomed: (Bool) -> Void
@@ -581,6 +584,7 @@ private func telegramImage(_ data: Data, limit: Int) async -> CGImage? {
     controller.zoomChanged = zoomed
     controller.configure(player: player, enabled: enabled, short: false, inMediaPager: true,
                          tr: tr, nowPlaying: false, fullScreenChanged: { _ in })
+    controller.setStartupPoster(poster)
   }
 
   static func dismantleUIViewController(_ controller: MoviePlayerController, coordinator: ()) {
@@ -591,6 +595,7 @@ private func telegramImage(_ data: Data, limit: Int) async -> CGImage? {
 @MainActor private struct TelegramAttachment: View {
   let item: TelegramFeed.Selection
   let reader: TelegramReader
+  let previews: TelegramPreviews
   let session: ProgressSession
   let tr: (String) -> String
   @Binding var zoomed: Bool
@@ -630,7 +635,7 @@ private func telegramImage(_ data: Data, limit: Int) async -> CGImage? {
             }
           }
         } else if let player {
-          TelegramMovie(player: player, tr: tr, swipe: swipe, zoomed: { zoomed = $0 }, enabled: !obscured)
+          TelegramMovie(player: player, poster: preview, tr: tr, swipe: swipe, zoomed: { zoomed = $0 }, enabled: !obscured)
             .task {
               player.play()
               while !Task.isCancelled {
@@ -675,6 +680,12 @@ private func telegramImage(_ data: Data, limit: Int) async -> CGImage? {
           }
         }
       }
+      .task(id: attempt) {
+        // A cold thumbnail decode must not delay opening the selected media.
+        guard let data = attachment.thumbnail, let pixels = await previews.image(data),
+              !Task.isCancelled, !obscured, image == nil, error == nil else { return }
+        preview = pixels
+      }
       .task(id: attempt) { await present() }
       .task(id: saving) { if saving { await save() } }
       .alert(tr("保存失败"), isPresented: Binding(get: { saveError != nil }, set: { if !$0 { saveError = nil } })) {
@@ -706,10 +717,6 @@ private func telegramImage(_ data: Data, limit: Int) async -> CGImage? {
   private func present() async {
     let entry = item.entry
     let message = entry.message
-    if let data = attachment.thumbnail, let pixels = await telegramImage(data, limit: 360),
-       !Task.isCancelled, !obscured {
-      preview = pixels
-    }
     guard let address = entry.address else { error = "未能定位这条消息，请刷新后重试。"; return }
     do {
       let (view, chat): (WKWebView, TelegramWeb.JoinedChat)
@@ -736,7 +743,7 @@ private func telegramImage(_ data: Data, limit: Int) async -> CGImage? {
           zoomed = false
           player = result
         } else {
-          let data = try await media.image()
+          let data = try await media.image(cache: previews.photos)
           let pixels = await telegramImage(data, limit: 4096)
           try Task.checkCancellation()
           guard source === media, !obscured else { throw CancellationError() }
@@ -745,6 +752,7 @@ private func telegramImage(_ data: Data, limit: Int) async -> CGImage? {
           source = nil
           photo = data
           image = pixels
+          preview = nil
         }
       } catch {
         media.stop()
@@ -1102,7 +1110,7 @@ private func telegramImage(_ data: Data, limit: Int) async -> CGImage? {
     }
     .privacySensitive().opacity(obscured ? 0 : 1).accessibilityHidden(obscured).allowsHitTesting(!obscured)
     .sheet(item: $model.selected) { selection in
-      TelegramMediaSheet(item: selection, reader: library.reader, session: session, tr: tr)
+      TelegramMediaSheet(item: selection, reader: library.reader, previews: library.previews, session: session, tr: tr)
     }
     .sheet(item: $model.loginMode, onDismiss: { library.clear() }) { mode in
       TelegramWebPanel(mode: mode, channel: nil, session: session, tr: tr) { library.loginMode = nil }

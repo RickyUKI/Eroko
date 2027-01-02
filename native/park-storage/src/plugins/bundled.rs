@@ -110,10 +110,15 @@ pub(super) fn upgrade(
         let Some(&entry) = entries.get(key) else {
             continue;
         };
-        if row["version"] == entry["version"]
-            || row["origin"] != "builtin"
-            || row["url"] != ""
-            || row["enabled"] != true
+        // Only known official installations migrate. A URL install is private
+        // even when its key or download address matches an official source.
+        let packaged = match row["origin"].as_str() {
+            Some("builtin") => row["url"] == "",
+            Some("official") => true,
+            _ => false,
+        };
+        if !packaged
+            || row["version"] == entry["version"]
             || row.get("repositoryUrl").is_some()
             || registry["removedOfficial"]
                 .as_array()
@@ -162,6 +167,8 @@ pub(super) fn upgrade(
         let updated = &mut registry["sources"][i];
         updated["version"] = entry["version"].clone();
         updated["sha256"] = hash(&bytes).into();
+        updated["origin"] = "builtin".into();
+        updated["url"] = "".into();
         // A previous manual restore has an explicit session generation. Use
         // the new script digest as the generation, just like a fresh seed.
         updated
@@ -246,7 +253,7 @@ mod tests {
     }
 
     #[test]
-    fn sync_only_replaces_intact_enabled_builtins_and_can_retry_skipped_items() {
+    fn sync_migrates_intact_official_scripts_without_changing_local_choices() {
         crate::privacy::install(vec![7; 32]).unwrap();
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path();
@@ -262,6 +269,10 @@ mod tests {
             "malformed",
             "retry",
             "demo",
+            "unknown",
+            "custom_builtin",
+            "linked_official",
+            "remote_off",
         ];
         let mut rows = Vec::new();
         let mut entries = Vec::new();
@@ -271,7 +282,21 @@ mod tests {
                 "url":"", "origin":"builtin", "enabled":true});
             match key {
                 "personal" => row["origin"] = "url".into(),
-                "remote" => row["origin"] = "official".into(),
+                "remote" | "remote_off" | "linked_official" => {
+                    row["origin"] = "official".into();
+                    row["url"] = "https://example.org/old.js".into();
+                    row["installGeneration"] = "previous".into();
+                    row["enabled"] = (key != "remote_off").into();
+                    row["order"] = 21.into();
+                    row["categoryOverride"] = "demo".into();
+                    if key == "linked_official" {
+                        row["repositoryUrl"] = "https://example.org/".into();
+                    }
+                }
+                "unknown" => {
+                    row.as_object_mut().unwrap().remove("origin");
+                }
+                "custom_builtin" => row["url"] = "https://example.org/private.js".into(),
                 "linked" => row["repositoryUrl"] = "https://example.org/".into(),
                 "disabled" => row["enabled"] = false.into(),
                 "malformed" => fs::write(root.join("source_state_malformed.json"), b"{").unwrap(),
@@ -290,13 +315,21 @@ mod tests {
         let index = json!({"sources":entries});
         let mut expected = json!({"sources":rows, "removedOfficial":["removed"]});
         put_json(root, "sources.json", &expected).unwrap();
-        for (i, key) in [(9, "demo"), (8, "retry")] {
+        for retry in [false, true] {
             seed_with_updates(
                 root,
                 &index,
                 |name| {
-                    assert!(matches!(name, "malformed.js" | "retry.js" | "demo.js"));
-                    if name == "retry.js" && key == "demo" {
+                    assert!(matches!(
+                        name,
+                        "malformed.js"
+                            | "retry.js"
+                            | "demo.js"
+                            | "remote.js"
+                            | "remote_off.js"
+                            | "disabled.js"
+                    ));
+                    if name == "retry.js" && !retry {
                         None
                     } else {
                         Some(b"new".to_vec())
@@ -305,10 +338,20 @@ mod tests {
                 |_, _, _| true,
             )
             .unwrap();
-            expected["sources"][i]["version"] = "0.0.2".into();
-            expected["sources"][i]["sha256"] = hash(b"new").into();
+            for row in expected["sources"].as_array_mut().unwrap() {
+                let key = row["key"].as_str().unwrap();
+                if matches!(key, "remote" | "remote_off" | "disabled" | "demo")
+                    || (retry && key == "retry")
+                {
+                    assert_eq!(fs::read(dir.join(format!("{key}.js"))).unwrap(), b"new");
+                    row["version"] = "0.0.2".into();
+                    row["sha256"] = hash(b"new").into();
+                    row["origin"] = "builtin".into();
+                    row["url"] = "".into();
+                    row.as_object_mut().unwrap().remove("installGeneration");
+                }
+            }
             assert_eq!(registry(root).unwrap(), expected);
-            assert_eq!(fs::read(dir.join(format!("{key}.js"))).unwrap(), b"new");
             assert_eq!(fs::read(dir.join("edited.js")).unwrap(), b"user");
             assert!(!dir.join("missing.js").exists());
             assert!(!pending(root).unwrap());

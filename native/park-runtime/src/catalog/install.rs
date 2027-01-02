@@ -427,26 +427,35 @@ impl SourceCatalog {
             .map_err(|_| Error::Storage)?;
         }
         let scope = domains(&preview.manifest);
-        let host = Rc::new(NativeHost::open(
-            tmp.path(),
-            key,
-            scope.clone(),
-            &Sessions::new(tmp.path()),
-            self.transport.clone(),
-        )?);
-        let engine = SourceRuntime::open(
-            key,
-            preview.code.trim_start_matches('\u{feff}'),
-            &self.polyfills,
-            &state,
-            host,
-            call.clone(),
-            true,
-        )?;
-        if engine.manifest() != &preview.manifest {
-            return Err(Error::Config);
+        // Preview already inspected the script and checked host compatibility.
+        // Installing an inactive site must not start its setup or modify a session.
+        let enabled = snapshot
+            .source
+            .as_ref()
+            .or(restored.as_ref())
+            .is_none_or(|row| row["enabled"] != false);
+        if enabled {
+            let host = Rc::new(NativeHost::open(
+                tmp.path(),
+                key,
+                scope.clone(),
+                &Sessions::new(tmp.path()),
+                self.transport.clone(),
+            )?);
+            let engine = SourceRuntime::open(
+                key,
+                preview.code.trim_start_matches('\u{feff}'),
+                &self.polyfills,
+                &state,
+                host,
+                call.clone(),
+                true,
+            )?;
+            if engine.manifest() != &preview.manifest {
+                return Err(Error::Config);
+            }
+            engine.close(call.clone())?;
         }
-        engine.close(call.clone())?;
         let _lock = self.lock(true, &call)?;
         let list = registry(&self.root).map_err(|_| Error::Storage)?;
         let mut row = snapshot.source.clone().unwrap_or_else(|| {

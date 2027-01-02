@@ -306,15 +306,25 @@ private extension SiteAccountState {
     .opacity(obscured ? 0 : 1).accessibilityHidden(obscured)
     .task(id: attempt) {
       await model.load(session, library: library, key: site.key, locale: locale, management: management)
-      guard !Task.isCancelled, let loaded = model.settings else { return }
-      if openLogin, site.key != "telegram", loaded.login?.canOpenWebLogin == true { webLogin = true }
-      if !accountOnly, !openLogin, site.key == "konachan" {
+      guard !Task.isCancelled else { return }
+      if openLogin, site.key != "telegram", model.settings?.login?.canOpenWebLogin == true { webLogin = true }
+      if !accountOnly, !openLogin {
         let update = try? await session.bundledSiteUpdate(library, key: site.key, allowPersonalKonachan: true)
         guard !Task.isCancelled else { return }
         bundledUpdate = update
       }
     }
     .onDisappear { model.cancel(); values = [:]; draft = "" }
+    .onChange(of: library.siteUpdater.revision(site.key)) {
+      bundledUpdate = nil
+      attempt += 1
+    }
+  }
+
+  @ViewBuilder private var recoveryAction: some View {
+    if let bundledUpdate, bundledUpdate.id == site.key {
+      BundledSiteUpdateAction(session: session, library: library, offer: bundledUpdate, tr: tr)
+    }
   }
 
   private var preferences: some View {
@@ -347,6 +357,7 @@ private extension SiteAccountState {
             warning
             Button { attempt += 1 } label: { Label(tr("重试"), systemImage: "arrow.clockwise") }
               .parkSecondary().controlSize(.large)
+            recoveryAction
           }.frame(maxWidth: .infinity)
         }
       } else { ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity) }
@@ -534,13 +545,7 @@ private extension SiteAccountState {
           }
         }
       }
-      if let bundledUpdate, bundledUpdate.id == site.key {
-        BundledSiteUpdateAction(session: session, library: library, offer: bundledUpdate, tr: tr, offerSwitch: true) {
-          self.bundledUpdate = nil
-          changed?()
-          attempt += 1
-        }
-      }
+      recoveryAction
     }.parkInsetList()
       .task(id: signingIn) {
         guard enabled, !signingIn, !openLogin, settings.login != nil, settings.checksAccount,
